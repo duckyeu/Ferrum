@@ -1,5 +1,6 @@
 //! CEF wakes the UI thread only on an empty-to-nonempty transition. The queue
 //! stays scheduled during dispatch so modal Win32 messages cannot re-enter it.
+use crate::context::Context;
 use crate::downloads::Transfer;
 use cef::*;
 use ferrum_contract::{Command, Icon, Metrics, TabId};
@@ -39,6 +40,7 @@ pub enum Notice {
     Open(WebUrl, bool),
     Failed(Option<WebUrl>, &'static str),
     Status(&'static str),
+    Context(Box<Context>),
     ReadyToClose,
     CloseCancelled,
     Closed,

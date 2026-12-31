@@ -97,6 +97,7 @@ impl WebView {
             navigations: Default::default(),
             forms: Default::default(),
             retired: retired.clone(),
+            menu_key: Default::default(),
         };
         let info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,

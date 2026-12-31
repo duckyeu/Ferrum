@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod downloads;
+mod page;
 mod shortcuts;
 pub use downloads::{Download, DownloadAction, DownloadId, DownloadState};
+pub use page::{Media, PageAction, PageMenu};
 pub use shortcuts::shortcut;
 
 pub type CommandSink = Arc<dyn Fn(Command) + Send + Sync>;
@@ -297,6 +299,8 @@ pub enum Command {
     Download(DownloadId, DownloadAction),
     /// Removes everything that has ended from the list. Files stay.
     ClearDownloads,
+    /// Something from the menu of the page, for the place where it was opened.
+    InPage(PageAction),
     LayoutChanged,
     CloseWindow,
 }

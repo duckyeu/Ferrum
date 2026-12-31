@@ -1,12 +1,15 @@
 use crate::{
+    context::{Context, Wish},
     downloads::{Ask, Downloads, Transfer},
     events::{Event, Events, Key, Notice},
     monitor::{self, Monitor},
     web::{Closing, WebView},
 };
-use ferrum_contract::{Command, DownloadAction, DownloadId, Lifecycle, Page, Reading, TabId};
+use ferrum_contract::{
+    Command, DownloadAction, DownloadId, Lifecycle, Page, PageAction, Reading, TabId,
+};
 use ferrum_core::{
-    navigation::WebUrl,
+    navigation::{WebUrl, search_url},
     profile::{Profile, Writer},
     tabs::{Effect, Tabs},
 };
@@ -24,6 +27,8 @@ struct Application {
     /// Browsers of closed tabs whose downloads still run.
     retired: Vec<WebView>,
     downloads: Downloads,
+    /// The place of the last page menu.
+    context: Option<(Key, Box<Context>)>,
     generation: u64,
     window: Window,
     monitor: Option<Monitor>,
@@ -57,6 +62,7 @@ pub fn run(
         views: HashMap::new(),
         retired: Vec::new(),
         downloads: Downloads::new(bus.clone(), window.hwnd(), private),
+        context: None,
         generation: 0,
         window,
         writer,
@@ -254,6 +260,11 @@ impl Application {
                 self.sync(!background);
                 return;
             }
+            Notice::Context(context) if selected => {
+                self.window.open_page_menu(&context.menu);
+                self.context = self.views.get(&id).map(|v| (v.key, context));
+                return;
+            }
             Notice::Failed(url, reason) => self.tabs.failed(id, url, reason),
             Notice::Status(text) if selected => self.tabs.set_status(text),
             _ => return,
@@ -374,6 +385,7 @@ impl Application {
                     view.request_close(Closing::Discard);
                 }
             }
+            Effect::InPage(action) => focus = self.act_on_page(action),
             Effect::Download(id, action) => self.act_on_download(id, action),
             Effect::ClearDownloads => {
                 self.downloads.clear();
@@ -520,6 +532,41 @@ impl Application {
         }
         self.window.destroy();
         cef::quit_message_loop();
+    }
+}
+
+impl Application {
+    /// Carries out a choice from the menu of a page, unless that page is gone. Returns
+    /// whether another page gets the keyboard.
+    fn act_on_page(&mut self, action: PageAction) -> bool {
+        let active = self.tabs.active();
+        let Some((key, context)) = self.context.take() else {
+            return false;
+        };
+        let Some(view) = self.views.get(&active).filter(|v| v.key == key) else {
+            return false;
+        };
+        let (url, background) = match context.act(action) {
+            Wish::Nothing => return false,
+            Wish::Copy(text) => {
+                self.window.copy(&text);
+                return false;
+            }
+            Wish::Save(url) => {
+                view.download(url.as_str());
+                return false;
+            }
+            Wish::Open { url, background } => (url, background),
+            Wish::Search(text) => {
+                let engine = self.tabs.snapshot().settings.search;
+                let Some(url) = search_url(&text, engine) else {
+                    return false;
+                };
+                (url, false)
+            }
+        };
+        self.tabs.open_web(url, background);
+        !background
     }
 }
 

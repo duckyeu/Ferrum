@@ -94,6 +94,15 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
         let mended = counts.lock().unwrap().contains_key("mended");
         return file(&mut stream, name, start, nth, mended);
     }
+    if path == "/picture.png" {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\n\
+             Content-Length: {}\r\n\r\n",
+            PICTURE.len()
+        )?;
+        return stream.write_all(PICTURE);
+    }
     match path {
         // No answer at all is a real failure of a form that was sent.
         "/lost" if method == "POST" => return Ok(()),
@@ -159,6 +168,13 @@ fn file(stream: &mut TcpStream, name: &str, start: usize, nth: usize, mended: bo
     stream.write_all(&data)
 }
 
+/// One pixel.
+const PICTURE: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 16, 114, 139, 248, 15, 0, 2,
+    206, 1, 176, 176, 204, 26, 231, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 const COVER: &str = "position:fixed;inset:0;width:100%;height:100%";
 
 fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
@@ -190,6 +206,17 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
                 + &ready("Page with a link")
         }
         "/popup" => button("Open", "window.open('/two')") + &ready("Opener"),
+        "/places" => {
+            "<style>*{margin:0}img{display:block;width:400px;height:200px}\
+             textarea{position:fixed;left:0;top:300px;width:400px;height:100px}</style>\
+             <a href='/two'><img src='/picture.png'></a><textarea></textarea>\
+             <script>const f=document.querySelector('textarea');\
+             f.oninput=()=>{document.title=('Field '+f.value).trim()};\
+             f.onselect=()=>{document.title='Selected '+f.value.slice(f.selectionStart,\
+             f.selectionEnd)}</script>"
+                .to_owned()
+                + &ready("Places")
+        }
         "/export" => {
             button(
                 "Export",

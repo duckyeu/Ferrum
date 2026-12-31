@@ -326,6 +326,11 @@ impl<A: App> Runtime<A> {
         }
     }
 
+    /// Puts text on the clipboard that did not come from a field.
+    pub fn copy(&mut self, text: &str) {
+        self.clipboard.write(text);
+    }
+
     pub fn invalidate(&mut self) {
         self.dirty = true;
     }

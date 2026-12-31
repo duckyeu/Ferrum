@@ -7,6 +7,7 @@ mod app;
 mod menu;
 mod omnibox;
 mod overlay;
+mod page_menu;
 mod pages;
 mod tabs;
 #[cfg(test)]

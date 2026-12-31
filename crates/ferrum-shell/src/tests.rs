@@ -5,8 +5,8 @@ use crate::menu::Dialog;
 use crate::tabs;
 use crate::theme::System;
 use ferrum_contract::{
-    Accent, Command, FindState, Icon, Layout, Lifecycle, Link, Metrics, Motion, Page, Reading,
-    Sample, Security, Settings, Snapshot, Tab, TabId, Theme,
+    Accent, Command, FindState, Icon, Layout, Lifecycle, Link, Metrics, Motion, Page, PageAction,
+    PageMenu, Reading, Sample, Security, Settings, Snapshot, Tab, TabId, Theme,
 };
 use ferrum_ui::Id;
 use ferrum_ui::color::Color;
@@ -1232,4 +1232,53 @@ fn gallery() {
             .save_png(&folder.join(format!("{name}.png")))
             .unwrap();
     }
+}
+
+#[test]
+fn the_menu_of_a_page_lists_only_what_applies() {
+    let mut b = Bench::new(four());
+    let labels = |b: &Bench, page: &PageMenu| -> Vec<String> {
+        let menu = b.rt.app.page_menu(page);
+        let entries = menu.items.iter().filter_map(|i| match i {
+            crate::menu::Item::Entry { label, .. } => Some(label.clone()),
+            _ => None,
+        });
+        entries.collect()
+    };
+    let nothing = PageMenu::default();
+    assert_eq!(
+        labels(&b, &nothing),
+        ["Back", "Reload", "Find on page", "Print…"]
+    );
+    // A mail address can only be copied.
+    let mail = PageMenu {
+        link: true,
+        ..nothing.clone()
+    };
+    assert_eq!(labels(&b, &mail), ["Copy link"]);
+    let text = PageMenu {
+        selection: Some("rust".into()),
+        copy: true,
+        select_all: true,
+        x: 40,
+        y: 50,
+        keyboard: true,
+        ..nothing
+    };
+    assert_eq!(
+        labels(&b, &text),
+        ["Copy", "Select all", "Search DuckDuckGo for “rust”"]
+    );
+    b.rt.with(|app, cx| {
+        let menu = app.page_menu(&text);
+        app.open_menu_from_page(menu, true, cx);
+    });
+    b.settle();
+    assert_eq!(b.focused(), MENU.with(1));
+    b.key(Key::plain(vk::RETURN));
+    // The page has the keyboard again before it copies.
+    assert_eq!(
+        b.take(),
+        [Command::FocusContent, Command::InPage(PageAction::Copy)]
+    );
 }

@@ -49,6 +49,16 @@ impl Item {
         }
     }
 
+    pub fn keyed(label: impl Into<String>, keys: &'static str, message: Msg) -> Self {
+        Self::Entry {
+            icon: None,
+            label: label.into(),
+            keys,
+            message,
+            enabled: true,
+        }
+    }
+
     pub fn enabled(mut self, on: bool) -> Self {
         if let Self::Entry { enabled, .. } = &mut self {
             *enabled = on;

@@ -1,4 +1,5 @@
-//! CEF callback adapters. No CEF reference crosses the event queue.
+//! CEF callback adapters. The only CEF references that cross the event queue are
+//! answers, which stay on the UI thread.
 use crate::events::{Event, Events, Key, Notice};
 use cef::*;
 use ferrum_contract::{Command, shortcut};
@@ -25,10 +26,12 @@ pub struct Target {
     pub forms: Arc<Mutex<Vec<String>>>,
     /// The tab is gone. Only its downloads keep the browser alive, on an empty page.
     pub retired: Arc<AtomicBool>,
+    /// The next page menu was asked for with a key.
+    pub menu_key: Arc<AtomicBool>,
 }
 
 impl Target {
-    fn send(&self, notice: Notice) {
+    pub fn send(&self, notice: Notice) {
         self.bus.send(Event::Engine(self.key, notice));
     }
 
@@ -99,6 +102,7 @@ wrap_client! {
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(Permissions::new(self.target.clone())) }
         fn focus_handler(&self) -> Option<FocusHandler> { Some(Focus::new(self.target.clone())) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new(self.target.clone())) }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(crate::context::Handler::new(self.target.clone())) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(crate::downloads::Handler::new(self.target.clone())) }
     }
 }
@@ -334,6 +338,9 @@ wrap_keyboard_handler! {
                 self.target.send(Notice::Command(Command::StopFind));
                 return 1;
             }
+            let key = event.windows_key_code;
+            let shift = event.modifiers & Flag::EVENTFLAG_SHIFT_DOWN.0 as u32 != 0;
+            self.target.menu_key.store(key == 0x5d || (key == 0x79 && shift), Ordering::Release);
             let has = |flag: Flag| event.modifiers & flag.0 as u32 != 0;
             if let Some(cmd) = shortcut(event.windows_key_code as u32, has(Flag::EVENTFLAG_CONTROL_DOWN),
                 has(Flag::EVENTFLAG_SHIFT_DOWN), has(Flag::EVENTFLAG_ALT_DOWN)) {

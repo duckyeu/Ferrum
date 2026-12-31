@@ -9,7 +9,7 @@ use crate::{
 };
 use ferrum_contract::{
     Command, Download, DownloadAction, DownloadId, FindState, Icon, Layout, Lifecycle, Link, Page,
-    Security, Settings, Snapshot, Tab, TabId,
+    PageAction, Security, Settings, Snapshot, Tab, TabId,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -49,6 +49,7 @@ pub enum Effect {
     ConfirmDiscard(TabId),
     Download(DownloadId, DownloadAction),
     ClearDownloads,
+    InPage(PageAction),
     CloseWindow,
 }
 
@@ -767,6 +768,7 @@ impl Tabs {
             }
             Download(id, action) => return Effect::Download(id, action),
             ClearDownloads => return Effect::ClearDownloads,
+            InPage(action) => return Effect::InPage(action),
             LayoutChanged => {}
         }
         Effect::None

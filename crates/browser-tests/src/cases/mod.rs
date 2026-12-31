@@ -5,6 +5,7 @@ mod keyboard;
 mod lifecycle;
 mod pages;
 mod session;
+mod web;
 
 use crate::Case;
 
@@ -30,4 +31,5 @@ pub const ALL: &[Case] = &[
     ("downloads-danger", downloads::danger),
     ("downloads-place", downloads::place),
     ("downloads-leave", downloads::leave),
+    ("web-menus", web::menus),
 ];
