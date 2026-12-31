@@ -30,4 +30,4 @@ for ref in "${refs[@]}"; do
     # The tree has to be the one that was tested.
     git cat-file -e "$commit^{tree}"
 done
-if [ "$remote" = - ]; then printf '%s\n' "${refs[@]}"; else git push "$remote" "${refs[@]}"; fi
+if [ "$remote" = - ]; then printf '%s\n' "${refs[@]}"; else git push "$(git remote get-url "$remote")" "${refs[@]}"; fi
