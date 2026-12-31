@@ -48,6 +48,20 @@ pub enum Effect {
     CloseWindow,
 }
 
+#[derive(Clone, Copy)]
+enum Step {
+    Chromium(Direction),
+    Saved(Direction),
+}
+
+/// Replaying a saved URL creates an artificial entry in the opposite direction
+/// inside Chromium. Only entries created after that boundary are live travel.
+#[derive(Default)]
+struct LiveSegment {
+    back: usize,
+    forward: usize,
+}
+
 #[derive(Default)]
 struct Trail {
     back: Vec<String>,
@@ -55,12 +69,10 @@ struct Trail {
     /// Web tabs must prove that the current entry is safe to reload.
     recoverable: bool,
     document: Option<u64>,
-    pending: Option<Direction>,
+    pending: Option<Step>,
     engine_back: bool,
     engine_forward: bool,
-    /// Once a recovered entry is loaded as a URL, Chromium's new navigation
-    /// stack has a different order. Do not mix it with the saved sequence.
-    replaying: bool,
+    segment: Option<LiveSegment>,
 }
 
 impl Trail {
@@ -72,17 +84,47 @@ impl Trail {
     }
 
     fn commit(&mut self, from: &str, to: &str, safe: bool) {
-        let direction = self.pending.take();
-        if from != to {
+        let step = self.pending.take();
+        if from != to || step.is_some() {
+            if matches!(step, Some(Step::Saved(_))) {
+                self.segment = Some(LiveSegment::default());
+            } else if let Some(segment) = &mut self.segment {
+                match step {
+                    Some(Step::Chromium(Direction::Back)) => {
+                        segment.back = segment.back.saturating_sub(1);
+                        segment.forward += 1;
+                    }
+                    Some(Step::Chromium(Direction::Forward)) => {
+                        segment.forward = segment.forward.saturating_sub(1);
+                        segment.back += 1;
+                    }
+                    _ => {
+                        segment.back += 1;
+                        segment.forward = 0;
+                    }
+                }
+            }
+            let direction = step.map(|step| match step {
+                Step::Chromium(dir) | Step::Saved(dir) => dir,
+            });
             match direction {
                 Some(Direction::Back) => {
-                    self.back.pop();
+                    // A CEF-only entry (e.g. POST) has no stored counterpart.
+                    if matches!(step, Some(Step::Saved(_)))
+                        || self.back.last().is_some_and(|s| s == to)
+                    {
+                        self.back.pop();
+                    }
                     if self.recoverable {
                         Self::push(&mut self.forward, from);
                     }
                 }
                 Some(Direction::Forward) => {
-                    self.forward.pop();
+                    if matches!(step, Some(Step::Saved(_)))
+                        || self.forward.last().is_some_and(|s| s == to)
+                    {
+                        self.forward.pop();
+                    }
                     if self.recoverable {
                         Self::push(&mut self.back, from);
                     }
@@ -98,9 +140,18 @@ impl Trail {
         self.recoverable = safe;
     }
 
+    fn can_travel(&self, direction: Direction) -> bool {
+        match direction {
+            Direction::Back => self.engine_back && self.segment.as_ref().is_none_or(|s| s.back > 0),
+            Direction::Forward => {
+                self.engine_forward && self.segment.as_ref().is_none_or(|s| s.forward > 0)
+            }
+        }
+    }
+
     fn reflect(&self, tab: &mut Tab) {
-        tab.can_go_back = self.engine_back || !self.back.is_empty();
-        tab.can_go_forward = self.engine_forward || !self.forward.is_empty();
+        tab.can_go_back = self.can_travel(Direction::Back) || !self.back.is_empty();
+        tab.can_go_forward = self.can_travel(Direction::Forward) || !self.forward.is_empty();
     }
 }
 
@@ -500,6 +551,7 @@ impl Tabs {
             trail.engine_back = false;
             trail.engine_forward = false;
             trail.document = None;
+            trail.segment = None;
             trail.pending = None;
             trail.reflect(tab);
         }
@@ -549,18 +601,15 @@ impl Tabs {
         let Some(trail) = self.trails.get_mut(&active) else {
             return Effect::None;
         };
-        let (live, fallback) = match direction {
-            Direction::Back => (trail.engine_back, trail.back.last()),
-            Direction::Forward => (trail.engine_forward, trail.forward.last()),
+        let fallback = match direction {
+            Direction::Back => trail.back.last(),
+            Direction::Forward => trail.forward.last(),
         };
-        if live {
-            trail.pending = Some(direction);
+        if trail.can_travel(direction) {
+            trail.pending = Some(Step::Chromium(direction));
             Effect::Travel(direction)
         } else if let Some(url) = fallback.and_then(|s| WebUrl::parse(s)) {
-            trail.replaying = true;
-            trail.engine_back = false;
-            trail.engine_forward = false;
-            trail.pending = Some(direction);
+            trail.pending = Some(Step::Saved(direction));
             Effect::Navigate(url)
         } else {
             Effect::None
@@ -741,8 +790,8 @@ impl Tabs {
         let tab = &mut self.view.tabs[index];
         tab.loading = busy;
         if let Some(trail) = self.trails.get_mut(&id) {
-            trail.engine_back = back && !trail.replaying;
-            trail.engine_forward = forward && !trail.replaying;
+            trail.engine_back = back;
+            trail.engine_forward = forward;
             if !busy {
                 trail.pending = None;
             }

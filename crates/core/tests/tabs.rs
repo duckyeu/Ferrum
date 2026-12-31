@@ -394,3 +394,48 @@ fn legacy_settings_gain_appearance_defaults_and_rgb_is_normalized() {
     let restored: ProfileData = serde_json::from_str(&serialized).unwrap();
     assert_eq!(restored.settings, record.settings);
 }
+
+#[test]
+fn restored_trail_hands_fresh_get_and_post_entries_back_to_chromium() {
+    let mut t = profile();
+    let id = visit(&mut t, "a.test", true);
+    visit(&mut t, "b.test", true);
+    visit(&mut t, "c.test", true);
+    t.dispatch(NewTab);
+    t.discard_confirmed(id);
+    t.dispatch(Select(id));
+    t.loading(id, false, false, false);
+    let Effect::Navigate(previous) = t.dispatch(Back) else {
+        panic!("saved Back")
+    };
+    assert_eq!(previous.as_str(), "https://b.test/");
+    t.committed(id, document(previous, true));
+    t.loading(id, false, true, false);
+
+    // Replayed B follows C in the new physical history. Fresh D and E are
+    // Chromium-owned, including D's non-repeatable form response.
+    visit(&mut t, "d.test", false);
+    visit(&mut t, "e.test", true);
+    t.loading(id, false, true, false);
+    for (command, dir, url, safe) in [
+        (Back, Direction::Back, "https://d.test", false),
+        (Back, Direction::Back, "https://b.test", true),
+        (Forward, Direction::Forward, "https://d.test", false),
+        (Back, Direction::Back, "https://b.test", true),
+    ] {
+        assert!(matches!(t.dispatch(command), Effect::Travel(d) if d == dir));
+        t.committed(id, document(WebUrl::parse(url).unwrap(), safe));
+        t.loading(id, false, true, true);
+    }
+    let Effect::Navigate(older) = t.dispatch(Back) else {
+        panic!("reversed into synthetic history")
+    };
+    assert_eq!(older.as_str(), "https://a.test/");
+    let record = t.take_save().unwrap();
+    assert!(
+        record.tabs[0]
+            .forward
+            .iter()
+            .all(|url| !url.contains("d.test"))
+    );
+}
