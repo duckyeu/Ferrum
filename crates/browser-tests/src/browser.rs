@@ -477,7 +477,16 @@ impl Browser {
     }
 
     pub fn press(&self, element: &Element, button: Mouse) {
-        let area = element.area;
+        // Controls slide to their place and closed menus fade out. Positions are published
+        // every 120 ms while something moves.
+        let mut area = element.area;
+        loop {
+            std::thread::sleep(Duration::from_millis(140));
+            let now = element.place().unwrap_or(area);
+            if std::mem::replace(&mut area, now) == now {
+                break;
+            }
+        }
         let at = POINT {
             x: (area.left + area.right) / 2,
             y: (area.top + area.bottom) / 2,
