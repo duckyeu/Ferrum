@@ -1,0 +1,4 @@
+//! Engine-independent browser state. No renderer objects or native handles.
+#![forbid(unsafe_code)]
+pub mod navigation;
+pub mod profile;
