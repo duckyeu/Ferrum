@@ -116,6 +116,9 @@ pub fn settings(test: &Test) {
     );
     b.open("ferrum://bookmarks", "Bookmarks");
     b.open("ferrum://history", "History");
+    wait("the saved visit", || {
+        test.visited("test") == [test.site.url("/one")]
+    });
     wait("the visited page in the history", || {
         b.elements()
             .iter()
@@ -123,10 +126,7 @@ pub fn settings(test: &Test) {
     });
     b.click_named("Clear history…");
     b.click_named("Clear");
-    wait("an empty history", || {
-        test.state("test")
-            .is_some_and(|s| s["history"].as_array().is_some_and(Vec::is_empty))
-    });
+    wait("an empty history", || test.visited("test").is_empty());
     b.stop();
 }
 

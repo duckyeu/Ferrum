@@ -257,7 +257,7 @@ pub fn place(test: &Test) {
     wait_names(test, &[]);
     b.go(&test.site.url("/file/asked.txt"));
     let place = test.root.join("elsewhere.txt");
-    b.choose_file(&place.to_string_lossy());
+    b.choose_file(&place);
     wait("the file at the chosen place", || place.is_file());
     assert_eq!(std::fs::metadata(&place).unwrap().len(), FILE_SIZE as u64);
     assert!(mark(&place).contains("ZoneId=3"));

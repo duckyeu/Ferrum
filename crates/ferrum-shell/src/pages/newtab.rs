@@ -4,7 +4,7 @@ use crate::omnibox::host;
 use crate::tabs::monogram;
 use crate::theme::{BODY, DISPLAY, radius};
 use crate::widgets::View;
-use ferrum_contract::{Command, Link, Snapshot};
+use ferrum_contract::{Command, Link, PageVisit, Snapshot};
 use ferrum_core::navigation::clean_title;
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
@@ -47,9 +47,14 @@ pub fn frequent(view: &Snapshot) -> Vec<Link> {
             sites.push(link);
         }
     };
-    view.bookmarks.iter().cloned().for_each(&mut add);
-    let mut visits: HashMap<&str, (usize, usize, &Link)> = HashMap::new();
-    for (age, link) in view.history.iter().enumerate() {
+    for b in view.bookmarks.iter().take(TILES * 4) {
+        add(Link {
+            title: b.title.clone(),
+            url: b.url.clone(),
+        });
+    }
+    let mut visits: HashMap<&str, (usize, usize, &PageVisit)> = HashMap::new();
+    for (age, link) in view.history.iter().map(|v| &**v).enumerate() {
         let entry = visits.entry(host(&link.url)).or_insert((0, age, link));
         entry.0 += 1;
         if link.url.len() < entry.2.url.len() {
@@ -59,7 +64,10 @@ pub fn frequent(view: &Snapshot) -> Vec<Link> {
     let mut visits: Vec<_> = visits.into_values().collect();
     visits.sort_by_key(|&(count, age, _)| (std::cmp::Reverse(count), age));
     for (_, _, link) in visits {
-        add(link.clone());
+        add(Link {
+            title: link.title.to_string(),
+            url: link.url.to_string(),
+        });
     }
     sites
 }
@@ -187,18 +195,25 @@ mod tests {
 
     #[test]
     fn sites_are_unique_and_ordered_by_visits() {
-        let link = |url: &str| Link {
+        let link = |url: &str| ferrum_contract::Bookmark {
             title: url.into(),
             url: url.into(),
+            folder: String::new(),
         };
         let view = Snapshot {
             bookmarks: vec![link("https://mark.test/a"), link("https://mark.test/b")].into(),
-            history: vec![
-                link("https://once.test/"),
-                link("https://often.test/x"),
-                link("https://often.test/"),
-                link("https://mark.test/c"),
+            history: [
+                "https://once.test/",
+                "https://often.test/x",
+                "https://often.test/",
+                "https://mark.test/c",
             ]
+            .map(|url| {
+                std::sync::Arc::new(PageVisit {
+                    url: url.into(),
+                    ..Default::default()
+                })
+            })
             .into(),
             ..Snapshot::default()
         };

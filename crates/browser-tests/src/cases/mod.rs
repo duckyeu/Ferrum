@@ -2,6 +2,7 @@
 mod downloads;
 mod engine;
 mod keyboard;
+mod library;
 mod lifecycle;
 mod pages;
 mod session;
@@ -23,6 +24,7 @@ pub const ALL: &[Case] = &[
     ("session-restore", session::restore),
     ("session-settings", session::settings),
     ("session-storage", session::storage),
+    ("library-files", library::files),
     ("lifecycle-sleep", lifecycle::sleep),
     ("lifecycle-forms", lifecycle::forms),
     ("lifecycle-unload", lifecycle::unload),

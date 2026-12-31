@@ -93,6 +93,16 @@ fn class_of(window: HWND) -> String {
     text_of(|b| unsafe { GetClassNameW(window, b) })
 }
 
+/// Text of a control in another process.
+fn title_of_control(window: HWND) -> String {
+    text_of(|b| {
+        let size = WPARAM(b.len());
+        let to = LPARAM(b.as_mut_ptr() as isize);
+        // SAFETY: The buffer is live and its length is known to the call.
+        unsafe { SendMessageW(window, WM_GETTEXT, Some(size), Some(to)) }.0 as i32
+    })
+}
+
 fn title_of(window: HWND) -> String {
     // SAFETY: As above.
     text_of(|b| unsafe { GetWindowTextW(window, b) })
@@ -608,32 +618,43 @@ impl Browser {
         window_of(self.id(), "#32770")
     }
 
-    /// Answers the dialog of Windows for a file. An empty path cancels it.
+    /// Chooses a file in the open or save dialog of Windows. An empty path cancels it.
     #[track_caller]
-    pub fn choose_file(&self, path: &str) {
-        wait("the file dialog", || {
-            self.dialog()
-                .and_then(|d| child_of(d, "Edit", true))
-                .is_some()
+    pub fn choose_file(&self, path: impl AsRef<Path>) {
+        let path = path.as_ref();
+        // The name field of the dialog. It appears after the dialog itself.
+        let field = |dialog| {
+            let mut found = None;
+            for class in ["ComboBoxEx32", "ComboBox", "Edit"] {
+                found = child_of(found.unwrap_or(dialog), class, true);
+                found?;
+            }
+            found
+        };
+        // Saving uses another arrangement, without the extended list.
+        let plain =
+            |dialog| child_of(dialog, "ComboBox", true).and_then(|c| child_of(c, "Edit", true));
+        let mut edit = None;
+        wait("a file dialog", || {
+            edit = self.dialog().and_then(|d| field(d).or_else(|| plain(d)));
+            edit.is_some()
         });
-        let dialog = self.dialog().unwrap_or_default();
-        // The dialog fills its fields after it appears.
-        std::thread::sleep(Duration::from_millis(600));
-        if !path.is_empty() {
-            let field = child_of(dialog, "Edit", true).unwrap_or_default();
+        let (dialog, edit) = (self.dialog().unwrap_or_default(), edit.unwrap_or_default());
+        let empty = path.as_os_str().is_empty();
+        if !empty {
             let text = HSTRING::from(path);
-            // SAFETY: The system marshals WM_SETTEXT, and the text is alive meanwhile.
-            unsafe {
-                SendMessageW(
-                    field,
-                    WM_SETTEXT,
-                    None,
-                    Some(LPARAM(text.as_ptr() as isize)),
-                )
-            };
+            wait("the file name", || {
+                // SAFETY: The text outlives the call, which copies it.
+                unsafe {
+                    SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize)))
+                };
+                title_of_control(edit) == path.to_string_lossy()
+            });
         }
-        let button = if path.is_empty() { IDCANCEL } else { IDOK };
-        post(dialog, WM_COMMAND, button.0 as usize, 0);
+        let id = if empty { IDCANCEL } else { IDOK };
+        // SAFETY: Looks up a button of a live dialog.
+        let button = unsafe { GetDlgItem(Some(dialog), id.0) }.expect("no button");
+        post(button, BM_CLICK, 0, 0);
         wait("the end of the file dialog", || self.dialog().is_none());
     }
 

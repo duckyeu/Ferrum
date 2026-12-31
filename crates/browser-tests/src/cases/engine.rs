@@ -50,11 +50,15 @@ pub fn probe(test: &Test) {
         .command(&["--engine-probe"])
         .spawn()
         .expect("the probe did not start");
-    std::thread::sleep(Duration::from_millis(1700));
-    assert!(
-        matches!(process.try_wait(), Ok(None)),
-        "the probe ended early"
-    );
+    wait("a renderer of the probe", || {
+        assert!(
+            matches!(process.try_wait(), Ok(None)),
+            "the probe ended early"
+        );
+        process::tree(process.id()).into_iter().any(|id| {
+            process::command_line(id).is_ok_and(|line| line.contains("--type=renderer"))
+        })
+    });
     check_sandbox(test, process.id());
     let mut status = None;
     wait("the end of the probe", || {

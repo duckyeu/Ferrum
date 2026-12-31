@@ -76,6 +76,17 @@ impl Test {
         serde_json::from_slice(&std::fs::read(self.root.join(path)).ok()?).ok()
     }
 
+    /// The addresses in the history file of a profile, oldest first.
+    pub fn visited(&self, profile: &str) -> Vec<String> {
+        let path = format!("Ferrum/Profiles/{profile}/history.log");
+        let text = std::fs::read_to_string(self.root.join(path)).unwrap_or_default();
+        text.lines()
+            .skip(1)
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|line| line[2].as_str().map(str::to_owned))
+            .collect()
+    }
+
     pub fn note(&self, text: &str) {
         println!("{text}");
     }

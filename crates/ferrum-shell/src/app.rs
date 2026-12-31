@@ -1,12 +1,14 @@
 //! State of the interface and its reactions. The browser state itself only changes in
 //! the host: the shell sends commands and shows the next snapshot.
+use crate::filter::Lines;
+use crate::form::{FORM, Form, Subject};
 use crate::menu::{Dialog, Menu};
 use crate::omnibox::Omnibox;
 use crate::tabs::Strip;
 use crate::theme::{Metrics, Palette, System};
 use ferrum_contract::{
-    Command, CommandSink, Icon as Favicon, Layout, Motion, Page, Settings, Snapshot, Tab, TabId,
-    shortcut,
+    Bookmark, Command, CommandSink, Icon as Favicon, Layout, Motion, Page, PageVisit, Settings,
+    Snapshot, Tab, TabId, shortcut,
 };
 use ferrum_ui::Id;
 use ferrum_ui::editor::Editor;
@@ -61,6 +63,9 @@ pub enum Msg {
     MatchCase,
     ToastDone(u64),
     Window(Effect),
+    Form(Subject),
+    /// Save or cancel.
+    EndForm(bool),
 }
 
 #[derive(Default)]
@@ -132,6 +137,9 @@ pub struct Shell {
     pub icons: HashMap<TabId, (Arc<Favicon>, Arc<Image>)>,
     /// Text of the search field on lists and settings.
     pub query: Editor,
+    pub days: Lines<Arc<PageVisit>>,
+    pub shelf: Lines<Bookmark>,
+    pub form: Option<Form>,
     pub toast: Option<(u64, String)>,
     toasts: u64,
     /// Width of the sidebar while it is dragged.
@@ -165,6 +173,9 @@ impl Shell {
             strip: Strip::default(),
             icons: HashMap::new(),
             query: Editor::default(),
+            days: Lines::default(),
+            shelf: Lines::default(),
+            form: None,
             toast: None,
             toasts: 0,
             drag_side: None,
@@ -299,6 +310,8 @@ impl Shell {
         }
         if switched || page != before {
             self.query.set("");
+            self.days.forget();
+            self.shelf.forget();
             self.address.changed = false;
             cx.scroll_to(PAGE, 0.0);
         }
@@ -634,6 +647,8 @@ impl App for Shell {
                 }
             }
             Msg::Window(effect) => cx.effect(effect),
+            Msg::Form(subject) => self.open_form(subject, cx),
+            Msg::EndForm(save) => self.end_form(save, cx),
         }
     }
 
@@ -644,6 +659,9 @@ impl App for Shell {
         }
         if self.menu.is_some() {
             return self.menu_key(key, cx);
+        }
+        if self.form.is_some() {
+            return self.form_key(key, cx);
         }
         match cx.focused() {
             ADDRESS => self.address_key(key, cx),
@@ -667,11 +685,20 @@ impl App for Shell {
                     .find(|t| crate::tabs::id(t.id) == focus);
                 if let Some(tab) = tab {
                     self.send(Command::CloseTab(tab.id));
-                } else if let Some(url) = self.focused_bookmark(focus) {
-                    self.send(Command::RemoveBookmark(url));
+                } else if let Some(bookmark) = self.focused_bookmark(focus) {
+                    self.send(Command::RemoveBookmark(bookmark.url));
+                } else if let Some(command) = self.focused_visit(focus) {
+                    self.send(command);
                 } else {
                     return false;
                 }
+                true
+            }
+            focus if key == Key::plain(crate::form::F2) => {
+                let Some(bookmark) = self.focused_bookmark(focus) else {
+                    return false;
+                };
+                self.open_form(Subject::Bookmark(bookmark), cx);
                 true
             }
             _ if key.code == vk::ESCAPE => {
@@ -711,7 +738,7 @@ impl App for Shell {
             ADDRESS => Some(&mut self.address.editor),
             FIND => Some(&mut self.finder.editor),
             SEARCH => Some(&mut self.query),
-            _ => None,
+            _ => self.form_editor(id),
         }
     }
 
@@ -746,6 +773,7 @@ impl App for Shell {
                 self.lent = false;
             }
             DIALOG if cx.active() => cx.send(Msg::Answer(false)),
+            FORM => self.form = None,
             _ => {}
         }
     }

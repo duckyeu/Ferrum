@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod filter;
+mod form;
 mod menu;
 mod omnibox;
 mod overlay;

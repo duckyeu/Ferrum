@@ -1,17 +1,17 @@
 //! Browser-owned tab metadata survives the lifetime of a Chromium browser.
 //! There is one selected tab. A pinned prefix is preserved across every edit.
 use crate::{
+    bookmarks::{self, MAX_BOOKMARKS},
+    history,
     navigation::{Destination, WebUrl, clean_title, internal_page, internal_url, resolve},
-    profile::{
-        MAX_BOOKMARKS, MAX_HISTORY, MAX_TABS, MAX_TRAIL, ProfileData, SavedTab, validated_settings,
-    },
+    profile::{MAX_TABS, MAX_TRAIL, ProfileData, SavedTab, validated_settings},
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Command, Download, DownloadAction, DownloadId, FindState, Icon, Layout, Lifecycle, Link, Page,
-    PageAction, Security, Settings, Snapshot, Tab, TabId,
+    Bookmark, Command, DAY, Download, DownloadAction, DownloadId, FindState, History, Icon, Layout,
+    Lifecycle, Page, PageAction, PageVisit, Security, Settings, Snapshot, Tab, TabId,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 const CLOSED_LIMIT: usize = 25;
@@ -51,6 +51,8 @@ pub enum Effect {
     ClearDownloads,
     InPage(PageAction),
     CloseWindow,
+    ImportBookmarks,
+    ExportBookmarks,
 }
 
 #[derive(Clone, Copy)]
@@ -204,6 +206,8 @@ pub struct Tabs {
     closed: VecDeque<SavedTab>,
     initial_acceleration: bool,
     dirty: bool,
+    /// Seconds since 1970 on the local clock.
+    clock: fn() -> i64,
 }
 
 impl Tabs {
@@ -213,8 +217,17 @@ impl Tabs {
                 profile,
                 private,
                 settings: validated_settings(data.settings),
-                bookmarks: if private { vec![] } else { data.bookmarks }.into(),
-                history: if private { vec![] } else { data.history }.into(),
+                bookmarks: if private {
+                    Default::default()
+                } else {
+                    data.bookmarks
+                },
+                history: if private {
+                    Default::default()
+                } else {
+                    data.history
+                },
+                today: history::utc_clock().div_euclid(DAY),
                 ..Default::default()
             },
             next_id: 1,
@@ -222,6 +235,7 @@ impl Tabs {
             closed: VecDeque::new(),
             initial_acceleration: data.settings.hardware_acceleration,
             dirty: false,
+            clock: history::utc_clock,
         };
         let mut selected = None;
         if !private && tabs.view.settings.restore_session {
@@ -239,6 +253,25 @@ impl Tabs {
         tabs.select(active);
         tabs.dirty = false;
         tabs
+    }
+
+    /// The host knows the time zone.
+    pub fn set_clock(&mut self, clock: fn() -> i64) {
+        self.clock = clock;
+        self.now();
+    }
+
+    /// The history is read while the engine starts.
+    pub fn set_history(&mut self, history: History) {
+        if !self.view.private {
+            self.view.history = history;
+        }
+    }
+
+    fn now(&mut self) -> i64 {
+        let now = (self.clock)();
+        self.view.today = now.div_euclid(DAY);
+        now
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -354,8 +387,8 @@ impl Tabs {
         }
         let mut data = ProfileData::default();
         data.settings = self.view.settings;
-        data.history = self.view.history.to_vec();
-        data.bookmarks = self.view.bookmarks.to_vec();
+        data.history = self.view.history.clone();
+        data.bookmarks = self.view.bookmarks.clone();
         if data.settings.restore_session {
             for tab in &self.view.tabs {
                 if tab.id == self.active() {
@@ -621,19 +654,70 @@ impl Tabs {
             } else {
                 bookmarks.insert(
                     0,
-                    Link {
+                    Bookmark {
                         url: tab.url.clone(),
                         title: tab.title.clone(),
+                        folder: String::new(),
                     },
                 );
             }
         } else {
             return;
         }
-        self.view.bookmarks = bookmarks.into();
+        self.set_bookmarks(bookmarks);
+    }
+
+    fn set_bookmarks(&mut self, list: Vec<Bookmark>) {
+        self.view.bookmarks = list.into();
+        let marked: HashSet<&str> = self.view.bookmarks.iter().map(|b| &*b.url).collect();
         for tab in &mut self.view.tabs {
-            tab.bookmarked = self.view.bookmarks.iter().any(|b| b.url == tab.url);
+            tab.bookmarked = marked.contains(tab.url.as_str());
         }
+        self.dirty = true;
+    }
+
+    fn edit_bookmark(&mut self, url: &str, to: Bookmark) {
+        let mut list = self.view.bookmarks.to_vec();
+        let Some(index) = list.iter().position(|b| b.url == url) else {
+            return;
+        };
+        let Some(to) = bookmarks::sanitize([to]).pop() else {
+            self.set_status("A bookmark needs a web address.");
+            return;
+        };
+        if to.url != url && list.iter().any(|b| b.url == to.url) {
+            self.set_status("Another bookmark already has this address.");
+            return;
+        }
+        list[index] = to;
+        self.set_bookmarks(list);
+    }
+
+    /// Adds the bookmarks of a file and says what happened to all of them.
+    pub fn import_bookmarks(&mut self, import: bookmarks::Import) {
+        let total = import.bookmarks.len();
+        let room = MAX_BOOKMARKS - self.view.bookmarks.len();
+        let (list, added) = bookmarks::merge(&self.view.bookmarks, import.bookmarks);
+        let mut text = match (added, total) {
+            (0, 0) => "This file has no bookmarks.".into(),
+            (0, _) if room > 0 => "All of these bookmarks are already here.".into(),
+            (1, _) => "Imported 1 bookmark.".to_owned(),
+            _ => format!("Imported {added} bookmarks."),
+        };
+        if added == room && added < total {
+            text += " The bookmark limit is reached.";
+        }
+        if import.skipped > 0 {
+            text += &format!(" Skipped {} without a web address.", import.skipped);
+        }
+        if added > 0 {
+            self.set_bookmarks(list);
+        }
+        self.set_status(text);
+    }
+
+    fn forget(&mut self, gone: impl Fn(&PageVisit) -> bool) {
+        self.view.history = history::without(&self.view.history, gone);
         self.dirty = true;
     }
 
@@ -663,6 +747,7 @@ impl Tabs {
             self.view.status = None;
         }
         let active = self.active();
+        self.now();
         match command {
             Submit(text) => return self.submit(&text),
             NewTab => return self.add(SavedTab::default()),
@@ -770,6 +855,13 @@ impl Tabs {
             ClearDownloads => return Effect::ClearDownloads,
             InPage(action) => return Effect::InPage(action),
             LayoutChanged => {}
+            RemoveVisit { url, day } => {
+                self.forget(|v| v.day() == day && *v.url == *url);
+            }
+            EditBookmark { url, to } => self.edit_bookmark(&url, to),
+            ImportBookmarks => return Effect::ImportBookmarks,
+            ExportBookmarks => return Effect::ExportBookmarks,
+            RemoveDay(day) => self.forget(|v| v.day() == day),
         }
         Effect::None
     }
@@ -825,11 +917,9 @@ impl Tabs {
         }
         tab.title = title;
         if !tab.loading
-            && let Some(link) = self.view.history.iter().position(|l| l.url == tab.url)
+            && let Some(list) = history::retitle(&self.view.history, &tab.url, &tab.title)
         {
-            std::sync::Arc::make_mut(&mut self.view.history)[link]
-                .title
-                .clone_from(&tab.title);
+            self.view.history = list;
         }
         self.dirty = true;
     }
@@ -872,20 +962,9 @@ impl Tabs {
         trail.recoverable &= visit.safe_get;
         self.dirty = true;
         if !self.view.private && trail.recoverable {
-            let mut links = Vec::with_capacity((self.view.history.len() + 1).min(MAX_HISTORY));
-            links.push(Link {
-                title: tab.title.clone(),
-                url: tab.url.clone(),
-            });
-            links.extend(
-                self.view
-                    .history
-                    .iter()
-                    .filter(|l| l.url != tab.url)
-                    .take(MAX_HISTORY - 1)
-                    .cloned(),
-            );
-            self.view.history = links.into();
+            let (url, title) = (tab.url.clone(), tab.title.clone());
+            let now = self.now();
+            self.view.history = history::record(&self.view.history, &url, &title, now);
         }
         true
     }
