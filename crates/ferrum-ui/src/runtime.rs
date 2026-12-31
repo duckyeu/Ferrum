@@ -326,6 +326,11 @@ impl<A: App> Runtime<A> {
         }
     }
 
+    pub fn set_maximized(&mut self, on: bool) {
+        self.dirty |= on != self.ui.maximized;
+        self.ui.maximized = on;
+    }
+
     pub fn invalidate(&mut self) {
         self.dirty = true;
     }
@@ -1648,6 +1653,7 @@ mod tests {
                         .on_click(Msg::Later)
                         .done();
                 });
+                ui.ease_layer(point(0.0, -8.0));
             }
         }
 
@@ -1750,6 +1756,46 @@ mod tests {
         r.rt.pointer_up(point(1.0, 250.0), Button::Left);
         assert_eq!(r.rt.app.log.last(), Some(&Msg::Drag(Phase::End)));
         assert!(!r.rt.app.log[1..].contains(&Msg::Save));
+    }
+
+    #[test]
+    fn eased_layers_come_go_and_turn_around_without_a_repaint() {
+        let mut r = Rig::new();
+        let step = |r: &mut Rig| {
+            r.now += Duration::from_millis(8);
+            r.rt.frame(r.now);
+            let layers = r.rt.ui.take_layers();
+            let menu = layers.into_iter().find(|l| l.id == MENU);
+            menu.map(|l| (l.opacity, l.offset.y, l.prims.is_some()))
+        };
+        r.rt.app.menu = true;
+        r.rt.invalidate();
+        assert_eq!(step(&mut r), Some((0.0, -8.0, true)));
+        let (shown, y, _) = (0..4).filter_map(|_| step(&mut r)).last().unwrap();
+        assert!(shown > 0.2 && shown < 1.0 && y > -8.0 && y < 0.0);
+        // It goes from where it is, with the picture that is already on the screen.
+        r.rt.app.menu = false;
+        r.rt.invalidate();
+        assert!(r.rt.ui.rect(MENU.with(1)).is_some());
+        let (mut fading, _, painted) = step(&mut r).unwrap();
+        assert!(!painted && !r.rt.is_modal());
+        for _ in 0..2 {
+            let next = step(&mut r).unwrap().0;
+            assert!(next < fading);
+            fading = next;
+        }
+        r.rt.app.menu = true;
+        r.rt.invalidate();
+        step(&mut r);
+        let (back, _, painted) = step(&mut r).unwrap();
+        assert!(painted && back > 0.0);
+        r.settle();
+        assert_eq!(step(&mut r).unwrap().0, 1.0);
+        r.rt.ui.anim.reduced = true;
+        r.rt.app.menu = false;
+        r.rt.invalidate();
+        assert_eq!(step(&mut r), None);
+        assert!(!r.rt.is_moving());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::color::Color;
 use crate::editor::Editor;
 use crate::geom::{Edges, Point, Rect, Size, point};
 use crate::layout::{self, Align, Flow, Justify, Len, NONE, Node, Pin, X, Y};
-use crate::motion::{Animator, Motion, QUICK};
+use crate::motion::{Animator, Motion, QUICK, SMOOTH};
 use crate::scene::{Canvas, Image, Prim, Shadow, Side};
 use crate::shape::Icon;
 use crate::text::{TextLayout, TextStyle, TextSystem};
@@ -209,8 +209,20 @@ pub(crate) struct Layer {
     pub place: Place,
     pub nodes: Range<usize>,
     pub opacity: f32,
+    pub offset: Point,
+    /// Appears and goes with a transition.
+    pub eased: bool,
     pub passive: bool,
     pub prims: Vec<Prim>,
+}
+
+/// A layer that is gone from the view and still fades.
+struct Leaving {
+    id: Id,
+    place: Place,
+    rect: Rect,
+    offset: Point,
+    opacity: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -238,14 +250,26 @@ pub(crate) struct Input {
     pub hint: Option<(Id, Rect, Rc<str>)>,
 }
 
-/// Id, place, rectangle, opacity, passive and display list of a finished layer.
-pub(crate) type LayerParts = (Id, Place, Rect, f32, bool, Vec<Prim>);
+/// A finished layer on its way to the screen.
+pub(crate) struct Frame {
+    pub id: Id,
+    pub place: Place,
+    pub rect: Rect,
+    pub opacity: f32,
+    pub offset: Point,
+    pub passive: bool,
+    /// Nothing for a layer that only fades and keeps its last picture.
+    pub prims: Option<Vec<Prim>>,
+}
 
 pub struct Ui<M> {
     pub(crate) nodes: Vec<Node>,
     pub(crate) items: Vec<Item<M>>,
     stack: Vec<usize>,
     pub(crate) layers: Vec<Layer>,
+    /// Eased layers of the last frame, and those that are on their way out.
+    eased: Vec<Leaving>,
+    leaving: Vec<Leaving>,
     pub(crate) text: Rc<TextSystem>,
     pub(crate) anim: Animator,
     pub(crate) scrolls: HashMap<Id, Scroll>,
@@ -272,6 +296,8 @@ impl<M: Clone + 'static> Ui<M> {
             items: Vec::new(),
             stack: Vec::new(),
             layers: Vec::new(),
+            eased: Vec::new(),
+            leaving: Vec::new(),
             text,
             anim: Animator::default(),
             scrolls: HashMap::new(),
@@ -549,6 +575,8 @@ impl<M: Clone + 'static> Ui<M> {
             place,
             nodes: start..self.nodes.len(),
             opacity: 1.0,
+            offset: Point::default(),
+            eased: false,
             passive: matches!(place, Place::Overlay(_)),
             prims: Vec::new(),
         });
@@ -561,6 +589,22 @@ impl<M: Clone + 'static> Ui<M> {
         }
     }
 
+    /// The layer that was added last comes in from `from` while it appears, and fades when
+    /// the view leaves it out. The compositor moves the finished picture, so no step
+    /// costs a repaint, and the pointer already finds everything at its final place.
+    pub fn ease_layer(&mut self, from: Point) {
+        let Some(id) = self.layers.last().map(|l| l.id) else {
+            return;
+        };
+        let shown = self.anim.value_from(id, EASE, 0.0, 1.0, QUICK);
+        let way = 1.0 - self.anim.value_from(id, EASE + 1, 0.0, 1.0, SMOOTH);
+        if let Some(layer) = self.layers.last_mut() {
+            layer.opacity = shown;
+            layer.offset = point(from.x * way, from.y * way);
+            layer.eased = true;
+        }
+    }
+
     /// The layer that was added last ignores the pointer, like a tooltip.
     pub fn passive_layer(&mut self) {
         if let Some(layer) = self.layers.last_mut() {
@@ -568,21 +612,51 @@ impl<M: Clone + 'static> Ui<M> {
         }
     }
 
-    pub(crate) fn take_layers(&mut self) -> Vec<LayerParts> {
+    pub(crate) fn take_layers(&mut self) -> Vec<Frame> {
         let nodes = &self.nodes;
-        self.layers
-            .iter_mut()
-            .map(|l| {
-                (
-                    l.id,
-                    l.place,
-                    nodes[l.nodes.start].rect(),
-                    l.opacity,
-                    l.passive,
-                    std::mem::take(&mut l.prims),
-                )
+        let shown = self.layers.iter_mut().map(|l| Frame {
+            id: l.id,
+            place: l.place,
+            rect: nodes[l.nodes.start].rect(),
+            opacity: l.opacity,
+            offset: l.offset,
+            passive: l.passive,
+            prims: Some(std::mem::take(&mut l.prims)),
+        });
+        let leaving = self.leaving.iter().map(|l| Frame {
+            id: l.id,
+            place: l.place,
+            rect: l.rect,
+            opacity: l.opacity,
+            offset: l.offset,
+            passive: true,
+            prims: None,
+        });
+        shown.chain(leaving).collect()
+    }
+
+    /// Layers that vanished since the last frame fade out, unless they come back.
+    fn settle_leaving(&mut self) {
+        let layers = &self.layers;
+        let here = |id: Id| layers.iter().any(|l| l.id == id);
+        self.leaving.append(&mut self.eased);
+        self.leaving.retain(|l| !here(l.id));
+        let anim = &mut self.anim;
+        self.leaving.retain_mut(|l| {
+            l.opacity = anim.value(l.id, EASE, 0.0, QUICK);
+            l.opacity > 0.0
+        });
+        self.eased = layers
+            .iter()
+            .filter(|l| l.eased)
+            .map(|l| Leaving {
+                id: l.id,
+                place: l.place,
+                rect: self.nodes[l.nodes.start].rect(),
+                offset: l.offset,
+                opacity: l.opacity,
             })
-            .collect()
+            .collect();
     }
 
     pub(crate) fn begin(&mut self, dt: f32) {
@@ -609,6 +683,7 @@ impl<M: Clone + 'static> Ui<M> {
             layer.prims = prims;
         }
         self.layers = layers;
+        self.settle_leaving();
         self.scrolls.retain(|_, s| s.live);
         self.anim.end()
     }
@@ -1047,6 +1122,8 @@ impl<M: Clone + 'static> Ui<M> {
 
 /// Animation channel of scroll positions.
 pub(crate) const SCROLL: u8 = 255;
+/// First of the two channels of layers that come and go.
+const EASE: u8 = 252;
 
 /// Next to the anchor on the wanted side if there is room, else on the other one, and
 /// always on the screen.

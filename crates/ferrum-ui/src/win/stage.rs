@@ -5,8 +5,8 @@ use super::paint::paint;
 use super::proc::{self, Proc, Spec};
 use super::px;
 use crate::Id;
-use crate::element::Place;
-use crate::geom::{Point, Rect, point, rect};
+use crate::element::{Frame, Place};
+use crate::geom::{Point, point, rect};
 use crate::scene::{Prim, damage};
 use std::rc::{Rc, Weak};
 use windows::Win32::Foundation::*;
@@ -28,15 +28,6 @@ pub(crate) trait Owner {
     fn pointer(&self, source: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT>;
 }
 
-pub(crate) struct Frame {
-    pub id: Id,
-    pub place: Place,
-    pub rect: Rect,
-    pub opacity: f32,
-    pub passive: bool,
-    pub prims: Vec<Prim>,
-}
-
 enum Home {
     Main,
     Own {
@@ -53,6 +44,7 @@ struct Shown {
     /// Position and size in physical pixels.
     area: [i32; 4],
     opacity: f32,
+    offset: Point,
     scale: f32,
     prims: Vec<Prim>,
 }
@@ -135,6 +127,8 @@ impl Stage {
                 .position(|s| s.id == frame.id && matches!(s.home, Home::Own { .. }) == own);
             let mut shown = match found {
                 Some(i) => old.swap_remove(i),
+                // A layer that fades has to be on the screen already.
+                None if frame.prims.is_none() => continue,
                 None => self.open(&frame, scale)?,
             };
             changed |= found.is_none();
@@ -218,6 +212,7 @@ impl Stage {
             surface: None,
             area: [0; 4],
             opacity: 1.0,
+            offset: Point::default(),
             scale,
             prims: Vec::new(),
         })
@@ -239,6 +234,9 @@ impl Stage {
         let area = [left, top, w, h];
         let origin = point(left as f32 / scale, top as f32 / scale);
         let mut changed = false;
+        let Some(prims) = frame.prims else {
+            return self.ease(s, frame.opacity, frame.offset, scale);
+        };
         if w == 0 || h == 0 {
             // Nothing to show. The surface goes, the next frame starts afresh.
             if s.surface.take().is_some() {
@@ -274,7 +272,7 @@ impl Stage {
         } else if moved || s.scale != scale {
             s.surface.as_ref().map(|&(_, sw, sh)| [0, 0, sw, sh])
         } else {
-            damage(&s.prims, &frame.prims).and_then(|d| {
+            damage(&s.prims, &prims).and_then(|d| {
                 let l = ((d.x - origin.x) * scale).floor() as i32;
                 let t = ((d.y - origin.y) * scale).floor() as i32;
                 let r = ((d.right() - origin.x) * scale).ceil() as i32;
@@ -284,19 +282,17 @@ impl Stage {
             })
         };
         if let (Some(dirty), Some((surface, ..))) = (dirty, &s.surface) {
-            self.draw(surface, &frame.prims, dirty, origin, scale)?;
+            self.draw(surface, &prims, dirty, origin, scale)?;
             changed = true;
         }
-        s.prims = frame.prims;
+        s.prims = prims;
         s.scale = scale;
         if s.area != area || !fits {
             s.area = area;
             changed = true;
-            let main = matches!(s.home, Home::Main);
+            self.put(s, frame.offset, scale)?;
             // SAFETY: Own visual, values are copied.
             unsafe {
-                s.visual.SetOffsetX2(if main { left as f32 } else { 0.0 })?;
-                s.visual.SetOffsetY2(if main { top as f32 } else { 0.0 })?;
                 s.visual.SetClip2(&D2D_RECT_F {
                     left: 0.0,
                     top: 0.0,
@@ -305,16 +301,39 @@ impl Stage {
                 })?;
             }
         }
-        if s.opacity != frame.opacity {
-            s.opacity = frame.opacity;
-            changed = true;
-            // SAFETY: Own visual, the value is copied.
-            unsafe { s.visual.SetOpacity2(frame.opacity)? };
-        }
+        changed |= self.ease(s, frame.opacity, frame.offset, scale)?;
         if let Home::Own { hwnd, .. } = s.home {
             self.place(hwnd, area, popup);
         }
         Ok(changed)
+    }
+
+    /// Fades and moves the finished picture.
+    fn ease(&self, s: &mut Shown, opacity: f32, offset: Point, scale: f32) -> Result<bool> {
+        let changed = s.opacity != opacity || s.offset != offset;
+        if s.opacity != opacity {
+            s.opacity = opacity;
+            // SAFETY: Own visual, the value is copied.
+            unsafe { s.visual.SetOpacity2(opacity)? };
+        }
+        if s.offset != offset {
+            self.put(s, offset, scale)?;
+        }
+        Ok(changed)
+    }
+
+    fn put(&self, s: &mut Shown, offset: Point, scale: f32) -> Result<()> {
+        s.offset = offset;
+        let (x, y) = if matches!(s.home, Home::Main) {
+            (s.area[0] as f32, s.area[1] as f32)
+        } else {
+            (0.0, 0.0)
+        };
+        // SAFETY: Own visual, values are copied.
+        unsafe {
+            s.visual.SetOffsetX2(x + offset.x * scale)?;
+            s.visual.SetOffsetY2(y + offset.y * scale)
+        }
     }
 
     /// Follows the main window, and keeps panels above pages created later.

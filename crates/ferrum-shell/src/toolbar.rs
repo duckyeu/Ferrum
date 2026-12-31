@@ -1,14 +1,14 @@
 //! Navigation, the address field and the window buttons.
 use crate::app::{ADDRESS, ADDRESS_BOX, LIST, Msg, Shell};
 use crate::omnibox::{Kind, readable};
-use crate::theme::{BODY, GLYPH, LARGE, SMALL};
+use crate::theme::{BODY, GLYPH, LARGE, SMALL, radius};
 use crate::widgets::{IconButton, View, chip, field_style};
-use ferrum_contract::{Command, Page, Security};
+use ferrum_contract::{Command, Layout, Page, Security};
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
 use ferrum_ui::color::Color;
 use ferrum_ui::element::{Cursor, Place, Region};
-use ferrum_ui::geom::{Edges, Point, point};
+use ferrum_ui::geom::{Edges, Point, Rect, point};
 use ferrum_ui::layout::{Align, FILL};
 use ferrum_ui::motion::SMOOTH;
 use ferrum_ui::runtime::Effect;
@@ -23,7 +23,6 @@ impl Shell {
         let (c, m, area) = (self.c, self.m, self.frame.toolbar);
         let title_bar = self.vertical();
         let tab = self.selected();
-        let web = self.page() == Page::Web;
         let (back, forward, loading) = tab.map_or((false, false, false), |t| {
             (t.can_go_back, t.can_go_forward, t.loading)
         });
@@ -37,10 +36,15 @@ impl Shell {
             ..IconButton::new(icon, label, automation)
         };
         let send = Msg::Do;
+        let left = self.view.settings.layout == Layout::Left;
         ui.row()
             .size(FILL, area.h)
-            .fill(c.chrome)
-            .pad(Edges::new(6.0, 0.0, if title_bar { 0.0 } else { 6.0 }, 0.0))
+            .pad(Edges::new(
+                if left { 0.0 } else { 6.0 },
+                0.0,
+                if title_bar { 0.0 } else { 6.0 },
+                0.0,
+            ))
             .gap(2.0)
             .region(if title_bar {
                 Region::Caption
@@ -48,6 +52,13 @@ impl Shell {
                 Region::Client
             })
             .children(|ui| {
+                if left {
+                    // The buttons begin where the page begins.
+                    ui.row()
+                        .w(self.side.max(crate::app::RAIL) - 2.0)
+                        .pad(Edges::new(7.0, 0.0, 0.0, 0.0))
+                        .children(|ui| self.sidebar_toggle(ui));
+                }
                 control(Icon::Back, "Back", "Alt+Left", "back", back).show(
                     ui,
                     &c,
@@ -87,6 +98,9 @@ impl Shell {
                 if title_bar && self.view.private {
                     self.private_badge(ui);
                 }
+                if title_bar && !left {
+                    self.sidebar_toggle(ui);
+                }
                 control(Icon::More, "Menu", "F10", "menu", true).show(
                     ui,
                     &c,
@@ -97,29 +111,12 @@ impl Shell {
                     ui.row().w(6.0).done();
                     self.captions(ui, area.h);
                 }
-                if web || loading {
-                    self.seam(ui);
-                } else {
-                    let pixel = ui.pixel();
-                    ui.row()
-                        .pin(point(0.0, 1.0), Point::default())
-                        .size(area.w, pixel)
-                        .fill(c.line)
-                        .done();
-                }
             });
     }
 
-    /// The line between chrome and page. It carries the loading progress.
-    fn seam(&self, ui: &mut View) {
+    /// Real loading progress on the upper edge of the page.
+    pub fn progress(&self, ui: &mut View, page: Rect) {
         let c = self.c;
-        let width = self.frame.toolbar.w;
-        let pixel = ui.pixel();
-        ui.row()
-            .pin(point(0.0, 1.0), Point::default())
-            .size(width, pixel)
-            .fill(c.line)
-            .done();
         let Some(tab) = self.selected() else { return };
         let id = Id::new("seam").with(tab.id.0);
         let to = if tab.loading {
@@ -130,9 +127,11 @@ impl Shell {
         let part = ui.animate(id, 0, to, SMOOTH);
         let shown = ui.animate(id, 1, f32::from(u8::from(tab.loading)), SMOOTH);
         if shown > 0.0 {
+            let start = radius::CARD;
             ui.row()
-                .pin(point(0.0, 1.0), Point::default())
-                .size(width * part, 2.0)
+                .pin(Point::default(), point(page.x + start, page.y - 1.0))
+                .size((page.w - start * 2.0).max(0.0) * part, 2.0)
+                .radius(1.0)
                 .fill(c.accent.fade(shown))
                 .a11y(|a| {
                     a.role = Role::ProgressIndicator;
@@ -172,25 +171,28 @@ impl Shell {
                 Security::Http | Security::Failed => (Icon::Warning, c.warn),
             }
         };
-        let host = readable(self.address_url()).1;
+        // A page of Ferrum shows its name, which is all important.
+        let host = readable(self.address.editor.text()).1;
+        let fill = if focused || large { c.page } else { c.field };
+        let fill = if large { c.group } else { fill };
         ui.row()
             .id(ADDRESS_BOX)
             .h(height)
             .w(ferrum_ui::layout::Len::Grow(if large { 1.0 } else { 14.0 }))
-            .max_w(if large { 620.0 } else { 860.0 })
-            .radius(if large { 8.0 } else { 6.0 })
-            .fill(c.field)
+            .max_w(if large { 640.0 } else { 680.0 })
+            .radius(if large { 14.0 } else { height / 2.0 })
+            .fill(fill)
             .border(if focused { 1.5 } else { 1.0 }, border)
             .pad(Edges::new(
-                if large { 16.0 } else { 9.0 },
+                if large { 16.0 } else { 11.0 },
                 0.0,
-                if large { 16.0 } else { 3.0 },
+                if large { 16.0 } else { 4.0 },
                 0.0,
             ))
             .gap(if large { 12.0 } else { 8.0 })
             .cursor(Cursor::Text)
             .children(|ui| {
-                let size = if large { 18.0 } else { 16.0 };
+                let size = if large { 18.0 } else { 15.0 };
                 ui.icon(lead.0, size, lead.1).done();
                 if !focused && !large && tab.page == Page::Web && tab.security == Security::Http {
                     ui.text("Not secure", SMALL, c.warn).done();
@@ -236,9 +238,10 @@ impl Shell {
                 };
                 let star = IconButton {
                     keys: "Ctrl+D",
-                    width: 26.0,
+                    width: 28.0,
                     height: height - 6.0,
                     glyph: 15.0,
+                    round: true,
                     ..IconButton::new(icon, label, "bookmark")
                 };
                 star.show(ui, &c, Id::new("star"), Msg::Do(Command::ToggleBookmark));
@@ -252,19 +255,19 @@ impl Shell {
         }
         let (c, m) = (self.c, self.m);
         let place = Place::Popup {
-            anchor: self.address.anchor.grow(4.0),
+            anchor: self.address.anchor.grow_y(5.0),
             side: Side::Bottom,
             modal: false,
         };
         let width = self.address.anchor.w;
         ui.layer(LIST, place, |ui| {
             ui.column()
-                .w(width + 8.0)
-                .radius(8.0)
+                .w(width)
+                .radius(radius::SURFACE)
                 .fill(c.raised)
                 .border(1.0, c.line)
                 .shadow(c.popup_shadow())
-                .pad(Edges::all(4.0))
+                .pad(Edges::all(5.0))
                 .a11y(|a| {
                     a.role = Role::ListBox;
                     a.label = Some("Suggestions".into());
@@ -292,8 +295,8 @@ impl Shell {
                         ui.row()
                             .id(id)
                             .h(m.menu + 2.0)
-                            .radius(5.0)
-                            .pad(Edges::xy(9.0, 0.0))
+                            .radius(radius::CONTROL)
+                            .pad(Edges::xy(8.0, 0.0))
                             .gap(10.0)
                             .fill(fill)
                             .on_click(Msg::Suggest(i))
@@ -316,6 +319,7 @@ impl Shell {
                     }
                 });
         });
+        ui.ease_layer(point(0.0, -6.0));
     }
 
     /// Window buttons with the glyphs and places Windows users expect. Windows describes

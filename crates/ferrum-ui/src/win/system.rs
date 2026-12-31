@@ -84,6 +84,27 @@ pub fn animations() -> bool {
     read.is_err() || on.as_bool()
 }
 
+/// The local calendar day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Today {
+    /// Sunday is zero.
+    pub weekday: usize,
+    /// One to 31.
+    pub day: u16,
+    /// January is one.
+    pub month: usize,
+}
+
+pub fn today() -> Today {
+    // SAFETY: No preconditions.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    Today {
+        weekday: now.wDayOfWeek.into(),
+        day: now.wDay,
+        month: now.wMonth.into(),
+    }
+}
+
 /// Zero if the caret should not blink.
 pub fn caret_blink() -> Duration {
     // SAFETY: No preconditions.
