@@ -588,13 +588,15 @@ mod tests {
 
     #[test]
     fn stored_data_cannot_request_privileged_or_unsafe_navigation() {
-        let mut data = ProfileData::default();
-        data.bookmarks = [Bookmark {
-            title: "x".into(),
-            url: "file:///C:/test".into(),
-            folder: String::new(),
-        }]
-        .into();
+        let mut data = ProfileData {
+            bookmarks: [Bookmark {
+                title: "x".into(),
+                url: "file:///C:/test".into(),
+                folder: String::new(),
+            }]
+            .into(),
+            ..Default::default()
+        };
         data.tabs.push(SavedTab {
             url: "https://example.test".into(),
             back: vec!["javascript:x".into(), "https://other.test".into()],

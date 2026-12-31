@@ -1031,7 +1031,7 @@ impl<A: App> Runtime<A> {
     fn hit_node(&self, i: usize, at: Point, chain: &mut Vec<usize>) -> bool {
         let (node, item) = (&self.ui.nodes[i], &self.ui.items[i]);
         let inside = node.rect().contains(at);
-        if item.look.opacity <= 0.0 || (item.look.clip && !inside) {
+        if item.look.through || item.look.opacity <= 0.0 || (item.look.clip && !inside) {
             return false;
         }
         if node.first != NONE {

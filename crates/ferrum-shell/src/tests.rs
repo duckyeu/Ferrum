@@ -1618,3 +1618,26 @@ fn the_menu_of_a_page_lists_only_what_applies() {
         [Command::FocusContent, Command::InPage(PageAction::Copy)]
     );
 }
+
+fn a_page_can_be_used_while_it_comes_in() {
+    let mut view = four();
+    view.history = visits(&[("Iron", "https://en.wikipedia.org/wiki/Iron")]);
+    let mut b = Bench::new(view);
+    b.rt.with(|app, cx| {
+        let mut view = app.view.clone();
+        open(&mut view, Page::History, "History");
+        app.show(&view, cx);
+    });
+    b.now += Duration::from_millis(16);
+    b.rt.frame(b.now);
+    let button = Id::new("history.clear");
+    assert!(b.rt.is_moving() && b.has(button));
+    let at = b.rect(button).center();
+    b.rt.pointer_moved(at);
+    b.rt.pointer_down(at, Button::Left, 1, false);
+    b.now += Duration::from_millis(16);
+    b.rt.frame(b.now);
+    b.rt.pointer_up(at, Button::Left);
+    b.settle();
+    assert!(b.rt.app.dialog.is_some());
+}

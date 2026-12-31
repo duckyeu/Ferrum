@@ -84,6 +84,7 @@ impl Shell {
                         .pin(point(0.0, 0.0), point(0.0, 0.0))
                         .size(at.w, at.h)
                         .fill(self.c.page.alpha(1.0 - shown))
+                        .through()
                         .done();
                 }
             });

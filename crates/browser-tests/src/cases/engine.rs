@@ -1,7 +1,6 @@
 //! Chromium itself: it starts, renders and keeps its renderers locked up.
 use crate::browser::wait;
 use crate::{Test, process};
-use std::time::Duration;
 
 /// Switches that would weaken the browser. None may ever reach a child process.
 const UNSAFE: [&str; 6] = [
@@ -55,9 +54,9 @@ pub fn probe(test: &Test) {
             matches!(process.try_wait(), Ok(None)),
             "the probe ended early"
         );
-        process::tree(process.id()).into_iter().any(|id| {
-            process::command_line(id).is_ok_and(|line| line.contains("--type=renderer"))
-        })
+        process::tree(process.id())
+            .into_iter()
+            .any(|id| process::command_line(id).is_ok_and(|line| line.contains("--type=renderer")))
     });
     check_sandbox(test, process.id());
     let mut status = None;

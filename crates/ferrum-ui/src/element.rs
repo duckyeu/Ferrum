@@ -113,6 +113,8 @@ pub(crate) struct Look {
     pub opacity: f32,
     pub clip: bool,
     pub raised: bool,
+    /// The pointer reaches what lies below.
+    pub through: bool,
     pub ring: f32,
 }
 
@@ -128,6 +130,7 @@ impl Default for Look {
             opacity: 1.0,
             clip: false,
             raised: false,
+            through: false,
             ring: 0.0,
         }
     }
@@ -1367,6 +1370,12 @@ impl<'a, M: Clone + 'static> El<'a, M> {
     /// Above its siblings.
     pub fn raise(mut self, raised: bool) -> Self {
         self.look().raised = raised;
+        self
+    }
+
+    /// Only looks: the pointer reaches what lies below.
+    pub fn through(mut self) -> Self {
+        self.look().through = true;
         self
     }
 

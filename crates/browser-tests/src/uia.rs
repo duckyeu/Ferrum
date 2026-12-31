@@ -79,6 +79,12 @@ impl Automation {
 }
 
 impl Element {
+    /// Where the control is now.
+    pub fn place(&self) -> Result<RECT> {
+        // SAFETY: Asks a live element.
+        unsafe { self.raw.CurrentBoundingRectangle() }
+    }
+
     fn pattern<T: Interface>(&self, id: UIA_PATTERN_ID) -> Result<T> {
         // SAFETY: A query on a live COM object of this thread.
         unsafe { self.raw.GetCurrentPatternAs(id) }
