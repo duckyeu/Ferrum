@@ -132,7 +132,8 @@ impl LayoutContext<'_> {
             btn(x + size * 2),
             icon,
             label,
-            matches!(tab.page, Page::Web | Page::Error).then_some(Action::Send(action)),
+            (matches!(tab.page, Page::Web | Page::Error) && !tab.url.is_empty())
+                .then_some(Action::Send(action)),
         );
         let menu = right - size;
         self.button(s, btn(menu), "\u{e712}", "Ferrum menu", Some(Action::Menu));

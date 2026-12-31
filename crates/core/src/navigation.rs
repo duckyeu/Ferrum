@@ -29,6 +29,13 @@ impl WebUrl {
         &self.0
     }
 
+    pub(crate) fn same_origin(&self, other: &Self) -> bool {
+        match (Url::parse(self.as_str()), Url::parse(other.as_str())) {
+            (Ok(a), Ok(b)) => a.origin() == b.origin(),
+            _ => false,
+        }
+    }
+
     pub fn into_string(self) -> String {
         self.0
     }

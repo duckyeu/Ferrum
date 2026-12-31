@@ -47,12 +47,7 @@ pub(crate) fn draw(ctx: &LayoutContext<'_>, s: &mut Scene, tab: &Tab) {
         Page::NewTab => new_tab(ctx, s, r),
         Page::Error => {
             let y = r.y + (r.h / 3).max(28);
-            s.text(
-                rect(col.x, y, col.w, 42),
-                "Page unavailable",
-                c.ink,
-                Font::Title,
-            );
+            s.text(rect(col.x, y, col.w, 42), &tab.title, c.ink, Font::Title);
             s.text(
                 rect(col.x, y + 44, col.w, 29),
                 tab.error
@@ -61,14 +56,16 @@ pub(crate) fn draw(ctx: &LayoutContext<'_>, s: &mut Scene, tab: &Tab) {
                 c.muted,
                 Font::Body,
             );
-            button(
-                ctx,
-                s,
-                rect(col.x, y + 94, 90, 32),
-                "Retry",
-                Command::Reload,
-                true,
-            );
+            if !tab.url.is_empty() {
+                button(
+                    ctx,
+                    s,
+                    rect(col.x, y + 94, 90, 32),
+                    "Retry",
+                    Command::Reload,
+                    true,
+                );
+            }
             if tab.can_go_back {
                 button(
                     ctx,

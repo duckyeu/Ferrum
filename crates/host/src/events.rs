@@ -3,6 +3,7 @@
 use cef::*;
 use ferrum_contract::{Command, Metrics, TabId};
 use ferrum_core::navigation::WebUrl;
+use ferrum_core::visits::Visit;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,7 @@ pub struct Key {
 
 pub enum Notice {
     Command(Command),
-    Committed(WebUrl, bool),
+    Committed(Visit),
     Title(String),
     Loading {
         busy: bool,
@@ -23,7 +24,7 @@ pub enum Notice {
         forward: bool,
     },
     Loaded {
-        safe: bool,
+        visit: Visit,
         zoom: u16,
     },
     Progress(f64),

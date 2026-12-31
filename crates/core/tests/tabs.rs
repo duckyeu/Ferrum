@@ -3,10 +3,21 @@ use ferrum_core::{
     navigation::WebUrl,
     profile::{MAX_TABS, ProfileData},
     tabs::{Direction, Effect, Tabs},
+    visits::Visit,
 };
 
 fn profile() -> Tabs {
     Tabs::new("primary".into(), false, ProfileData::default())
+}
+
+fn document(url: WebUrl, safe_get: bool) -> Visit {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    Visit {
+        serial: NEXT.fetch_add(1, Ordering::Relaxed),
+        url,
+        safe_get,
+    }
 }
 
 fn visit(tabs: &mut Tabs, address: &str, get: bool) -> TabId {
@@ -15,8 +26,9 @@ fn visit(tabs: &mut Tabs, address: &str, get: bool) -> TabId {
         panic!("submit rejected")
     };
     tabs.loading(id, true, false, false);
-    tabs.committed(id, url, get);
-    tabs.loaded(id, get);
+    let entry = document(url, get);
+    tabs.committed(id, entry.clone());
+    assert!(tabs.loaded(id, entry));
     tabs.loading(id, false, false, false);
     id
 }
@@ -60,7 +72,10 @@ fn close_is_two_phase_reopen_has_a_fresh_identity() {
     assert_ne!(t.active(), a);
     assert_eq!(t.snapshot().selected().unwrap().url, "https://a.test/");
     t.title(a, "stale");
-    t.committed(a, WebUrl::parse("https://old.test").unwrap(), true);
+    t.committed(
+        a,
+        document(WebUrl::parse("https://old.test").unwrap(), true),
+    );
     assert_eq!(t.snapshot().selected().unwrap().url, "https://a.test/");
 }
 
@@ -125,7 +140,7 @@ fn live_travel_prefers_chromium_and_restored_travel_keeps_direction() {
     visit(&mut t, "c.test", true);
     t.loading(id, false, true, false);
     assert!(matches!(t.dispatch(Back), Effect::Travel(Direction::Back)));
-    t.committed(id, WebUrl::parse("https://b.test").unwrap(), true);
+    t.committed(id, document(WebUrl::parse("https://b.test").unwrap(), true));
     t.loading(id, false, true, true);
     t.dispatch(NewTab);
     t.discard_confirmed(id);
@@ -140,7 +155,7 @@ fn live_travel_prefers_chromium_and_restored_travel_keeps_direction() {
             panic!("expected GET fallback")
         };
         assert_eq!(url.as_str(), target);
-        t.committed(id, url, true);
+        t.committed(id, document(url, true));
         t.loading(id, false, true, false);
     }
     assert!(t.tab(id).unwrap().can_go_back);
@@ -217,8 +232,8 @@ fn failed_navigation_is_never_replayed_after_a_successful_retry() {
     let id = visit(&mut t, "https://good.test", true);
     let failed = WebUrl::parse("https://failed.test/").unwrap();
     t.dispatch(Submit(failed.as_str().into()));
-    t.failed(id, Some(failed), "Connection failed.");
-    t.loaded(id, true); // Some error documents produce a terminal load callback.
+    t.failed(id, Some(failed.clone()), "Connection failed.");
+    assert!(!t.loaded(id, document(failed, true))); // Some error documents produce a terminal load callback.
     assert!(t.tab(id).unwrap().can_go_back);
     assert_eq!(t.tab(id).unwrap().page, Page::Error);
     assert!(
@@ -231,4 +246,55 @@ fn failed_navigation_is_never_replayed_after_a_successful_retry() {
     let data = t.take_save().unwrap();
     assert_eq!(data.tabs[0].back, ["https://good.test/"]);
     assert!(data.tabs[0].forward.is_empty());
+}
+
+#[test]
+fn cancelled_shutdown_does_not_repeat_a_closed_form_response() {
+    let mut t = profile();
+    let get = visit(&mut t, "https://safe.test", true);
+    t.dispatch(NewTab);
+    let form = visit(&mut t, "https://shop.test/receipt", false);
+    t.dispatch(NewTab);
+    let veto = visit(&mut t, "https://editor.test/", true);
+    t.shutdown_confirmed(get);
+    t.shutdown_confirmed(form);
+    t.dispatch(Select(veto)); // User declines the next unload prompt.
+    assert!(t.recovery_url(get).is_some());
+    t.dispatch(Select(form));
+    assert_eq!(t.tab(form).unwrap().page, Page::Error);
+    assert!(t.tab(form).unwrap().url.is_empty());
+    assert!(t.recovery_url(form).is_none());
+    assert!(matches!(t.dispatch(Reload), Effect::None));
+    assert!(matches!(t.dispatch(Duplicate(form)), Effect::None));
+    assert!(t.take_save().unwrap().tabs[1].url.is_empty());
+    visit(&mut t, "https://after.test", true);
+    assert_eq!(
+        t.recovery_url(form).unwrap().as_str(),
+        "https://after.test/"
+    );
+}
+
+#[test]
+fn reordered_get_and_post_completions_cannot_promote_a_form_result() {
+    let mut t = profile();
+    let id = t.active();
+    let Effect::Navigate(url) = t.dispatch(Submit("https://store.test/receipt".into())) else {
+        panic!()
+    };
+    let get = document(url.clone(), true);
+    let form = document(url, false);
+    t.committed(id, get.clone());
+    t.committed(id, form.clone());
+    assert!(!t.loaded(id, get.clone()));
+    t.committed(id, get); // Even a delayed commit for the same address is stale.
+    assert!(t.loaded(
+        id,
+        Visit {
+            safe_get: true,
+            ..form
+        }
+    ));
+    assert!(t.snapshot().history.is_empty());
+    assert!(t.recovery_url(id).is_none());
+    assert!(t.take_save().unwrap().tabs[0].url.is_empty());
 }

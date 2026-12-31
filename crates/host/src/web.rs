@@ -72,7 +72,7 @@ impl WebView {
             parent,
             bus,
             visible: visible.clone(),
-            safe_request: Arc::new(AtomicBool::new(false)),
+            navigations: Default::default(),
         };
         let info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,

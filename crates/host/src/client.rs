@@ -3,8 +3,9 @@ use crate::events::{Event, Events, Key, Notice};
 use cef::*;
 use ferrum_contract::{Command, shortcut};
 use ferrum_core::navigation::{WebUrl, clean_title};
+use ferrum_core::visits::{Navigations, VisibleEntry};
 use std::sync::{
-    Arc,
+    Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
 };
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
@@ -15,7 +16,7 @@ pub struct Target {
     pub bus: Events,
     pub parent: isize,
     pub visible: Arc<AtomicBool>,
-    pub safe_request: Arc<AtomicBool>,
+    pub navigations: Arc<Mutex<Navigations>>,
 }
 
 impl Target {
@@ -23,12 +24,8 @@ impl Target {
         self.bus.send(Event::Engine(self.key, notice));
     }
 
-    fn safe_entry(&self, browser: Option<&Browser>) -> bool {
-        self.safe_request.load(Ordering::Acquire)
-            && browser
-                .and_then(|b| b.host())
-                .and_then(|host| host.visible_navigation_entry())
-                .is_some_and(|entry| entry.is_valid() != 0 && entry.has_post_data() == 0)
+    fn visits(&self) -> MutexGuard<'_, Navigations> {
+        self.navigations.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn new_page(
@@ -50,6 +47,19 @@ impl Target {
             ));
         }
     }
+}
+
+// Read the entire CEF snapshot before locking or invoking application code.
+fn visible_entry(browser: Option<&Browser>) -> Option<VisibleEntry> {
+    let entry = browser?.host()?.visible_navigation_entry()?;
+    if entry.is_valid() == 0 {
+        return None;
+    }
+    Some(VisibleEntry {
+        url: WebUrl::parse(&CefString::from(&entry.url()).to_string())?,
+        original: WebUrl::parse(&CefString::from(&entry.original_url()).to_string()),
+        has_post: entry.has_post_data() != 0,
+    })
 }
 
 wrap_client! {
@@ -98,9 +108,12 @@ wrap_display_handler! {
     struct Display { target: Target }
     impl DisplayHandler {
         fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
-            if frame.is_some_and(|f| f.is_main() != 0)
+            if let Some(frame) = frame.filter(|f| f.is_main() != 0)
                 && let Some(url) = url.and_then(|url| WebUrl::parse(&url.to_string())) {
-                self.target.send(Notice::Committed(url, self.target.safe_entry(browser.as_deref())));
+                let entry = visible_entry(browser.as_deref());
+                let key = CefString::from(&frame.identifier()).to_string();
+                let visit = self.target.visits().commit(key, url, entry);
+                self.target.send(Notice::Committed(visit));
             }
         }
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -147,16 +160,25 @@ wrap_load_handler! {
             self.target.send(Notice::Loading { busy: loading != 0, back: back != 0, forward: forward != 0 });
         }
         fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _code: i32) {
-            if frame.is_some_and(|f| f.is_main() != 0)
+            if let Some(frame) = frame.filter(|f| f.is_main() != 0)
+                && let Some(url) = WebUrl::parse(&CefString::from(&frame.url()).to_string())
                 && let Some(host) = browser.as_ref().and_then(|b| b.host()) {
-                self.target.send(Notice::Loaded { safe: self.target.safe_entry(browser.as_deref()), zoom: zoom_percent(&host) });
+                let entry = visible_entry(browser.as_deref());
+                let key = CefString::from(&frame.identifier()).to_string();
+                let visit = self.target.visits().finish(&key, &url, entry);
+                if let Some(visit) = visit {
+                    self.target.send(Notice::Loaded { visit, zoom: zoom_percent(&host) });
+                }
             }
         }
         fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, code: Errorcode,
             _text: Option<&CefString>, failed_url: Option<&CefString>) {
-            if code != Errorcode::ABORTED && frame.is_some_and(|f| f.is_main() != 0) {
+            if frame.is_some_and(|f| f.is_main() != 0) {
                 let url = failed_url.and_then(|s| WebUrl::parse(&s.to_string()));
-                self.target.send(Notice::Failed(url, describe_failure(code)));
+                self.target.visits().cancel(url.as_ref());
+                if code != Errorcode::ABORTED {
+                    self.target.send(Notice::Failed(url, describe_failure(code)));
+                }
             }
         }
     }
@@ -174,13 +196,13 @@ wrap_request_handler! {
                 || raw.starts_with("blob:") || raw.starts_with("data:")) {
                 return 0;
             }
-            if WebUrl::parse(&raw).is_none() {
+            let Some(url) = WebUrl::parse(&raw) else {
                 if main { self.target.send(Notice::Status("Web pages cannot open this kind of address.")); }
                 return 1;
-            }
+            };
             if main {
                 let get = CefString::from(&request.method()).to_string() == "GET" && request.post_data().is_none();
-                self.target.safe_request.store(get, Ordering::Release);
+                self.target.visits().begin(url, get);
             }
             0
         }

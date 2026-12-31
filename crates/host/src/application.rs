@@ -30,7 +30,12 @@ struct Application {
     start: Instant,
 }
 
-pub fn run(start: Instant, tabs: Tabs, profile: Option<Profile>) -> io::Result<()> {
+pub fn run(
+    start: Instant,
+    tabs: Tabs,
+    profile: Option<Profile>,
+    address: Option<String>,
+) -> io::Result<()> {
     let bus = Events::default();
     let ui = bus.clone();
     let window = Window::create(
@@ -56,7 +61,32 @@ pub fn run(start: Instant, tabs: Tabs, profile: Option<Profile>) -> io::Result<(
     };
     app.window.show();
     app.tabs.metrics_mut().startup_ms = Reading::Measured(monitor::elapsed(start));
-    app.sync(true);
+    if let Some(address) = address {
+        let selected = app.tabs.active();
+        if app
+            .tabs
+            .tab(selected)
+            .is_some_and(|t| t.page != Page::NewTab)
+        {
+            app.tabs.dispatch(Command::NewTab);
+            if app.tabs.active() != selected && app.tabs.recovery_url(selected).is_some() {
+                app.tabs.discard_confirmed(selected);
+            }
+        }
+        // A full collection must never cause a command-line URL to replace the user's tab.
+        if app
+            .tabs
+            .snapshot()
+            .selected()
+            .is_some_and(|t| t.page == Page::NewTab)
+        {
+            app.command(Command::Submit(address));
+        } else {
+            app.sync(true);
+        }
+    } else {
+        app.sync(true);
+    }
     bus.run(move |event| app.handle(event));
     Ok(())
 }
@@ -122,7 +152,8 @@ impl Application {
                 drop(view);
                 match reason {
                     Closing::Remove => self.tabs.close_confirmed(id),
-                    Closing::Discard | Closing::Shutdown => self.tabs.discard_confirmed(id),
+                    Closing::Discard => self.tabs.discard_confirmed(id),
+                    Closing::Shutdown => self.tabs.shutdown_confirmed(id),
                 }
                 if self.shutdown {
                     self.close_next();
@@ -132,8 +163,12 @@ impl Application {
                 return;
             }
             Notice::CloseCancelled => {
-                if let Some(view) = self.views.get_mut(&id) {
-                    view.closing = None;
+                let Some(view) = self.views.get_mut(&id) else {
+                    return;
+                };
+                if view.closing.take().is_none() {
+                    // A normal navigation was cancelled, not a tab or window close.
+                    return;
                 }
                 self.shutdown = false;
                 self.tabs.dispatch(Command::Select(id));
@@ -145,15 +180,17 @@ impl Application {
                 self.command(command);
                 return;
             }
-            Notice::Committed(url, safe) => self.tabs.committed(id, url, safe),
+            Notice::Committed(visit) => self.tabs.committed(id, visit),
             Notice::Title(title) => self.tabs.title(id, &title),
             Notice::Loading {
                 busy,
                 back,
                 forward,
             } => self.tabs.loading(id, busy, back, forward),
-            Notice::Loaded { safe, zoom } => {
-                self.tabs.loaded(id, safe);
+            Notice::Loaded { visit, zoom } => {
+                if !self.tabs.loaded(id, visit) {
+                    return;
+                }
                 self.tabs.set_zoom(id, zoom);
                 if let Some(restore) = self.views.get_mut(&id).and_then(|v| v.restoring.take()) {
                     self.tabs.metrics_mut().last_restore_ms =
@@ -313,7 +350,7 @@ impl Application {
         if !self.views.contains_key(&active)
             && let Some(tab) = self.tabs.tab(active)
             && tab.page == Page::Web
-            && let Some(url) = WebUrl::parse(&tab.url)
+            && let Some(url) = self.tabs.recovery_url(active)
         {
             self.materialize(active, &url, tab.lifecycle == Lifecycle::Restoring);
         }
@@ -361,7 +398,13 @@ impl Application {
         if self.views.values().any(|v| v.closing.is_some()) {
             return;
         }
-        if let Some(view) = self.views.values_mut().next() {
+        // Prefer recoverable pages. If another page vetoes shutdown, unrepeatable
+        // requests still have the best chance to retain their live documents.
+        if let Some(view) = self
+            .views
+            .values_mut()
+            .min_by_key(|v| (self.tabs.recovery_url(v.key.id).is_none(), v.key.id.0))
+        {
             view.request_close(Closing::Shutdown);
             return;
         }

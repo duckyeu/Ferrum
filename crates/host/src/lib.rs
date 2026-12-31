@@ -84,7 +84,7 @@ pub unsafe extern "C" fn RunWinMain(
     }
     let outcome = if launch.probe {
         probe::run()
-    } else if application::run(start, launch.tabs, launch.profile).is_ok() {
+    } else if application::run(start, launch.tabs, launch.profile, launch.address).is_ok() {
         0
     } else {
         6

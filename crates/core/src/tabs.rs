@@ -5,6 +5,7 @@ use crate::{
     profile::{
         MAX_BOOKMARKS, MAX_HISTORY, MAX_TABS, MAX_TRAIL, ProfileData, SavedTab, validated_settings,
     },
+    visits::Visit,
 };
 use ferrum_contract::{
     Command, Layout, Lifecycle, Link, Page, Security, Settings, Snapshot, Tab, TabId,
@@ -42,6 +43,7 @@ struct Trail {
     forward: Vec<String>,
     /// Web tabs must prove that the current entry is safe to reload.
     recoverable: bool,
+    document: Option<u64>,
     pending: Option<Direction>,
     engine_back: bool,
     engine_forward: bool,
@@ -350,7 +352,7 @@ impl Tabs {
                     return Effect::None;
                 };
                 let tab = &mut self.view.tabs[i];
-                if !matches!(tab.page, Page::Web | Page::Error) {
+                if !matches!(tab.page, Page::Web | Page::Error) || tab.url.is_empty() {
                     tab.url = url.as_str().into();
                     tab.title = tab.url.chars().take(128).collect();
                     tab.bookmarked = self.view.bookmarks.iter().any(|link| link.url == tab.url);
@@ -423,8 +425,54 @@ impl Tabs {
         })
     }
 
+    /// Only confirmed GET records may be materialized after an earlier view
+    /// was destroyed. A fresh address supplied by the user is handled separately.
+    pub fn recovery_url(&self, id: TabId) -> Option<WebUrl> {
+        let tab = self.tab(id)?;
+        (tab.page == Page::Web && self.trails.get(&id)?.recoverable)
+            .then(|| WebUrl::parse(&tab.url))?
+    }
+
+    /// Shutdown may be cancelled by a later tab. Never recreate closed form
+    /// responses as a GET in the surviving window, even on an explicit reload.
+    pub fn shutdown_confirmed(&mut self, id: TabId) {
+        if self.recovery_url(id).is_some() {
+            self.discard_confirmed(id);
+        } else {
+            self.closed_without_recovery(id);
+        }
+    }
+
+    fn closed_without_recovery(&mut self, id: TabId) {
+        let Some(index) = self.index(id) else { return };
+        let tab = &mut self.view.tabs[index];
+        *tab = Tab {
+            id,
+            pinned: tab.pinned,
+            lifecycle: if id == self.view.active {
+                Lifecycle::Active
+            } else {
+                Lifecycle::Background
+            },
+            page: Page::Error,
+            title: "Page closed".into(),
+            error: Some(
+                "This page closed during shutdown. Ferrum can't safely repeat its request.".into(),
+            ),
+            security: Security::Failed,
+            zoom_percent: 100,
+            ..Tab::default()
+        };
+        self.trails.remove(&id);
+        self.dirty = true;
+    }
+
     /// The caller has received CEF OnBeforeClose and released the page.
     pub fn discard_confirmed(&mut self, id: TabId) {
+        if self.recovery_url(id).is_none() {
+            self.closed_without_recovery(id);
+            return;
+        }
         let Some(i) = self.index(id) else { return };
         let tab = &mut self.view.tabs[i];
         if tab.page != Page::Web {
@@ -438,6 +486,7 @@ impl Tabs {
         if let Some(trail) = self.trails.get_mut(&id) {
             trail.engine_back = false;
             trail.engine_forward = false;
+            trail.document = None;
             trail.pending = None;
             trail.reflect(tab);
         }
@@ -565,7 +614,10 @@ impl Tabs {
             Forward => return self.travel(Direction::Forward),
             FocusContent => return Effect::FocusContent,
             FocusAddress => return Effect::FocusAddress,
-            Reload | ReloadIgnoringCache => return Effect::Reload { ignore_cache: command == ReloadIgnoringCache },
+            Reload | ReloadIgnoringCache if self.tab(active).is_some_and(|tab| {
+                matches!(tab.page, Page::Web | Page::Error) && !tab.url.is_empty()
+            }) => return Effect::Reload { ignore_cache: command == ReloadIgnoringCache },
+            Reload | ReloadIgnoringCache => {}
             Stop => return Effect::Stop,
             Print => return Effect::Print,
             ZoomIn => return Effect::Zoom(1),
@@ -586,12 +638,21 @@ impl Tabs {
     }
 
     /// Never trust a page title, window caption or user edit as an origin indicator.
-    pub fn committed(&mut self, id: TabId, url: WebUrl, safe_get: bool) {
+    pub fn committed(&mut self, id: TabId, visit: Visit) {
+        let Visit {
+            serial,
+            url,
+            safe_get,
+        } = visit;
         let Some(index) = self.index(id) else { return };
         let Some(trail) = self.trails.get_mut(&id) else {
             return;
         };
         let tab = &mut self.view.tabs[index];
+        if trail.document.is_some_and(|last| serial <= last) {
+            return;
+        }
+        trail.document = Some(serial);
         trail.commit(&tab.url, url.as_str(), safe_get);
         trail.reflect(tab);
         tab.page = Page::Web;
@@ -651,17 +712,23 @@ impl Tabs {
         }
     }
 
-    pub fn loaded(&mut self, id: TabId, safe_get: bool) {
-        let Some(index) = self.index(id) else { return };
+    pub fn loaded(&mut self, id: TabId, visit: Visit) -> bool {
+        let Some(index) = self.index(id) else {
+            return false;
+        };
         let tab = &self.view.tabs[index];
-        if tab.page != Page::Web {
-            return;
+        let Some(trail) = self.trails.get_mut(&id) else {
+            return false;
+        };
+        if tab.page != Page::Web
+            || tab.url != visit.url.as_str()
+            || trail.document != Some(visit.serial)
+        {
+            return false;
         }
-        if let Some(trail) = self.trails.get_mut(&id) {
-            trail.recoverable = safe_get;
-        }
+        trail.recoverable &= visit.safe_get;
         self.dirty = true;
-        if !self.view.private && safe_get {
+        if !self.view.private && trail.recoverable {
             let mut links = Vec::with_capacity((self.view.history.len() + 1).min(MAX_HISTORY));
             links.push(Link {
                 title: tab.title.clone(),
@@ -677,6 +744,7 @@ impl Tabs {
             );
             self.view.history = links.into();
         }
+        true
     }
 
     pub fn progress(&mut self, id: TabId, value: f64) {
@@ -699,6 +767,7 @@ impl Tabs {
         // A failed navigation can arrive before CEF reports an address change.
         // Preserve the last successful GET, never the unreachable destination.
         if let Some(trail) = self.trails.get_mut(&id) {
+            trail.document = None;
             trail.commit(
                 &tab.url,
                 url.as_ref().map_or(&tab.url, WebUrl::as_str),

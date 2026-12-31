@@ -14,6 +14,7 @@ pub struct Launch {
     pub root: PathBuf,
     pub cache: PathBuf,
     pub tabs: Tabs,
+    pub address: Option<String>,
     pub probe: bool,
 }
 
@@ -81,24 +82,14 @@ impl Launch {
         if root.to_str().is_none() || cache.to_str().is_none() {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut tabs = Tabs::new(name.as_str().to_string(), private, data);
-        if let Some(address) = address {
-            use ferrum_contract::{Command, Page};
-            if tabs
-                .snapshot()
-                .selected()
-                .is_some_and(|t| t.page != Page::NewTab)
-            {
-                tabs.dispatch(Command::NewTab);
-            }
-            tabs.dispatch(Command::Submit(address));
-        }
+        let tabs = Tabs::new(name.as_str().to_string(), private, data);
         Ok(Self {
             profile,
             ephemeral,
             root,
             cache,
             tabs,
+            address,
             probe,
         })
     }

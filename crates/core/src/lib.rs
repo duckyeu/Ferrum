@@ -3,3 +3,4 @@
 pub mod navigation;
 pub mod profile;
 pub mod tabs;
+pub mod visits;
