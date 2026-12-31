@@ -95,3 +95,67 @@ pub fn menus(test: &Test) {
     b.wait_page("Places");
     b.stop();
 }
+
+/// A page fills the monitor, names itself, and everything is as before afterwards.
+pub fn fullscreen(test: &Test) {
+    let b = test.browser(&["--profile", "test"]);
+    b.open(&test.site.url("/one"), "First rendered");
+    b.click("new-tab");
+    b.wait_page("New tab");
+    b.open(&test.site.url("/video"), "Page with a video");
+    for maximized in [false, true] {
+        if maximized {
+            b.maximize();
+            let wide = f64::from(b.monitor()[2] - b.monitor()[0]) / b.scale();
+            wait("a page in the larger window", || {
+                b.page_area().is_some_and(|p| p[2] > wide - 4.0)
+            });
+        }
+        let (window, page) = (b.area(), b.page_area());
+        b.click_page(200, 200, Mouse::Left);
+        b.wait_page("Full");
+        wait("a window as large as the monitor", || {
+            b.area() == b.monitor()
+        });
+        let whole = b.monitor().map(|v| f64::from(v) / b.scale());
+        wait("a page as large as the monitor", || {
+            b.page_area()
+                .is_some_and(|p| p == [0.0, 0.0, whole[2] - whole[0], whole[3] - whole[1]])
+        });
+        wait("the end of the bars", || {
+            b.find("address").is_none() && b.find("menu").is_none()
+        });
+        let site = test.site.origin.trim_start_matches("http://");
+        b.need_named(&format!("{site} fills the screen. Press Esc to leave."));
+        test.picture(&b, "full");
+        b.key(VK_ESCAPE, PLAIN);
+        b.wait_page("Small");
+        wait("the old place of the window", || b.area() == window);
+        wait("the old place of the page", || b.page_area() == page);
+        assert_eq!(b.is_maximized(), maximized);
+        b.need("address");
+    }
+
+    // Another tab never appears without its bars, and the page has to ask again.
+    b.click_page(200, 200, Mouse::Left);
+    b.wait_page("Full");
+    b.key(VK_1, CTRL);
+    b.wait_page("First rendered");
+    b.need("address");
+    b.key(VK_2, CTRL);
+    b.wait_page("Small");
+    b.need("address");
+
+    // The user can do it with every page.
+    b.key(VK_F11, PLAIN);
+    b.need_named("Press F11 to leave the full screen.");
+    wait("the end of the bars", || b.find("address").is_none());
+    assert_eq!(b.area(), b.monitor());
+    b.key(VK_1, CTRL);
+    b.wait_page("First rendered");
+    assert!(b.find("address").is_none());
+    b.key(VK_F11, PLAIN);
+    b.need("address");
+    assert!(b.is_maximized());
+    b.stop();
+}

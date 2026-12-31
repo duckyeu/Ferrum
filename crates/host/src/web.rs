@@ -35,6 +35,7 @@ pub struct WebView {
     bounds: Option<Bounds>,
     muted: bool,
     retired: Arc<AtomicBool>,
+    fullscreen: Arc<AtomicBool>,
 }
 
 impl WebView {
@@ -85,6 +86,7 @@ impl WebView {
         let visible = Arc::new(AtomicBool::new(false));
         let find_visible = Arc::new(AtomicBool::new(false));
         let retired = Arc::new(AtomicBool::new(false));
+        let fullscreen = Arc::new(AtomicBool::new(false));
         let find_requests = Arc::new(Mutex::new(FindRequests::default()));
         let target = Target {
             key,
@@ -98,6 +100,7 @@ impl WebView {
             forms: Default::default(),
             retired: retired.clone(),
             menu_key: Default::default(),
+            fullscreen: fullscreen.clone(),
         };
         let info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
@@ -137,6 +140,7 @@ impl WebView {
             bounds: None,
             muted: false,
             retired,
+            fullscreen,
             closing: None,
             restoring: start,
         })
@@ -336,6 +340,14 @@ impl WebView {
         self.position(Bounds::default(), false, true);
         if let Some(frame) = self.browser.main_frame() {
             frame.load_url(Some(&CefString::from("about:blank")));
+        }
+    }
+
+    pub fn leave_fullscreen(&self) {
+        if self.fullscreen.swap(false, Ordering::AcqRel)
+            && let Some(host) = self.host()
+        {
+            host.exit_fullscreen(1);
         }
     }
 

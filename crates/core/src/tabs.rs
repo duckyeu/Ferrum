@@ -50,6 +50,8 @@ pub enum Effect {
     Download(DownloadId, DownloadAction),
     ClearDownloads,
     InPage(PageAction),
+    /// The page in front gives the screen back.
+    LeaveFullscreen,
     CloseWindow,
 }
 
@@ -582,6 +584,7 @@ impl Tabs {
             return;
         }
         tab.find = None;
+        tab.fullscreen = false;
         tab.lifecycle = if id == self.view.active {
             Lifecycle::Restoring
         } else {
@@ -716,7 +719,21 @@ impl Tabs {
             Back => return self.travel(Direction::Back),
             Forward => return self.travel(Direction::Forward),
             FocusContent => return Effect::FocusContent,
-            FocusAddress => return Effect::FocusAddress,
+            FocusAddress => {
+                // The field is part of the bars, which are hidden.
+                let full = self.tab(active).is_some_and(|t| t.fullscreen);
+                self.view.fullscreen &= self.tab(active).is_some_and(|t| t.page == Page::NewTab);
+                if full {
+                    self.set_fullscreen(active, false);
+                }
+                return Effect::FocusAddress;
+            }
+            ToggleFullscreen => {
+                if self.tab(active).is_some_and(|t| t.fullscreen) {
+                    return Effect::LeaveFullscreen;
+                }
+                self.view.fullscreen ^= true;
+            }
             ShowMenu => return Effect::ShowMenu,
             ShowFind | FindNext { .. } | StopFind | Find { .. } => {
                 let Some(i) = self.index(active) else { return Effect::None };
@@ -898,6 +915,13 @@ impl Tabs {
         }
     }
 
+    pub fn set_fullscreen(&mut self, id: TabId, on: bool) {
+        if let Some(index) = self.index(id) {
+            let tab = &mut self.view.tabs[index];
+            tab.fullscreen = on && tab.page == Page::Web;
+        }
+    }
+
     pub fn set_zoom(&mut self, id: TabId, percent: u16) {
         if let Some(index) = self.index(id) {
             self.view.tabs[index].zoom_percent = percent;
@@ -966,6 +990,7 @@ impl Tabs {
         // Never reuse the previous tab URL as a fallback for an unsafe failure.
         tab.url = retry.map(WebUrl::into_string).unwrap_or_default();
         tab.page = Page::Error;
+        tab.fullscreen = false;
         tab.find = None;
         tab.favicon = None;
         if self.view.active == id {

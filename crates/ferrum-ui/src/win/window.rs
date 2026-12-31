@@ -82,6 +82,8 @@ struct Host<A: App> {
     surrogate: Cell<u16>,
     click: Cell<Option<(u32, POINT, Button, u32)>>,
     wheel: Cell<f32>,
+    /// Style and place to return to while the window fills a monitor.
+    full: Cell<Option<(WINDOW_STYLE, WINDOWPLACEMENT)>>,
 }
 
 pub struct Window<A: App>(Rc<Host<A>>);
@@ -148,6 +150,7 @@ impl<A: App> Window<A> {
             surrogate: Cell::default(),
             click: Cell::default(),
             wheel: Cell::new(system::wheel_step()),
+            full: Cell::default(),
         });
         host.rt.borrow_mut().set_blink(system::caret_blink());
         // SAFETY: Plain queries and changes of a window that belongs to this thread.
@@ -220,6 +223,11 @@ impl<A: App> Window<A> {
         if self.0.look.replace(look) != look {
             self.0.decorate();
         }
+    }
+
+    /// Fills the monitor the window is on, or returns to the place it had before.
+    pub fn set_fullscreen(&self, on: bool) {
+        self.0.set_fullscreen(on);
     }
 
     pub fn focus(&self) {
@@ -323,7 +331,56 @@ impl<A: App> Host<A> {
 
     fn maximized(&self) -> bool {
         // SAFETY: The window belongs to this thread.
-        unsafe { IsZoomed(self.hwnd.get()).as_bool() }
+        self.full.get().is_none() && unsafe { IsZoomed(self.hwnd.get()).as_bool() }
+    }
+
+    fn set_fullscreen(&self, on: bool) {
+        if self.full.get().is_some() == on {
+            return;
+        }
+        let hwnd = self.hwnd.get();
+        // SAFETY: Changes style and place of this thread's own window. The structure is
+        // live and carries its size. No borrow is held, because messages arrive meanwhile.
+        unsafe {
+            if on {
+                let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
+                let mut place = WINDOWPLACEMENT {
+                    length: size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                if GetWindowPlacement(hwnd, &mut place).is_err() {
+                    return;
+                }
+                self.full.set(Some((style, place)));
+                let bare = style & !(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE);
+                SetWindowLongPtrW(hwnd, GWL_STYLE, bare.0 as isize);
+                self.fill_monitor();
+            } else if let Some((style, place)) = self.full.take() {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !WS_MAXIMIZE).0 as isize);
+                let _ = SetWindowPlacement(hwnd, &place);
+                let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, keep | SWP_FRAMECHANGED);
+            }
+        }
+        if self.measure() {
+            self.render();
+        }
+    }
+
+    fn fill_monitor(&self) {
+        let r = self.monitor().rcMonitor;
+        // SAFETY: Moves this thread's own window.
+        let _ = unsafe {
+            SetWindowPos(
+                self.hwnd.get(),
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+        };
     }
 
     /// Thickness of the invisible resize border in physical pixels.
@@ -867,6 +924,9 @@ impl<A: App> Host<A> {
     }
 
     fn hit_test(&self, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if self.full.get().is_some() {
+            return LRESULT(HTCLIENT as isize);
+        }
         let hwnd = self.hwnd.get();
         // SAFETY: Windows knows the left, right and bottom borders best.
         let standard = unsafe { DefWindowProcW(hwnd, WM_NCHITTEST, wp, lp) };
@@ -936,6 +996,9 @@ impl<A: App> Host<A> {
 
     /// Keeps the standard borders on three sides and removes the title bar.
     fn frame_size(&self, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if self.full.get().is_some() {
+            return LRESULT(0);
+        }
         // SAFETY: With wParam TRUE, lParam points to NCCALCSIZE_PARAMS for this call.
         unsafe {
             let area = &mut (*(lp.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
@@ -1121,6 +1184,13 @@ impl<A: App> Proc for Host<A> {
                     x: px(self.min.w * s) + edge * 2,
                     y: px(self.min.h * s) + edge,
                 };
+                Some(LRESULT(0))
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED if self.full.get().is_some() => {
+                self.fill_monitor();
+                if self.measure() {
+                    self.render();
+                }
                 Some(LRESULT(0))
             }
             WM_DPICHANGED => {

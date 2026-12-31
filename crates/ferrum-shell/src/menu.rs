@@ -176,7 +176,18 @@ impl Shell {
         } else {
             (Icon::TabsLeft, "Vertical tabs")
         };
+        let label_full = if self.view.fullscreen {
+            "Leave full screen"
+        } else {
+            "Full screen"
+        };
         items.extend([
+            Item::new(
+                Icon::Window,
+                label_full,
+                "F11",
+                send(Command::ToggleFullscreen),
+            ),
             Item::new(icon, label, "Ctrl+Shift+A", send(Command::ToggleLayout)),
             Item::new(
                 Icon::Settings,
@@ -189,7 +200,10 @@ impl Shell {
         Menu {
             label: "Ferrum menu",
             items,
-            anchor: cx.rect(button).unwrap_or_default(),
+            // Without a toolbar the menu opens in the corner where its button was.
+            anchor: cx
+                .rect(button)
+                .unwrap_or(rect(cx.window().w - 8.0, 0.0, 0.0, 0.0)),
             side: Side::Bottom,
             origin: Id::NONE,
         }

@@ -260,6 +260,7 @@ impl Application {
                 self.sync(!background);
                 return;
             }
+            Notice::Fullscreen(on) => self.tabs.set_fullscreen(id, on),
             Notice::Context(context) if selected => {
                 self.window.open_page_menu(&context.menu);
                 self.context = self.views.get(&id).map(|v| (v.key, context));
@@ -285,8 +286,17 @@ impl Application {
             Effect::ShowMenu => Some(Window::open_menu),
             _ => None,
         };
+        if matches!(effect, Effect::FocusAddress | Effect::LeaveFullscreen)
+            && let Some(view) = view
+        {
+            view.leave_fullscreen();
+        }
         match effect {
-            Effect::None | Effect::FocusAddress | Effect::FocusFind | Effect::ShowMenu => {}
+            Effect::None
+            | Effect::LeaveFullscreen
+            | Effect::FocusAddress
+            | Effect::FocusFind
+            | Effect::ShowMenu => {}
             Effect::FocusContent => focus = true,
             Effect::Find {
                 text,
@@ -437,6 +447,9 @@ impl Application {
             if let Some(tab) = self.tabs.tab(*id) {
                 view.position(bounds, *id == active && tab.page == Page::Web, tab.muted);
                 view.show_find(tab.find.is_some());
+                if *id != active {
+                    view.leave_fullscreen();
+                }
             }
         }
     }

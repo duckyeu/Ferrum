@@ -17,6 +17,7 @@ use ferrum_ui::shape::Icon;
 const HINT: Id = Id::new("hint");
 const LINK: Id = Id::new("link");
 const TOAST: Id = Id::new("toast");
+const FULL: Id = Id::new("fullscreen");
 
 impl Shell {
     /// The window itself. A web page shows through the part that is not painted.
@@ -32,6 +33,9 @@ impl Shell {
                     .fill(self.c.page)
                     .clip()
                     .children(|ui| self.local_page(ui));
+            }
+            if self.view.fills_screen() {
+                return;
             }
             if self.vertical() || side > 0.0 {
                 self.sidebar(ui, side);
@@ -51,6 +55,7 @@ impl Shell {
     pub fn overlays(&mut self, ui: &mut View) {
         self.link(ui);
         self.message(ui);
+        self.fullscreen_hint(ui);
         self.find_bar(ui);
         self.suggestions(ui);
         self.menu_layer(ui);
@@ -87,19 +92,32 @@ impl Shell {
 
     /// A message from the browser, for a few seconds.
     fn message(&mut self, ui: &mut View) {
-        let Some((n, text)) = &self.toast else { return };
+        if let Some((n, text)) = &self.toast {
+            let bottom = self.frame.content.bottom() - 60.0;
+            self.note(ui, TOAST, *n, text, bottom);
+        }
+    }
+
+    /// Names the site that fills the screen, so that it cannot pose as something else.
+    fn fullscreen_hint(&mut self, ui: &mut View) {
+        if let Some((n, text)) = &self.full_hint {
+            self.note(ui, FULL, *n, text, 24.0);
+        }
+    }
+
+    fn note(&self, ui: &mut View, layer: Id, n: u64, text: &str, y: f32) {
         let (c, area) = (self.c, self.frame.content);
-        let id = TOAST.with(*n);
+        let id = layer.with(n);
         let shown = ui.animate_from(id, 0, 0.0, 1.0, QUICK);
         let limit = (area.w - 48.0).max(100.0);
         let width = (ui.measure(text, BODY).w + 52.0).min(limit).ceil();
         let place = Place::Overlay(rect(
             (area.x + (area.w - width) / 2.0).round(),
-            area.bottom() - 60.0,
+            y,
             width,
             36.0,
         ));
-        ui.layer(TOAST, place, |ui| {
+        ui.layer(layer, place, |ui| {
             ui.row()
                 .size(FILL, FILL)
                 .radius(8.0)
@@ -110,7 +128,7 @@ impl Shell {
                 .a11y(|a| {
                     a.role = Role::Status;
                     a.live = true;
-                    a.label = Some(text.as_str().into());
+                    a.label = Some(text.into());
                 })
                 .children(|ui| {
                     ui.icon(Icon::Info, 16.0, c.accent).done();

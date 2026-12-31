@@ -185,6 +185,8 @@ pub struct Tab {
     pub error: Option<String>,
     /// Downloads that this page started and that still run.
     pub transfers: u32,
+    /// The page fills the screen, for example with a video.
+    pub fullscreen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -241,11 +243,18 @@ pub struct Snapshot {
     pub restart_required: bool,
     /// Newest first. Kept in memory only.
     pub downloads: Arc<[Download]>,
+    /// The window fills the screen because the user wants that for every page.
+    pub fullscreen: bool,
 }
 
 impl Snapshot {
     pub fn selected(&self) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == self.active)
+    }
+
+    /// Only the page is visible.
+    pub fn fills_screen(&self) -> bool {
+        self.fullscreen || self.selected().is_some_and(|t| t.fullscreen)
     }
 }
 
@@ -301,6 +310,8 @@ pub enum Command {
     ClearDownloads,
     /// Something from the menu of the page, for the place where it was opened.
     InPage(PageAction),
+    /// Leaves the full screen of a page, or changes that of the window.
+    ToggleFullscreen,
     LayoutChanged,
     CloseWindow,
 }
