@@ -8,8 +8,8 @@ use crate::{
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Command, FindState, Icon, Layout, Lifecycle, Link, Page, Security, Settings, Snapshot, Tab,
-    TabId,
+    Command, Download, DownloadAction, DownloadId, FindState, Icon, Layout, Lifecycle, Link, Page,
+    PageAction, Security, Settings, Snapshot, Tab, TabId,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -47,6 +47,9 @@ pub enum Effect {
     NewPrivateWindow,
     Close(TabId),
     ConfirmDiscard(TabId),
+    Download(DownloadId, DownloadAction),
+    ClearDownloads,
+    InPage(PageAction),
     CloseWindow,
 }
 
@@ -179,6 +182,7 @@ fn native(id: TabId, page: Page) -> Tab {
     let title = match page {
         Page::Settings => "Settings",
         Page::Bookmarks => "Bookmarks",
+        Page::Downloads => "Downloads",
         Page::History => "History",
         Page::Performance => "Performance",
         _ => "New tab",
@@ -251,6 +255,22 @@ impl Tabs {
     }
     pub fn metrics_mut(&mut self) -> &mut ferrum_contract::Metrics {
         &mut self.view.metrics
+    }
+
+    pub fn set_downloads(&mut self, list: Arc<[Download]>, running: impl Fn(TabId) -> u32) {
+        self.view.downloads = list;
+        for tab in &mut self.view.tabs {
+            tab.transfers = running(tab.id);
+        }
+    }
+
+    /// The tab never showed a page, for example because its address was a download.
+    pub fn is_blank(&self, id: TabId) -> bool {
+        self.tab(id).is_some_and(|t| t.page == Page::Web)
+            && self
+                .trails
+                .get(&id)
+                .is_some_and(|t| t.document.is_none() && t.back.is_empty() && t.forward.is_empty())
     }
 
     fn index(&self, id: TabId) -> Option<usize> {
@@ -746,6 +766,9 @@ impl Tabs {
                 self.view.can_reopen = false;
                 self.dirty = true;
             }
+            Download(id, action) => return Effect::Download(id, action),
+            ClearDownloads => return Effect::ClearDownloads,
+            InPage(action) => return Effect::InPage(action),
             LayoutChanged => {}
         }
         Effect::None

@@ -23,6 +23,7 @@ pub fn shortcut(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Command>
         (false, false, true, 0x25) => Back,
         (false, false, true, 0x27) => Forward,
         (true, false, false, 0x44) => ToggleBookmark,
+        (true, false, false, 0x4a) => Open(Page::Downloads),
         (true, false, false, 0x48) => Open(Page::History),
         (true, true, false, 0x4f) => Open(Page::Bookmarks),
         (true, false, false, 0xbc) => Open(Page::Settings),

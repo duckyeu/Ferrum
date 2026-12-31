@@ -53,6 +53,7 @@ pub fn internal_url(page: Page) -> Option<&'static str> {
         Page::Settings => "ferrum://settings",
         Page::History => "ferrum://history",
         Page::Bookmarks => "ferrum://bookmarks",
+        Page::Downloads => "ferrum://downloads",
         Page::Performance => "ferrum://performance",
         Page::Web | Page::Error => return None,
     })
@@ -65,6 +66,7 @@ pub fn internal_page(url: &str) -> Option<Page> {
         Page::Settings,
         Page::History,
         Page::Bookmarks,
+        Page::Downloads,
         Page::Performance,
     ]
     .into_iter()
@@ -171,6 +173,15 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
         Intent::Address(url) => return Some(Destination::Web(url)),
         Intent::Search(query) => query,
     };
+    search_url(query, engine).map(Destination::Web)
+}
+
+/// Always a search, also for text that looks like an address. Only for a request of the
+/// user that names the engine.
+pub fn search_url(query: &str, engine: SearchEngine) -> Option<WebUrl> {
+    if query.trim().is_empty() {
+        return None;
+    }
     let base = match engine {
         SearchEngine::DuckDuckGo => "https://duckduckgo.com/",
         SearchEngine::Google => "https://www.google.com/search",
@@ -178,7 +189,7 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
     };
     let mut url = Url::parse(base).ok()?;
     url.query_pairs_mut().append_pair("q", query);
-    WebUrl::parse(url.as_str()).map(Destination::Web)
+    WebUrl::parse(url.as_str())
 }
 
 #[cfg(test)]
@@ -263,5 +274,15 @@ mod tests {
     fn limit_untrusted_titles() {
         assert_eq!(clean_title("  safe\u{202e} \nname\u{0000}"), "safe name");
         assert_eq!(clean_title(&"😄".repeat(500)).chars().count(), 256);
+    }
+
+    #[test]
+    fn a_requested_search_never_becomes_an_address() {
+        let url = search_url("example.com/a?b", Bing).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://www.bing.com/search?q=example.com%2Fa%3Fb"
+        );
+        assert!(search_url("  ", Google).is_none());
     }
 }

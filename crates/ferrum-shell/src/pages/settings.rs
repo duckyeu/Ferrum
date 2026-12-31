@@ -41,7 +41,7 @@ const ACCENTS: [(Accent, &str); 5] = [
     (Accent::Graphite, "Graphite"),
 ];
 
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 15] = [
     ("New tab", "Ctrl+T"),
     ("Close tab", "Ctrl+W"),
     ("Reopen closed tab", "Ctrl+Shift+T"),
@@ -52,6 +52,7 @@ const KEYS: [(&str, &str); 14] = [
     ("Reload", "Ctrl+R or F5"),
     ("Find on page", "Ctrl+F, then F3"),
     ("Bookmark this page", "Ctrl+D"),
+    ("Downloads", "Ctrl+J"),
     ("Zoom", "Ctrl++, Ctrl+−, Ctrl+0"),
     ("Switch between tab layouts", "Ctrl+Shift+A"),
     ("Private window", "Ctrl+Shift+N"),
@@ -189,6 +190,16 @@ impl Shell {
                 pick("Google", engine(SearchEngine::Google)),
                 pick("Bing", engine(SearchEngine::Bing)),
             ]),
+        );
+        row(
+            "Downloads",
+            "Ask where to save",
+            "Otherwise files go to your Downloads folder and never replace others.",
+            "download folder location file save as",
+            Control::Switch(
+                s.ask_download,
+                self.with_settings(|s| s.ask_download ^= true),
+            ),
         );
         row(
             "Privacy",

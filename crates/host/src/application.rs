@@ -1,11 +1,15 @@
 use crate::{
+    context::{Context, Wish},
+    downloads::{Ask, Downloads, Transfer},
     events::{Event, Events, Key, Notice},
     monitor::{self, Monitor},
     web::{Closing, WebView},
 };
-use ferrum_contract::{Command, Lifecycle, Page, Reading, TabId};
+use ferrum_contract::{
+    Command, DownloadAction, DownloadId, Lifecycle, Page, PageAction, Reading, TabId,
+};
 use ferrum_core::{
-    navigation::WebUrl,
+    navigation::{WebUrl, search_url},
     profile::{Profile, Writer},
     tabs::{Effect, Tabs},
 };
@@ -20,6 +24,11 @@ struct Application {
     bus: Events,
     tabs: Tabs,
     views: HashMap<TabId, WebView>,
+    /// Browsers of closed tabs whose downloads still run.
+    retired: Vec<WebView>,
+    downloads: Downloads,
+    /// The place of the last page menu.
+    context: Option<(Key, Box<Context>)>,
     generation: u64,
     window: Window,
     monitor: Option<Monitor>,
@@ -37,6 +46,7 @@ pub fn run(
     address: Option<String>,
 ) -> io::Result<()> {
     let bus = Events::default();
+    let private = tabs.snapshot().private;
     let ui = bus.clone();
     let window = Window::create(
         tabs.snapshot(),
@@ -50,6 +60,9 @@ pub fn run(
         bus: bus.clone(),
         tabs,
         views: HashMap::new(),
+        retired: Vec::new(),
+        downloads: Downloads::new(bus.clone(), window.hwnd(), private),
+        context: None,
         generation: 0,
         window,
         writer,
@@ -124,7 +137,15 @@ impl Application {
                 return;
             }
             Event::Shell(_) => return,
+            Event::Transfer(transfer) => {
+                self.transfer(transfer);
+                return;
+            }
             Event::Engine(key, notice) => {
+                if self.retired.iter().any(|v| v.key == key) {
+                    self.retired_notice(key, notice);
+                    return;
+                }
                 if self.views.get(&key.id).is_none_or(|v| v.key != key) {
                     return;
                 }
@@ -139,6 +160,7 @@ impl Application {
         let selected = id == self.tabs.active();
         let closing = self.shutdown || self.views.get(&id).is_some_and(|v| v.closing.is_some());
         match notice {
+            Notice::ReadyToClose if !self.shutdown && self.retire(id) => return,
             Notice::ReadyToClose => {
                 if let Some(view) = self.views.get_mut(&id) {
                     view.tear_down();
@@ -236,6 +258,11 @@ impl Application {
             Notice::Open(url, background) if selected => {
                 self.tabs.open_web(url, background);
                 self.sync(!background);
+                return;
+            }
+            Notice::Context(context) if selected => {
+                self.window.open_page_menu(&context.menu);
+                self.context = self.views.get(&id).map(|v| (v.key, context));
                 return;
             }
             Notice::Failed(url, reason) => self.tabs.failed(id, url, reason),
@@ -358,7 +385,16 @@ impl Application {
                     view.request_close(Closing::Discard);
                 }
             }
+            Effect::InPage(action) => focus = self.act_on_page(action),
+            Effect::Download(id, action) => self.act_on_download(id, action),
+            Effect::ClearDownloads => {
+                self.downloads.clear();
+                self.show_downloads();
+            }
             Effect::CloseWindow => {
+                if !self.may_abandon_downloads() {
+                    return;
+                }
                 self.shutdown = true;
                 self.close_next();
                 return;
@@ -428,6 +464,9 @@ impl Application {
         if let Some(monitor) = &mut self.monitor {
             monitor.visibility(page == Some(Page::Performance));
         }
+        if page == Some(Page::Downloads) && self.downloads.see() {
+            self.show_downloads();
+        }
         self.window.update(self.tabs.snapshot());
         self.place_views();
         if focus {
@@ -461,6 +500,9 @@ impl Application {
         if self.views.values().any(|v| v.closing.is_some()) {
             return;
         }
+        if self.views.is_empty() && !self.close_retired() {
+            return;
+        }
         // Prefer recoverable pages. If another page vetoes shutdown, unrepeatable
         // requests still have the best chance to retain their live documents.
         if let Some(view) = self
@@ -472,6 +514,7 @@ impl Application {
             return;
         }
         self.exited = true;
+        self.downloads.clean_up();
         self.save();
         self.monitor.take();
         if let Some(mut writer) = self.writer.take()
@@ -489,5 +532,176 @@ impl Application {
         }
         self.window.destroy();
         cef::quit_message_loop();
+    }
+}
+
+impl Application {
+    /// Carries out a choice from the menu of a page, unless that page is gone. Returns
+    /// whether another page gets the keyboard.
+    fn act_on_page(&mut self, action: PageAction) -> bool {
+        let active = self.tabs.active();
+        let Some((key, context)) = self.context.take() else {
+            return false;
+        };
+        let Some(view) = self.views.get(&active).filter(|v| v.key == key) else {
+            return false;
+        };
+        let (url, background) = match context.act(action) {
+            Wish::Nothing => return false,
+            Wish::Copy(text) => {
+                self.window.copy(&text);
+                return false;
+            }
+            Wish::Save(url) => {
+                view.download(url.as_str());
+                return false;
+            }
+            Wish::Open { url, background } => (url, background),
+            Wish::Search(text) => {
+                let engine = self.tabs.snapshot().settings.search;
+                let Some(url) = search_url(&text, engine) else {
+                    return false;
+                };
+                (url, false)
+            }
+        };
+        self.tabs.open_web(url, background);
+        !background
+    }
+}
+
+/// Downloads outlive the tab that started them.
+impl Application {
+    fn transfer(&mut self, transfer: Transfer) {
+        let begun = match &transfer {
+            Transfer::Begin { key, .. } => Some(*key),
+            _ => None,
+        };
+        let ask = self.tabs.snapshot().settings.ask_download;
+        let ask = self.downloads.handle(transfer, ask);
+        self.show_downloads();
+        if self.shutdown {
+            // A page can still refuse to close, so the list stays correct.
+            return;
+        }
+        self.follow(ask);
+        // An address that turned out to be a file leaves no empty tab behind.
+        if let Some(key) = begun
+            && self.tabs.is_blank(key.id)
+            && let Some(view) = self.views.get_mut(&key.id)
+            && view.key == key
+        {
+            view.request_close(Closing::Remove);
+        }
+        for view in &mut self.retired {
+            if !self.downloads.is_running_from(view.key) {
+                view.request_close(Closing::Remove);
+            }
+        }
+        self.sync(false);
+    }
+
+    fn show_downloads(&mut self) {
+        let downloads = &self.downloads;
+        self.tabs
+            .set_downloads(downloads.list(), |id| downloads.running_from(id));
+    }
+
+    fn follow(&mut self, ask: Ask) {
+        match ask {
+            Ask::Nothing => {}
+            Ask::Status(text) => self.tabs.set_status(text),
+            Ask::Fetch(url) => {
+                let any = self.views.get(&self.tabs.active());
+                match any.or_else(|| self.views.values().next()) {
+                    Some(view) => view.download(url.as_str()),
+                    // Without a page a new tab makes the request. It closes when the
+                    // download begins.
+                    None => {
+                        self.tabs.open_web(url, false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn act_on_download(&mut self, id: DownloadId, action: DownloadAction) {
+        let (views, retired) = (&self.views, &self.retired);
+        let alive = |key| views.values().chain(retired).any(|v| v.key == key);
+        let ask = self.downloads.act(id, action, alive);
+        self.show_downloads();
+        self.follow(ask);
+        for view in &mut self.retired {
+            if !self.downloads.is_running_from(view.key) {
+                view.request_close(Closing::Remove);
+            }
+        }
+    }
+
+    /// Takes a closing browser out of its tab if it still has downloads.
+    fn retire(&mut self, id: TabId) -> bool {
+        let running = self
+            .views
+            .get(&id)
+            .is_some_and(|v| self.downloads.is_running_from(v.key));
+        if !running {
+            return false;
+        }
+        let Some(mut view) = self.views.remove(&id) else {
+            return false;
+        };
+        let selected = id == self.tabs.active();
+        match view.closing {
+            Some(Closing::Discard) => self.tabs.discard_confirmed(id),
+            _ => self.tabs.close_confirmed(id),
+        }
+        view.retire();
+        self.retired.push(view);
+        self.sync(selected);
+        true
+    }
+
+    fn retired_notice(&mut self, key: Key, notice: Notice) {
+        match notice {
+            Notice::ReadyToClose => {
+                if let Some(view) = self.retired.iter_mut().find(|v| v.key == key) {
+                    view.tear_down();
+                }
+            }
+            Notice::Closed => {
+                self.retired.retain(|v| v.key != key);
+                if self.shutdown {
+                    self.close_next();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// True when no browser of a closed tab is left.
+    fn close_retired(&mut self) -> bool {
+        self.downloads.abandon();
+        for view in &mut self.retired {
+            view.request_close(Closing::Shutdown);
+        }
+        self.retired.is_empty()
+    }
+
+    fn may_abandon_downloads(&mut self) -> bool {
+        if !self.downloads.is_unfinished() {
+            return true;
+        }
+        // SAFETY: Modal confirmation on the UI thread with a live owner and fixed text.
+        let choice = unsafe {
+            MessageBoxW(
+                self.window.hwnd() as _,
+                w!(
+                    "Close Ferrum and cancel downloads?\n\nSome downloads still run or wait for your decision. Their files will be deleted."
+                ),
+                w!("Ferrum"),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            )
+        };
+        choice == IDYES
     }
 }

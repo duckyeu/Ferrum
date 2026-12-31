@@ -351,7 +351,7 @@ impl Shell {
     pub fn focus_content(&mut self, cx: &mut Cx<Msg>) {
         match self.page() {
             Page::NewTab => cx.focus(ADDRESS),
-            Page::Settings | Page::History | Page::Bookmarks => cx.focus(SEARCH),
+            Page::Settings | Page::History | Page::Bookmarks | Page::Downloads => cx.focus(SEARCH),
             _ => {
                 cx.blur();
                 cx.effect(Effect::TakeKeyboard);
@@ -362,10 +362,14 @@ impl Shell {
     // Menus and dialogs
 
     pub fn open_menu(&mut self, menu: Menu, cx: &mut Cx<Msg>) {
+        self.open_menu_from_page(menu, cx.pointer().is_none(), cx);
+    }
+
+    /// The pointer is above the page, so the page knows whether it opened the menu.
+    pub fn open_menu_from_page(&mut self, menu: Menu, keyboard: bool, cx: &mut Cx<Msg>) {
         self.address.close();
         self.lent = !cx.active();
         let first = menu.first();
-        let keyboard = cx.pointer().is_none();
         self.menu = Some(menu);
         if let Some(first) = first {
             if keyboard {

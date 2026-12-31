@@ -34,6 +34,7 @@ pub struct WebView {
     find_requests: Arc<Mutex<FindRequests>>,
     bounds: Option<Bounds>,
     muted: bool,
+    retired: Arc<AtomicBool>,
 }
 
 impl WebView {
@@ -83,6 +84,7 @@ impl WebView {
         }
         let visible = Arc::new(AtomicBool::new(false));
         let find_visible = Arc::new(AtomicBool::new(false));
+        let retired = Arc::new(AtomicBool::new(false));
         let find_requests = Arc::new(Mutex::new(FindRequests::default()));
         let target = Target {
             key,
@@ -93,6 +95,9 @@ impl WebView {
             find_requests: find_requests.clone(),
             icon_requested: Default::default(),
             navigations: Default::default(),
+            forms: Default::default(),
+            retired: retired.clone(),
+            menu_key: Default::default(),
         };
         let info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
@@ -131,6 +136,7 @@ impl WebView {
             find_requests,
             bounds: None,
             muted: false,
+            retired,
             closing: None,
             restoring: start,
         })
@@ -319,6 +325,23 @@ impl WebView {
             self.closing = Some(reason);
             // Let Chromium run beforeunload. The user can cancel even manual discard.
             host.close_browser(0);
+        }
+    }
+
+    /// Makes the page go away but keeps the browser, because Chromium only reports about
+    /// a download while the browser that started it exists.
+    pub fn retire(&mut self) {
+        self.closing = None;
+        self.retired.store(true, Ordering::Release);
+        self.position(Bounds::default(), false, true);
+        if let Some(frame) = self.browser.main_frame() {
+            frame.load_url(Some(&CefString::from("about:blank")));
+        }
+    }
+
+    pub fn download(&self, url: &str) {
+        if let Some(host) = self.host() {
+            host.start_download(Some(&CefString::from(url)));
         }
     }
 

@@ -198,6 +198,10 @@ impl<A: App> Window<A> {
         f(&self.0.rt.borrow().app)
     }
 
+    pub fn copy(&self, text: &str) {
+        self.0.rt.borrow_mut().copy(text);
+    }
+
     /// Size of the client area in device-independent pixels, and the scale factor.
     pub fn client(&self) -> (Size, f32) {
         (self.0.rt.borrow().ui.window(), self.0.scale.get())

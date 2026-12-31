@@ -147,6 +147,9 @@ icons! {
     Tabs Stroke "M2.5 5.5H10.5V13.5H2.5Z M5.5 5.5V2.5H13.5V10.5H10.5",
     Edit Stroke "M10.5 3L13 5.5L5.5 13H3V10.5Z M9 4.5L11.5 7",
     Window Stroke "M2.5 3.5H13.5V12.5H2.5Z M2.5 5.5H13.5",
+    Pause Stroke "M5.5 3.5V12.5 M10.5 3.5V12.5",
+    Play Stroke "M5 3L12.5 8L5 13Z",
+    Folder Stroke "M2.5 12.5V3.5H6.5L8.5 5.5H13.5V12.5Z",
 }
 
 #[cfg(test)]
