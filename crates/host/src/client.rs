@@ -3,7 +3,7 @@ use crate::events::{Event, Events, Key, Notice};
 use cef::*;
 use ferrum_contract::{Command, shortcut};
 use ferrum_core::navigation::{WebUrl, clean_title};
-use ferrum_core::visits::{Navigations, VisibleEntry};
+use ferrum_core::visits::{Failure, Navigations, VisibleEntry};
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -188,9 +188,13 @@ wrap_load_handler! {
             _text: Option<&CefString>, failed_url: Option<&CefString>) {
             if frame.is_some_and(|f| f.is_main() != 0) {
                 let url = failed_url.and_then(|s| WebUrl::parse(&s.to_string()));
-                self.target.visits().cancel(url.as_ref());
-                if code != Errorcode::ABORTED {
-                    self.target.send(Notice::Failed(url, describe_failure(code)));
+                if code == Errorcode::ABORTED {
+                    self.target.visits().cancel(url.as_ref());
+                } else {
+                    let decision = self.target.visits().failure(url.as_ref());
+                    if let Failure::Show { retry } = decision {
+                        self.target.send(Notice::Failed(retry, describe_failure(code)));
+                    }
                 }
             }
         }
@@ -236,7 +240,13 @@ wrap_request_handler! {
 
         fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, _status: TerminationStatus,
             _code: i32, _error: Option<&CefString>) {
-            self.target.send(Notice::Failed(None, "The page process stopped. Reload this tab to recover."));
+            let retry = self.target.visits().renderer_stopped();
+            let explanation = if retry.is_some() {
+                "The page process stopped. Reload this tab to recover."
+            } else {
+                "The page process stopped. Ferrum can't safely repeat its last request."
+            };
+            self.target.send(Notice::Failed(retry, explanation));
         }
     }
 }

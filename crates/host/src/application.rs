@@ -137,6 +137,7 @@ impl Application {
 
     fn engine(&mut self, id: TabId, notice: Notice) {
         let selected = id == self.tabs.active();
+        let closing = self.shutdown || self.views.get(&id).is_some_and(|v| v.closing.is_some());
         match notice {
             Notice::ReadyToClose => {
                 if let Some(view) = self.views.get_mut(&id) {
@@ -173,7 +174,17 @@ impl Application {
                 self.shutdown = false;
                 self.tabs.dispatch(Command::Select(id));
             }
-            _ if self.shutdown || self.views.get(&id).is_some_and(|v| v.closing.is_some()) => {
+            // A different tab can veto shutdown. Continue tracking the committed
+            // document and method while suppressing user actions and painting.
+            _ if closing
+                && !matches!(
+                    &notice,
+                    Notice::Committed(_)
+                        | Notice::Loaded { .. }
+                        | Notice::Loading { .. }
+                        | Notice::Failed(_, _)
+                ) =>
+            {
                 return;
             }
             Notice::Command(command) if selected => {
@@ -231,7 +242,9 @@ impl Application {
             Notice::Status(text) if selected => self.tabs.set_status(text),
             _ => return,
         }
-        self.sync(false);
+        if !self.views.get(&id).is_some_and(|v| v.closing.is_some()) {
+            self.sync(false);
+        }
     }
 
     fn command(&mut self, command: Command) {

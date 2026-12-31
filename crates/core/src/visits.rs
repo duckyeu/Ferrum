@@ -18,6 +18,13 @@ pub struct VisibleEntry {
     pub has_post: bool,
 }
 
+pub enum Failure {
+    /// An older request ended after another navigation had begun.
+    Superseded,
+    /// Only a proven GET can be submitted as a new browser navigation.
+    Show { retry: Option<WebUrl> },
+}
+
 struct Attempt {
     url: WebUrl,
     get: bool,
@@ -51,6 +58,36 @@ impl Navigations {
         if self.pending.as_ref().is_some_and(|p| Some(&p.url) == url) {
             self.pending = None;
         }
+    }
+
+    pub fn failure(&mut self, url: Option<&WebUrl>) -> Failure {
+        let retry = if let Some(attempt) = &self.pending {
+            if url != Some(&attempt.url) {
+                return Failure::Superseded;
+            }
+            let retry = attempt.get.then(|| attempt.url.clone());
+            self.pending = None;
+            retry
+        } else {
+            self.current()
+                .filter(|doc| Some(&doc.url) == url && doc.safe_get)
+                .map(|doc| doc.url.clone())
+        };
+        Failure::Show { retry }
+    }
+
+    pub fn renderer_stopped(&mut self) -> Option<WebUrl> {
+        let retry = if self.pending.is_none() {
+            self.current()
+                .filter(|doc| doc.safe_get)
+                .map(|doc| doc.url.clone())
+        } else {
+            None
+        };
+        self.pending = None;
+        self.document = None;
+        self.verified.clear();
+        retry
     }
 
     pub fn commit(&mut self, frame: String, url: WebUrl, entry: Option<VisibleEntry>) -> Visit {
@@ -186,6 +223,37 @@ mod tests {
             !nav.commit("f1".into(), page("first"), entry("first"))
                 .safe_get
         );
+    }
+
+    #[test]
+    fn only_a_known_get_may_be_retried_after_failure_or_process_loss() {
+        let mut nav = Navigations::default();
+        let same = page("same");
+        nav.begin(same.clone(), true);
+        assert!(matches!(
+            nav.failure(Some(&same)),
+            Failure::Show { retry: Some(_) }
+        ));
+        nav.begin(same.clone(), false);
+        assert!(matches!(
+            nav.failure(Some(&page("old"))),
+            Failure::Superseded
+        ));
+        assert!(matches!(
+            nav.failure(Some(&same)),
+            Failure::Show { retry: None }
+        ));
+        assert!(matches!(nav.failure(None), Failure::Show { retry: None }));
+        nav.begin(same.clone(), true);
+        nav.commit("one".into(), same.clone(), entry("same"));
+        assert!(nav.renderer_stopped().is_some());
+        nav.begin(same.clone(), false);
+        nav.commit("two".into(), same.clone(), entry("same"));
+        assert!(nav.renderer_stopped().is_none());
+        nav.begin(same.clone(), true);
+        nav.commit("three".into(), same.clone(), entry("same"));
+        nav.begin(same, false);
+        assert!(nav.renderer_stopped().is_none());
     }
 
     #[test]

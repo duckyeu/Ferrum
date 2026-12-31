@@ -439,3 +439,21 @@ fn restored_trail_hands_fresh_get_and_post_entries_back_to_chromium() {
             .all(|url| !url.contains("d.test"))
     );
 }
+
+#[test]
+fn failed_form_and_lost_renderer_never_offer_a_get_retry() {
+    let mut t = profile();
+    let id = visit(&mut t, "https://shop.test/checkout", true);
+    for address in ["https://shop.test/receipt", "https://shop.test/checkout"] {
+        visit(&mut t, address, false);
+        t.failed(id, None, "A form response failed.");
+        assert_eq!(t.tab(id).unwrap().page, Page::Error);
+        assert!(t.tab(id).unwrap().url.is_empty());
+        assert!(matches!(t.dispatch(Reload), Effect::None));
+        assert!(matches!(t.dispatch(ReloadIgnoringCache), Effect::None));
+        assert!(t.recovery_url(id).is_none());
+    }
+    let retry = WebUrl::parse("https://safe.test/").unwrap();
+    t.failed(id, Some(retry), "A GET failed.");
+    assert!(matches!(t.dispatch(Reload), Effect::Reload { .. }));
+}

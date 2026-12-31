@@ -750,8 +750,8 @@ impl Tabs {
         if self.view.active == id {
             self.view.hovered_url = None;
         }
+        tab.favicon = None;
         if tab.url != url.as_str() {
-            tab.favicon = None;
             tab.title = url.as_str().chars().take(128).collect();
         }
         tab.url = url.into_string();
@@ -899,23 +899,18 @@ impl Tabs {
         true
     }
 
-    pub fn failed(&mut self, id: TabId, url: Option<WebUrl>, message: &str) {
+    pub fn failed(&mut self, id: TabId, retry: Option<WebUrl>, message: &str) {
         let Some(index) = self.index(id) else { return };
         let tab = &mut self.view.tabs[index];
         // A failed navigation can arrive before CEF reports an address change.
         // Preserve the last successful GET, never the unreachable destination.
         if let Some(trail) = self.trails.get_mut(&id) {
             trail.document = None;
-            trail.commit(
-                &tab.url,
-                url.as_ref().map_or(&tab.url, WebUrl::as_str),
-                false,
-            );
+            trail.commit(&tab.url, retry.as_ref().map_or("", WebUrl::as_str), false);
             trail.reflect(tab);
         }
-        if let Some(url) = url {
-            tab.url = url.into_string();
-        }
+        // Never reuse the previous tab URL as a fallback for an unsafe failure.
+        tab.url = retry.map(WebUrl::into_string).unwrap_or_default();
         tab.page = Page::Error;
         tab.find = None;
         tab.favicon = None;

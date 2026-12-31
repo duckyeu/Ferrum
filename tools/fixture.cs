@@ -65,6 +65,13 @@ namespace FerrumTest {
                         n = Count(path) + 1;
                         requests[path] = n;
                     }
+                    // Closing without a response exercises a failed, real POST.
+                    if (path == "/lost" && parts[0] == "POST") return;
+                    if (path == "/redirect") {
+                        byte[] redirect = Encoding.ASCII.GetBytes("HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /one\r\nContent-Length: 0\r\n\r\n");
+                        stream.Write(redirect,0,redirect.Length);
+                        return;
+                    }
                     string body = Page(path, parts[0], n);
                     string headers = body == null ? "404 Not Found" : "200 OK";
                     var bytes = Encoding.UTF8.GetBytes(body ?? "");
@@ -84,6 +91,10 @@ namespace FerrumTest {
                 case "/storage": return html+"<script>document.title=localStorage.test||'Isolated storage';localStorage.test='Saved storage'</script>";
                 case "/post": return html+"<form method=post action='/receipt'><input type=hidden name=sample value=mock></form><script>document.forms[0].submit()</script>";
                 case "/receipt": return html+"<script>document.title='"+(method=="POST"?"Posted":"Replayed")+"' </script>";
+                case "/unsent": return html+"<form method=post action='/lost'><input type=hidden name=sample value=mock></form><script>document.forms[0].submit()</script>";
+                case "/lost": return html+"<script>document.title='Unexpected GET'</script>";
+                case "/dirty": return html+"<button style='position:fixed;inset:0;width:100%;height:100%' onclick=\"onbeforeunload=e=>{e.preventDefault();e.returnValue=true};document.title='Edited'\">Edit</button><script>document.title='Edit page'</script>";
+                case "/same": return html+"<script>addEventListener('popstate',()=>{document.title='Went back'});history.pushState('new','',location.href);document.title='Same URL'</script>";
                 case "/internal": return html+"<script>document.title='Restricted origin';setTimeout(()=>{location.href='ferrum://settings'},50)</script>";
                 case "/memory": return html+"<script>window.retained=new Uint8Array(64*1024*1024);retained.fill(7);document.title='Allocated "+n+"'</script>";
                 case "/frame": return html+"<iframe src='"+Origin.Replace("127.0.0.1","localhost")+"/child'></iframe><script>addEventListener('message',e=>{if(e.data==='child ready')document.title='Subframe loaded'});</script>";
