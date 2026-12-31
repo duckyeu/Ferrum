@@ -2,7 +2,7 @@
 //! assistive technology and automated tests see what the user sees.
 use crate::Id;
 use crate::editor::Editor;
-use crate::element::{Content, Stop, Ui};
+use crate::element::{Content, Region, Stop, Ui};
 use crate::geom::Rect;
 use crate::layout::{NONE, X};
 use accesskit::{
@@ -174,7 +174,13 @@ impl<M: Clone + 'static> Builder<'_, M> {
 
     fn visit(&mut self, i: usize, parent: NodeId, named: bool, out: &mut Vec<NodeId>) {
         let item = &self.ui.items[i];
-        if item.look.opacity <= 0.0 {
+        let region = item.act.as_deref().and_then(|a| a.region);
+        // Windows describes the caption buttons itself.
+        let caption = matches!(
+            region,
+            Some(Region::Minimize | Region::Maximize | Region::Close)
+        );
+        if item.look.opacity <= 0.0 || caption {
             return;
         }
         let rect = self.ui.nodes[i].rect();

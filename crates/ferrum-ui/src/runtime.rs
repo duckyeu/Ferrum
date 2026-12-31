@@ -202,6 +202,14 @@ impl<M: Clone + 'static> Cx<'_, M> {
         self.ui.window
     }
 
+    pub fn maximized(&self) -> bool {
+        self.ui.maximized
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.ui.scale
+    }
+
     /// Gives the keyboard to an element, which may first appear in the next frame.
     pub fn focus(&mut self, id: Id) {
         self.asks.focus = Some((id, false));
@@ -357,7 +365,8 @@ impl<A: App> Runtime<A> {
         self.clipboard.attach(hwnd);
     }
 
-    pub(crate) fn set_foreground(&mut self, foreground: bool) {
+    /// The window is the one people work with, even if a page has the keyboard.
+    pub fn foreground(&mut self, foreground: bool) {
         self.dirty |= self.ui.foreground != foreground;
         self.ui.foreground = foreground;
     }

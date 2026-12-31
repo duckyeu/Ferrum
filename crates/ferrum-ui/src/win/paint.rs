@@ -327,12 +327,20 @@ impl Painter<'_> {
                 None,
                 &stops,
             )?;
-            // Colour glyphs ignore the brush, so the edge is also a clip.
-            let clip = crate::geom::rect(at.x - 4.0, at.y - 4.0, right - at.x + 4.0, 1e4);
-            self.dc
-                .PushAxisAlignedClip(&area(clip), D2D1_ANTIALIAS_MODE_ALIASED);
-            self.dc.DrawTextLayout(origin, &layout.raw, &brush, options);
-            self.dc.PopAxisAlignedClip();
+            // Glyphs look heavier with a gradient, so only the end of the line gets it.
+            // Colour glyphs ignore the brush, therefore the edge is also a clip.
+            let solid = self.set(c);
+            let parts: [(f32, f32, &ID2D1Brush); 2] = [
+                (at.x - 4.0, start, &solid.cast()?),
+                (start, right, &brush.cast()?),
+            ];
+            for (from, to, brush) in parts {
+                let clip = crate::geom::rect(from, at.y - 4.0, to - from, 1e4);
+                self.dc
+                    .PushAxisAlignedClip(&area(clip), D2D1_ANTIALIAS_MODE_ALIASED);
+                self.dc.DrawTextLayout(origin, &layout.raw, brush, options);
+                self.dc.PopAxisAlignedClip();
+            }
         }
         Ok(())
     }

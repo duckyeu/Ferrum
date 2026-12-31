@@ -1,13 +1,19 @@
-//! Windows chrome for the browser. Owns HWNDs, never engine objects.
+//! Ferrum's window: tabs, address field, menus and local pages. It draws itself, knows
+//! no engine objects and changes the browser only through commands.
 #![cfg(windows)]
+#![forbid(unsafe_code)]
 
-mod layout;
-#[cfg(test)]
-mod layout_tests;
+mod app;
 mod menu;
+mod omnibox;
+mod overlay;
 mod pages;
-mod paint;
-mod platform;
-mod scene;
+mod tabs;
+#[cfg(test)]
+mod tests;
+mod theme;
+mod toolbar;
+mod widgets;
 mod window;
+
 pub use window::Window;

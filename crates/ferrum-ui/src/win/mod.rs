@@ -11,6 +11,7 @@ pub mod system;
 mod window;
 
 pub use window::{Appearance, Options, Window};
+pub use windows::core::w;
 
 /// Lossless for the coordinates and sizes a window can have.
 pub(crate) fn px(v: f32) -> i32 {

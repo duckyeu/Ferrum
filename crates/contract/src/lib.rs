@@ -262,6 +262,7 @@ pub enum Command {
     Stop,
     FocusAddress,
     FocusContent,
+    ShowMenu,
     ShowFind,
     Find {
         text: String,

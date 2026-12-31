@@ -151,6 +151,8 @@ pub(crate) struct Field {
     selection: Range<usize>,
     preedit: Range<usize>,
     caret: usize,
+    /// Stands out from the rest while the field is not focused.
+    emphasis: Option<Range<usize>>,
 }
 
 type Draw = Box<dyn FnOnce(&mut Canvas, Rect)>;
@@ -521,6 +523,7 @@ impl<M: Clone + 'static> Ui<M> {
             },
             preedit,
             caret,
+            emphasis: None,
         };
         let line = style.text.line;
         let mut access = Access::field(editor);
@@ -802,7 +805,7 @@ impl<M: Clone + 'static> Ui<M> {
             } => {
                 // Snapping can take most of a pixel from the box, which is no reason to
                 // fade a label that fits.
-                let rect = self.nodes[i].rect();
+                let rect = self.nodes[i].inner();
                 let free = (rect.w - layout.size.w).max(0.0);
                 let x = rect.x
                     + match align {
@@ -895,17 +898,41 @@ impl<M: Clone + 'static> Ui<M> {
                 color: style.selection,
             });
         }
+        let at = point(x, (rect.y * self.scale).round() / self.scale);
+        let fade = (!focused && field.layout.size.w > rect.w + 0.5).then_some(rect.right());
+        let emphasis = field.emphasis.clone().filter(|_| !focused);
         let (layout, color) = match &field.placeholder {
             Some(p) => (p, style.placeholder),
             None => (&field.layout, style.color),
         };
-        let at = point(x, (rect.y * self.scale).round() / self.scale);
-        out.push(Prim::Text {
+        let text = |color| Prim::Text {
             layout: layout.clone(),
             at,
             color,
-            fade: (!focused && layout.size.w > rect.w + 0.5).then_some(rect.right()),
-        });
+            fade,
+        };
+        match emphasis {
+            Some(e) if field.placeholder.is_none() => {
+                let end = field.layout.text().len();
+                for (part, color) in [
+                    (0..e.start, style.placeholder),
+                    (e.clone(), style.color),
+                    (e.end..end, style.placeholder),
+                ] {
+                    for (left, width) in field.layout.spans(part) {
+                        out.push(Prim::Push {
+                            rect: crate::geom::rect(x + left, rect.y, width, rect.h)
+                                .snap(self.scale),
+                            radius: 0.0,
+                            opacity: 1.0,
+                        });
+                        out.push(text(color));
+                        out.push(Prim::Pop);
+                    }
+                }
+            }
+            _ => out.push(text(color)),
+        }
         if style.selected != style.color {
             for area in selected {
                 out.push(Prim::Push {
@@ -1195,6 +1222,16 @@ impl<'a, M: Clone + 'static> El<'a, M> {
     pub fn turn(mut self, turns: f32) -> Self {
         if let Content::Icon(_, _, turn) = &mut self.item().content {
             *turn = turns;
+        }
+        self
+    }
+
+    /// Draws the rest of a field more quietly while it is not focused.
+    pub fn emphasize(mut self, range: Range<usize>) -> Self {
+        if let Content::Field(field) = &mut self.item().content
+            && range.end <= field.layout.text().len()
+        {
+            field.emphasis = Some(range);
         }
         self
     }

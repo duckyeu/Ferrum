@@ -107,9 +107,17 @@ fn host_and_port(value: &str) -> bool {
         && port.bytes().all(|c| c.is_ascii_digit())
 }
 
+/// What an entry in the address bar means.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Intent<'a> {
+    Page(Page),
+    Address(WebUrl),
+    Search(&'a str),
+}
+
 /// Search only for an intentional, plain query. Do not send unsupported schemes,
 /// apparent credentials, local paths or malformed addresses to the search engine.
-pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
+pub fn understand(input: &str) -> Option<Intent<'_>> {
     if !valid_text(input) {
         return None;
     }
@@ -118,7 +126,7 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
         return None;
     }
     if let Some(page) = internal_page(text) {
-        return Some(Destination::Native(page));
+        return Some(Intent::Page(page));
     }
     if text
         .get(..8)
@@ -127,7 +135,7 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
             .get(..7)
             .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
     {
-        return WebUrl::parse(text).map(Destination::Web);
+        return WebUrl::parse(text).map(Intent::Address);
     }
     let authority = text.split(['/', '?', '#']).next()?;
     if authority.contains('@') {
@@ -144,7 +152,7 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
         if authority.contains(':') && !authority.starts_with('[') && !host_and_port(authority) {
             return None;
         }
-        return WebUrl::parse(&format!("https://{text}")).map(Destination::Web);
+        return WebUrl::parse(&format!("https://{text}")).map(Intent::Address);
     }
     if let Some((prefix, _)) = text.split_once(':')
         && !prefix.contains(char::is_whitespace)
@@ -154,13 +162,22 @@ pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
     if text.contains("://") || text.starts_with('.') {
         return None;
     }
+    Some(Intent::Search(text))
+}
+
+pub fn resolve(input: &str, engine: SearchEngine) -> Option<Destination> {
+    let query = match understand(input)? {
+        Intent::Page(page) => return Some(Destination::Native(page)),
+        Intent::Address(url) => return Some(Destination::Web(url)),
+        Intent::Search(query) => query,
+    };
     let base = match engine {
         SearchEngine::DuckDuckGo => "https://duckduckgo.com/",
         SearchEngine::Google => "https://www.google.com/search",
         SearchEngine::Bing => "https://www.bing.com/search",
     };
     let mut url = Url::parse(base).ok()?;
-    url.query_pairs_mut().append_pair("q", text);
+    url.query_pairs_mut().append_pair("q", query);
     WebUrl::parse(url.as_str()).map(Destination::Web)
 }
 

@@ -1027,7 +1027,7 @@ impl<A: App> Proc for Host<A> {
                 self.frame_pointer(msg, wp, lp)
             }
             WM_ACTIVATE => {
-                self.enter(|rt| rt.set_foreground(wp.0 & 0xffff != 0));
+                self.enter(|rt| rt.foreground(wp.0 & 0xffff != 0));
                 None
             }
             WM_SETFOCUS => {

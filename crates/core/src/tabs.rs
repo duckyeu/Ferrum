@@ -27,6 +27,8 @@ pub enum Effect {
     None,
     FocusAddress,
     FocusContent,
+    FocusFind,
+    ShowMenu,
     Find {
         text: String,
         forward: bool,
@@ -695,6 +697,7 @@ impl Tabs {
             Forward => return self.travel(Direction::Forward),
             FocusContent => return Effect::FocusContent,
             FocusAddress => return Effect::FocusAddress,
+            ShowMenu => return Effect::ShowMenu,
             ShowFind | FindNext { .. } | StopFind | Find { .. } => {
                 let Some(i) = self.index(active) else { return Effect::None };
                 let tab = &mut self.view.tabs[i];
@@ -705,7 +708,10 @@ impl Tabs {
                     return Effect::None;
                 }
                 match command {
-                    ShowFind => { tab.find.get_or_insert_default(); }
+                    ShowFind => {
+                        tab.find.get_or_insert_default();
+                        return Effect::FocusFind;
+                    }
                     FindNext { forward } => {
                         tab.find.get_or_insert_default();
                         return Effect::FindNext(forward);

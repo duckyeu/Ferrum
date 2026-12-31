@@ -108,6 +108,7 @@ icons! {
     Reload Stroke "M13 8.5A5 1 1 11.4 4.8 M11.5 2V5H8.5",
     Close Stroke "M4 4L12 12 M12 4L4 12",
     Plus Stroke "M7.5 3V12 M3 7.5H12",
+    Minus Stroke "M3 7.5H12",
     More Fill "O3.5 8 1.1O8 8 1.1O12.5 8 1.1",
     Search Stroke "O7 7 4.5 M10.2 10.2L13.5 13.5",
     Lock Stroke "M3.5 7.5H12.5V13.5H3.5Z M5.5 7.5V5A2.5 0 1 10.5 5V7.5",

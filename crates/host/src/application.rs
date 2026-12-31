@@ -252,9 +252,14 @@ impl Application {
         let active = self.tabs.active();
         let view = self.views.get(&active);
         let mut focus = false;
-        let address = matches!(effect, Effect::FocusAddress);
+        let shell: Option<fn(&mut Window)> = match effect {
+            Effect::FocusAddress => Some(Window::focus_address),
+            Effect::FocusFind => Some(Window::focus_find),
+            Effect::ShowMenu => Some(Window::open_menu),
+            _ => None,
+        };
         match effect {
-            Effect::None | Effect::FocusAddress => {}
+            Effect::None | Effect::FocusAddress | Effect::FocusFind | Effect::ShowMenu => {}
             Effect::FocusContent => focus = true,
             Effect::Find {
                 text,
@@ -360,8 +365,8 @@ impl Application {
             }
         }
         self.sync(focus);
-        if address {
-            self.window.focus_address();
+        if let Some(focus) = shell {
+            focus(&mut self.window);
         }
     }
 

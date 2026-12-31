@@ -445,9 +445,8 @@ name = "ferrum-shell"
 version = "0.1.0"
 dependencies = [
  "ferrum-contract",
- "windows",
- "windows-numerics",
- "windows-sys 0.61.2",
+ "ferrum-core",
+ "ferrum-ui",
 ]
 
 [[package]]

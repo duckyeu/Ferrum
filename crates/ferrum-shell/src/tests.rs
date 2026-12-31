@@ -1,0 +1,1214 @@
+//! Uses the shell the way a person does: pointer, keys and text go in, commands and
+//! frames come out. No window is opened.
+use crate::app::{ADDRESS, ADDRESS_BOX, FIND, LIST, MENU, Msg, PAGE, SEARCH, SIDEBAR, Shell};
+use crate::menu::Dialog;
+use crate::tabs;
+use crate::theme::System;
+use ferrum_contract::{
+    Accent, Command, FindState, Icon, Layout, Lifecycle, Link, Metrics, Motion, Page, Reading,
+    Sample, Security, Settings, Snapshot, Tab, TabId, Theme,
+};
+use ferrum_ui::Id;
+use ferrum_ui::color::Color;
+use ferrum_ui::geom::{Point, Rect, point, rect, size};
+use ferrum_ui::runtime::{Button, Clipboard, Effect, Event, Key, Runtime, vk};
+use ferrum_ui::text::TextSystem;
+use ferrum_ui::win::shot::{Camera, Picture};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+struct NoClipboard;
+
+impl Clipboard for NoClipboard {
+    fn read(&mut self) -> Option<String> {
+        None
+    }
+    fn write(&mut self, _: &str) {}
+}
+
+struct Bench {
+    rt: Runtime<Shell>,
+    sent: Arc<Mutex<Vec<Command>>>,
+    now: Instant,
+}
+
+const DARK: System = System {
+    dark: true,
+    contrast: None,
+    animations: true,
+};
+
+impl Bench {
+    fn new(view: Snapshot) -> Self {
+        Self::with(view, DARK, 1200.0, 800.0, 1.0)
+    }
+
+    fn with(view: Snapshot, system: System, w: f32, h: f32, scale: f32) -> Self {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let sink = sent.clone();
+        let emit = Arc::new(move |command| sink.lock().unwrap().push(command));
+        let shell = Shell::new(view, emit, system);
+        let text = Rc::new(TextSystem::new().unwrap());
+        let mut bench = Self {
+            rt: Runtime::new(shell, text, Box::new(NoClipboard)),
+            sent,
+            now: Instant::now(),
+        };
+        bench.rt.set_window(size(w, h), scale, rect(0.0, 0.0, w, h));
+        bench.settle();
+        bench.take();
+        bench
+    }
+
+    /// Runs frames until nothing moves.
+    fn settle(&mut self) {
+        for _ in 0..600 {
+            self.now += Duration::from_millis(16);
+            self.rt.frame(self.now);
+            if !self.rt.is_moving() {
+                return;
+            }
+        }
+        panic!("the interface never comes to rest");
+    }
+
+    fn wait(&mut self, ms: u64) {
+        self.now += Duration::from_millis(ms);
+        self.rt.tick(self.now);
+        self.settle();
+    }
+
+    fn take(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.sent.lock().unwrap())
+    }
+
+    fn rect(&self, id: Id) -> Rect {
+        self.rt
+            .ui
+            .rect(id)
+            .unwrap_or_else(|| panic!("{id:?} is not on screen"))
+    }
+
+    fn has(&self, id: Id) -> bool {
+        self.rt.ui.rect(id).is_some()
+    }
+
+    fn focused(&mut self) -> Id {
+        self.rt.with(|_, cx| cx.focused())
+    }
+
+    fn press(&mut self, at: Point, button: Button) {
+        self.rt.pointer_down(at, button, 1, false);
+        self.settle();
+        self.rt.pointer_up(at, button);
+        self.settle();
+    }
+
+    fn click(&mut self, id: Id) {
+        let at = self.rect(id).center();
+        self.press(at, Button::Left);
+    }
+
+    fn hover(&mut self, id: Id) {
+        let at = self.rect(id).center();
+        self.rt.pointer_moved(at);
+        self.settle();
+    }
+
+    fn key(&mut self, key: Key) {
+        self.rt.key(key);
+        self.settle();
+    }
+
+    fn write(&mut self, text: &str) {
+        for c in text.chars() {
+            self.rt.text(&c.to_string());
+        }
+        self.settle();
+    }
+
+    fn show(&mut self, change: impl FnOnce(&mut Snapshot)) {
+        let mut view = self.rt.app.view.clone();
+        change(&mut view);
+        self.rt.with(|app, cx| app.show(&view, cx));
+        self.settle();
+    }
+
+    /// The window gets the keyboard. A web page would get it at once, unless something
+    /// in the shell has the focus.
+    fn activate(&mut self) {
+        self.rt.keyboard(true, false);
+        self.settle();
+        self.take();
+    }
+
+    fn address(&self) -> &str {
+        self.rt.app.address.editor.text()
+    }
+}
+
+fn icon(rgb: u32) -> Option<Arc<Icon>> {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    let mut bgra = Vec::new();
+    for y in 0..32_i32 {
+        for x in 0..32_i32 {
+            let inside = (x - 16).pow(2) + (y - 16).pow(2) < 240;
+            bgra.extend(if inside { [b, g, r, 255] } else { [0; 4] });
+        }
+    }
+    Some(Arc::new(Icon {
+        width: 32,
+        height: 32,
+        bgra,
+    }))
+}
+
+fn web(id: u64, title: &str, url: &str) -> Tab {
+    Tab {
+        id: TabId(id),
+        page: Page::Web,
+        title: title.into(),
+        url: url.into(),
+        lifecycle: Lifecycle::Background,
+        security: if url.starts_with("https") {
+            Security::Https
+        } else {
+            Security::Http
+        },
+        zoom_percent: 100,
+        can_go_back: true,
+        ..Tab::default()
+    }
+}
+
+fn own(id: u64, page: Page, title: &str) -> Tab {
+    Tab {
+        id: TabId(id),
+        page,
+        title: title.into(),
+        url: ferrum_core::navigation::internal_url(page)
+            .unwrap_or_default()
+            .into(),
+        ..Tab::default()
+    }
+}
+
+/// Four web tabs; the second one is selected.
+fn four() -> Snapshot {
+    Snapshot {
+        tabs: vec![
+            web(1, "Iron - Wikipedia", "https://en.wikipedia.org/wiki/Iron"),
+            web(
+                2,
+                "The Rust Programming Language",
+                "https://www.rust-lang.org/learn",
+            ),
+            web(3, "Router status", "http://router.test/status"),
+            web(4, "Example Domain", "https://example.com/"),
+        ],
+        active: TabId(2),
+        profile: "Default".into(),
+        ..Snapshot::default()
+    }
+}
+
+fn links(list: &[(&str, &str)]) -> Arc<[Link]> {
+    list.iter()
+        .map(|(title, url)| Link {
+            title: (*title).into(),
+            url: (*url).into(),
+        })
+        .collect()
+}
+
+#[test]
+fn tabs_select_on_press_and_close_with_button_or_wheel() {
+    let mut b = Bench::new(four());
+    let at = b.rect(tabs::id(TabId(3))).center();
+    b.rt.pointer_down(at, Button::Left, 1, false);
+    assert_eq!(b.take(), [Command::Select(TabId(3))]);
+    b.rt.pointer_up(at, Button::Left);
+    b.press(at, Button::Middle);
+    assert_eq!(b.take(), [Command::CloseTab(TabId(3))]);
+    // The close button of a background tab appears below the pointer.
+    b.hover(tabs::id(TabId(4)));
+    b.click(tabs::id(TabId(4)).with(1));
+    assert_eq!(b.take(), [Command::CloseTab(TabId(4))]);
+}
+
+#[test]
+fn tabs_keep_their_width_while_the_pointer_closes_several() {
+    let mut view = four();
+    view.tabs = (1..=12)
+        .map(|i| web(i, "Page", "https://example.com/"))
+        .collect();
+    let mut b = Bench::new(view);
+    let width = b.rect(tabs::id(TabId(5))).w;
+    b.click(tabs::id(TabId(2)).with(1));
+    assert_eq!(b.take(), [Command::CloseTab(TabId(2))]);
+    b.show(|v| {
+        v.tabs.remove(1);
+        v.active = TabId(3);
+    });
+    assert!((b.rect(tabs::id(TabId(5))).w - width).abs() < 0.5);
+    b.rt.pointer_moved(point(600.0, 500.0));
+    b.settle();
+    assert!(b.rect(tabs::id(TabId(5))).w > width + 1.0);
+}
+
+#[test]
+fn dragging_a_tab_moves_it_once_and_escape_puts_it_back() {
+    let mut b = Bench::new(four());
+    let (from, to) = (
+        b.rect(tabs::id(TabId(1))).center(),
+        b.rect(tabs::id(TabId(3))).center(),
+    );
+    b.rt.pointer_down(from, Button::Left, 1, false);
+    b.rt.pointer_moved(point(from.x + 20.0, from.y));
+    b.rt.pointer_moved(to);
+    b.settle();
+    // The others make room while the tab still hangs at the pointer.
+    assert!(b.rect(tabs::id(TabId(2))).x < from.x);
+    b.rt.pointer_up(to, Button::Left);
+    b.settle();
+    assert_eq!(
+        b.take(),
+        [Command::Select(TabId(1)), Command::Move(TabId(1), 2)]
+    );
+    let order: Vec<u64> = b.rt.app.view.tabs.iter().map(|t| t.id.0).collect();
+    assert_eq!(order, [2, 3, 1, 4]);
+
+    let from = b.rect(tabs::id(TabId(4))).center();
+    b.rt.pointer_down(from, Button::Left, 1, false);
+    b.rt.pointer_moved(point(40.0, from.y));
+    b.settle();
+    b.key(Key::plain(vk::ESCAPE));
+    b.rt.pointer_up(point(40.0, from.y), Button::Left);
+    b.settle();
+    assert_eq!(b.take(), [Command::Select(TabId(4))]);
+    assert!((b.rect(tabs::id(TabId(4))).center().x - from.x).abs() < 1.0);
+}
+
+#[test]
+fn many_tabs_scroll_and_the_selected_one_stays_visible() {
+    for layout in [Layout::Horizontal, Layout::Left] {
+        let mut view = four();
+        view.settings.layout = layout;
+        view.tabs = (1..=300)
+            .map(|i| web(i, "Page", "https://example.com/"))
+            .collect();
+        let mut b = Bench::new(view);
+        b.show(|v| v.active = TabId(250));
+        let at = b.rect(tabs::id(TabId(250)));
+        let list = b.rect(Id::new("tabs"));
+        assert!(
+            at.x >= list.x - 1.0
+                && at.right() <= list.right() + 1.0
+                && at.y >= list.y - 1.0
+                && at.bottom() <= list.bottom() + 1.0,
+            "{layout:?} {at:?} {list:?}"
+        );
+        // Tabs far away are not built.
+        assert!(!b.has(tabs::id(TabId(20))), "{layout:?}");
+    }
+}
+
+#[test]
+fn the_address_field_selects_edits_completes_and_submits() {
+    let mut view = four();
+    view.history = links(&[("Router", "http://router.test/status")]);
+    let mut b = Bench::new(view);
+    assert_eq!(b.address(), "www.rust-lang.org/learn");
+    b.click(ADDRESS);
+    assert!(b.rt.take_effects().contains(&Effect::TakeKeyboard));
+    b.activate();
+    assert_eq!(b.focused(), ADDRESS);
+    assert_eq!(b.address(), "https://www.rust-lang.org/learn");
+    assert_eq!(
+        b.rt.app.address.editor.selected(),
+        "https://www.rust-lang.org/learn"
+    );
+    b.write("rout");
+    assert_eq!(b.address(), "router.test");
+    assert!(b.has(LIST.with(1)), "suggestions are shown");
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::Submit("http://router.test/".into())]);
+    // Escape first restores the address, then returns to the page.
+    b.write("something");
+    b.key(Key::plain(vk::ESCAPE));
+    assert_eq!(b.address(), "https://www.rust-lang.org/learn");
+    assert_eq!(b.take(), []);
+    b.key(Key::plain(vk::ESCAPE));
+    assert_eq!(b.take(), [Command::FocusContent]);
+    b.rt.keyboard(false, true);
+    b.settle();
+    assert_eq!(b.address(), "www.rust-lang.org/learn");
+}
+
+#[test]
+fn a_snapshot_never_overwrites_what_the_user_types() {
+    let mut b = Bench::new(four());
+    b.activate();
+    b.rt.with(|app, cx| app.focus_address(cx));
+    b.settle();
+    b.write("half a que");
+    b.show(|v| {
+        v.tabs[1].title = "Changed".into();
+        v.tabs[1].progress = 0.5;
+        v.tabs[1].loading = true;
+    });
+    assert_eq!(b.address(), "half a que");
+    assert_eq!(b.focused(), ADDRESS);
+    b.show(|v| v.active = TabId(4));
+    assert_eq!(b.address(), "https://example.com/");
+}
+
+#[test]
+fn suggestions_work_with_keys_and_pointer() {
+    let mut b = Bench::new(four());
+    b.activate();
+    b.rt.with(|app, cx| app.focus_address(cx));
+    b.settle();
+    b.write("iron");
+    b.key(Key::plain(vk::DOWN));
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::Select(TabId(1))]);
+    b.rt.with(|app, cx| app.focus_address(cx));
+    b.write("iron ore");
+    b.click(LIST.with(1));
+    assert_eq!(b.take(), [Command::Submit("iron ore".into())]);
+    // A new tab for the same input.
+    b.rt.with(|app, cx| app.focus_address(cx));
+    b.write("example.org");
+    b.key(Key::plain(vk::RETURN).alt());
+    assert_eq!(
+        b.take(),
+        [Command::NewTab, Command::Submit("example.org".into())]
+    );
+}
+
+#[test]
+fn the_menu_opens_at_its_button_and_is_usable_with_the_keyboard() {
+    let mut b = Bench::new(four());
+    b.activate();
+    b.key(Key::plain(vk::F10));
+    assert!(b.has(MENU.with(1)));
+    assert!(b.rt.is_modal());
+    b.key(Key::plain(vk::DOWN));
+    b.key(Key::plain(vk::DOWN));
+    // "Reopen closed tab" is disabled and skipped.
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::Open(Page::History)]);
+    assert!(!b.has(MENU.with(1)));
+    b.key(Key::plain(vk::F10));
+    b.key(Key::plain(u32::from(b'S')));
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::Open(Page::Settings)]);
+    b.key(Key::plain(vk::F10));
+    b.key(Key::plain(vk::ESCAPE));
+    assert!(!b.has(MENU.with(1)));
+    assert_eq!(b.take(), []);
+}
+
+#[test]
+fn a_menu_opened_from_a_page_gives_the_keyboard_back() {
+    let mut b = Bench::new(four());
+    b.click(Id::new("more"));
+    assert!(b.rt.take_effects().contains(&Effect::TakeKeyboard));
+    b.activate();
+    // A press outside closes the menu and does nothing else.
+    b.press(point(300.0, 500.0), Button::Left);
+    assert!(!b.has(MENU.with(1)));
+    assert_eq!(b.take(), [Command::FocusContent]);
+}
+
+#[test]
+fn a_tab_menu_offers_what_the_tab_can_do() {
+    let mut b = Bench::new(four());
+    b.show(|v| v.tabs[0].pinned = true);
+    let at = b.rect(tabs::id(TabId(3))).center();
+    b.press(at, Button::Right);
+    let labels: Vec<String> =
+        b.rt.app
+            .menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                crate::menu::Item::Entry { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(
+        labels,
+        [
+            "Pin tab",
+            "Duplicate tab",
+            "Mute tab",
+            "Put tab to sleep…",
+            "Close tab",
+            "Close other tabs",
+            "Close tabs to the right"
+        ]
+    );
+    // "Close other tabs" spares the pinned one.
+    let index = 6;
+    b.click(MENU.with(index + 1));
+    assert_eq!(
+        b.take(),
+        [
+            Command::FocusContent,
+            Command::CloseTab(TabId(2)),
+            Command::CloseTab(TabId(4))
+        ]
+    );
+}
+
+#[test]
+fn clearing_history_asks_first_and_defaults_to_no() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::History, "History");
+    view.history = links(&[("A", "https://a.test/"), ("B", "https://b.test/")]);
+    let mut b = Bench::new(view);
+    b.activate();
+    b.click(Id::new("history.clear"));
+    assert!(b.rt.is_modal());
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [], "the first button keeps everything");
+    b.rt.send(Msg::Ask(Dialog::ClearHistory));
+    b.settle();
+    b.key(Key::plain(vk::TAB));
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::ClearHistory]);
+    assert!(!b.rt.is_modal());
+}
+
+#[test]
+fn find_follows_typing_and_returns_to_the_page() {
+    let mut b = Bench::new(four());
+    b.activate();
+    b.show(|v| v.tabs[1].find = Some(FindState::default()));
+    b.rt.with(|app, cx| app.focus_find(cx));
+    b.settle();
+    assert_eq!(b.focused(), FIND);
+    b.write("ox");
+    let last = b.take().pop();
+    assert_eq!(
+        last,
+        Some(Command::Find {
+            text: "ox".into(),
+            forward: true,
+            match_case: false
+        })
+    );
+    b.key(Key::plain(vk::RETURN).shift());
+    assert_eq!(
+        b.take(),
+        [Command::Find {
+            text: "ox".into(),
+            forward: false,
+            match_case: false
+        }]
+    );
+    // Another tab does not show this search, and coming back brings it again.
+    b.show(|v| v.active = TabId(3));
+    assert!(!b.has(FIND));
+    b.show(|v| v.active = TabId(2));
+    assert_eq!(b.rt.app.finder.editor.text(), "ox");
+    b.rt.with(|app, cx| app.focus_find(cx));
+    b.settle();
+    b.key(Key::plain(vk::ESCAPE));
+    assert_eq!(b.take(), [Command::StopFind]);
+    b.show(|v| v.tabs[1].find = None);
+    assert!(!b.has(FIND));
+    // The bar lies above the page and never moves it.
+    assert!(!b.take().contains(&Command::LayoutChanged));
+}
+
+#[test]
+fn the_layout_switches_live_and_moves_the_page_once() {
+    let mut b = Bench::new(four());
+    let before = b.rt.app.pixels(b.rt.app.frame.content);
+    assert_eq!((before.x, before.width), (0, 1200));
+    b.show(|v| v.settings.layout = Layout::Left);
+    let left = b.rt.app.pixels(b.rt.app.frame.content);
+    assert_eq!((left.x, left.width), (232, 968));
+    assert_eq!(b.take(), [Command::LayoutChanged]);
+    b.show(|v| v.settings.layout = Layout::Right);
+    let right = b.rt.app.pixels(b.rt.app.frame.content);
+    assert_eq!((right.x, right.width), (0, 968));
+    b.take();
+    // Collapsing gives the space back at once, expanding takes it at the end.
+    b.show(|v| v.settings.sidebar_collapsed = true);
+    assert_eq!(b.take(), [Command::LayoutChanged]);
+    b.rt.with(|app, cx| {
+        let mut view = app.view.clone();
+        view.settings.sidebar_collapsed = false;
+        app.show(&view, cx);
+    });
+    b.now += Duration::from_millis(16);
+    b.rt.frame(b.now);
+    assert_eq!(b.take(), []);
+    b.settle();
+    assert_eq!(b.take(), [Command::LayoutChanged]);
+}
+
+#[test]
+fn the_sidebar_resizes_with_its_edge() {
+    let mut view = four();
+    view.settings.layout = Layout::Left;
+    let mut b = Bench::new(view);
+    let edge = Id::new("sidebar.edge");
+    let at = b.rect(edge).center();
+    b.rt.pointer_down(at, Button::Left, 1, false);
+    b.rt.pointer_moved(point(at.x + 60.0, at.y));
+    b.settle();
+    assert!((b.rect(SIDEBAR).w - 292.0).abs() < 2.0);
+    b.rt.pointer_up(point(at.x + 60.0, at.y), Button::Left);
+    b.settle();
+    let sent = b.take();
+    let Some(Command::SetSettings(settings)) =
+        sent.iter().find(|c| matches!(c, Command::SetSettings(_)))
+    else {
+        panic!("{sent:?}");
+    };
+    assert!((291..=293).contains(&settings.sidebar_width));
+    assert!(!settings.sidebar_collapsed);
+    // Dragged to nothing it keeps its icons.
+    let at = b.rect(edge).center();
+    b.rt.pointer_down(at, Button::Left, 1, false);
+    b.rt.pointer_moved(point(30.0, at.y));
+    b.rt.pointer_up(point(30.0, at.y), Button::Left);
+    b.settle();
+    assert_eq!(b.rect(SIDEBAR).w, crate::app::RAIL);
+}
+
+#[test]
+fn every_setting_changes_something_and_can_be_found() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::Settings, "Settings");
+    view.settings.layout = Layout::Left;
+    let mut b = Bench::new(view);
+    b.activate();
+    b.rt.with(|app, cx| app.focus_content(cx));
+    b.settle();
+    assert_eq!(b.focused(), SEARCH);
+    let now = b.rt.app.view.settings;
+    for row in b.rt.app.settings_rows() {
+        use crate::pages::settings::Control;
+        let messages: Vec<Msg> = match row.control {
+            Control::Segments(options) => {
+                assert_eq!(options.iter().filter(|o| o.1).count(), 1, "{}", row.title);
+                options.into_iter().filter(|o| !o.1).map(|o| o.2).collect()
+            }
+            Control::Switch(_, message) => vec![message],
+            _ => continue,
+        };
+        for message in messages {
+            let Msg::Do(Command::SetSettings(next)) = message else {
+                panic!("{} has no effect", row.title);
+            };
+            assert_ne!(next, now, "{}", row.title);
+        }
+    }
+    b.write("graphics");
+    let hardware = Id::new("setting").with(Id::new("Hardware acceleration").0);
+    let theme = Id::new("setting").with(Id::new("Theme").0);
+    assert!(b.has(hardware) && !b.has(theme));
+    b.click(hardware);
+    assert!(matches!(
+        b.take()[..],
+        [Command::SetSettings(Settings {
+            hardware_acceleration: false,
+            ..
+        })]
+    ));
+    b.key(Key::plain(u32::from(b'F')).ctrl());
+    b.key(Key::plain(vk::ESCAPE));
+    assert!(b.has(theme));
+}
+
+#[test]
+fn the_edge_of_the_sidebar_moves_with_arrow_keys() {
+    for (layout, wider) in [(Layout::Left, vk::RIGHT), (Layout::Right, vk::LEFT)] {
+        let mut view = four();
+        view.settings.layout = layout;
+        let mut b = Bench::new(view);
+        b.activate();
+        b.rt.with(|_, cx| cx.focus_visibly(Id::new("sidebar.edge")));
+        b.settle();
+        b.key(Key::plain(wider));
+        let sent = b.take();
+        assert!(
+            matches!(
+                sent[..],
+                [Command::SetSettings(Settings {
+                    sidebar_width: 240,
+                    ..
+                })]
+            ),
+            "{layout:?} {sent:?}"
+        );
+    }
+}
+
+#[test]
+fn bookmarks_filter_open_and_can_be_removed() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::Bookmarks, "Bookmarks");
+    view.bookmarks = links(&[
+        ("The Rust Book", "https://doc.rust-lang.org/book/"),
+        ("Iron", "https://en.wikipedia.org/wiki/Iron"),
+    ]);
+    let mut b = Bench::new(view);
+    b.activate();
+    let row = Id::new("link.row");
+    assert!(b.has(row.with(1)));
+    b.hover(row.with(1));
+    b.click(row.with(1).with(1));
+    assert_eq!(
+        b.take(),
+        [Command::RemoveBookmark(
+            "https://en.wikipedia.org/wiki/Iron".into()
+        )]
+    );
+    b.rt.with(|_, cx| cx.focus_visibly(row.with(0)));
+    b.settle();
+    b.key(Key::plain(vk::DELETE));
+    assert_eq!(
+        b.take(),
+        [Command::RemoveBookmark(
+            "https://doc.rust-lang.org/book/".into()
+        )]
+    );
+    // Ctrl+F searches the list instead of a page.
+    b.key(Key::plain(u32::from(b'F')).ctrl());
+    assert_eq!(b.focused(), SEARCH);
+    b.write("rust");
+    assert!(b.has(row.with(0)) && !b.has(row.with(1)));
+    b.click(row.with(0));
+    assert_eq!(
+        b.take(),
+        [Command::Submit("https://doc.rust-lang.org/book/".into())]
+    );
+}
+
+#[test]
+fn long_lists_only_build_visible_rows() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::History, "History");
+    view.history = (0..500)
+        .map(|i| Link {
+            title: format!("Entry {i}"),
+            url: format!("https://site{i}.test/"),
+        })
+        .collect();
+    let mut b = Bench::new(view);
+    let row = |i: u64| Id::new("link.row").with(i);
+    assert!(b.has(row(0)) && !b.has(row(200)));
+    b.rt.with(|_, cx| cx.scroll_to(PAGE, 200.0 * 38.0));
+    b.settle();
+    assert!(!b.has(row(0)) && b.has(row(205)));
+}
+
+#[test]
+fn a_new_tab_has_exactly_one_address_field() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::NewTab, "New tab");
+    view.bookmarks = links(&[("Iron", "https://en.wikipedia.org/wiki/Iron")]);
+    let mut b = Bench::new(view);
+    let field = b.rect(ADDRESS_BOX);
+    assert!(field.y > b.rt.app.frame.toolbar.bottom());
+    b.rt.with(|app, cx| app.focus_address(cx));
+    b.activate();
+    assert_eq!(b.focused(), ADDRESS);
+    b.click(Id::new("site").with(0));
+    assert_eq!(
+        b.take(),
+        [Command::Submit("https://en.wikipedia.org/wiki/Iron".into())]
+    );
+}
+
+#[test]
+fn an_error_page_offers_only_what_is_possible() {
+    let mut view = four();
+    view.tabs[1] = Tab {
+        page: Page::Error,
+        title: "This site can’t be reached".into(),
+        error: Some("The address was not found.".into()),
+        url: String::new(),
+        can_go_back: false,
+        ..view.tabs[1].clone()
+    };
+    let mut b = Bench::new(view);
+    assert!(!b.has(Id::new("error.retry")) && !b.has(Id::new("error.back")));
+    b.show(|v| v.tabs[1].url = "https://gone.test/".into());
+    b.click(Id::new("error.retry"));
+    assert_eq!(b.take(), [Command::Reload]);
+}
+
+#[test]
+fn hints_appear_after_a_pause_and_hide_on_use() {
+    let mut b = Bench::new(four());
+    let hint = Id::new("hint");
+    b.hover(Id::new("plus"));
+    assert!(b.rt.ui.hint().is_none());
+    b.wait(600);
+    let (_, text) = b.rt.ui.hint().unwrap();
+    assert_eq!(&*text, "New tab  (Ctrl+T)");
+    b.click(Id::new("plus"));
+    assert!(b.rt.ui.hint().is_none());
+    let _ = hint;
+}
+
+#[test]
+fn tab_reaches_the_controls_and_leaves_for_the_page() {
+    let mut b = Bench::new(four());
+    b.activate();
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        b.key(Key::plain(vk::TAB));
+        if b.take().contains(&Command::FocusContent) {
+            break;
+        }
+        seen.push(b.focused());
+    }
+    for id in [
+        tabs::id(TabId(2)),
+        Id::new("plus"),
+        Id::new("back"),
+        ADDRESS,
+        Id::new("star"),
+        Id::new("more"),
+    ] {
+        assert!(seen.contains(&id), "{id:?}");
+    }
+    // Only one stop for all tabs. Arrows move between them.
+    assert!(!seen.contains(&tabs::id(TabId(3))));
+}
+
+#[test]
+fn arrows_move_between_tabs_and_return_selects() {
+    let mut b = Bench::new(four());
+    b.activate();
+    b.rt.with(|_, cx| cx.focus_visibly(tabs::id(TabId(2))));
+    b.settle();
+    b.key(Key::plain(vk::RIGHT));
+    assert_eq!(b.focused(), tabs::id(TabId(3)));
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::Select(TabId(3))]);
+    b.key(Key::plain(vk::DELETE));
+    assert_eq!(b.take(), [Command::CloseTab(TabId(3))]);
+    b.key(Key::plain(vk::APPS));
+    assert!(b.has(MENU.with(1)));
+}
+
+#[test]
+fn a_message_goes_away_by_itself() {
+    let mut b = Bench::new(four());
+    b.show(|v| v.status = Some("Downloads are not available yet.".into()));
+    assert!(b.rt.app.toast.is_some());
+    b.wait(6100);
+    assert!(b.rt.app.toast.is_none());
+    // The same state does not show the message again.
+    b.show(|v| v.can_reopen = true);
+    assert!(b.rt.app.toast.is_none());
+}
+
+#[test]
+fn reduced_motion_shows_the_result_at_once() {
+    let mut view = four();
+    view.settings.motion = Motion::Reduced;
+    view.settings.layout = Layout::Left;
+    let mut b = Bench::new(view);
+    b.rt.with(|app, cx| {
+        let mut view = app.view.clone();
+        view.settings.sidebar_collapsed = true;
+        app.show(&view, cx);
+    });
+    b.now += Duration::from_millis(16);
+    b.rt.frame(b.now);
+    assert!(!b.rt.is_moving());
+    assert_eq!(b.rect(SIDEBAR).w, crate::app::RAIL);
+}
+
+#[test]
+fn closing_the_window_and_system_changes_reach_the_shell() {
+    let mut b = Bench::new(four());
+    b.rt.event(Event::CloseRequested);
+    assert_eq!(b.take(), [Command::CloseWindow]);
+    b.rt.event(Event::SystemChanged);
+    b.settle();
+}
+
+// Pictures for design review: FERRUM_GALLERY=<directory> cargo test -p ferrum-shell
+// gallery -- --ignored
+
+fn rich() -> Snapshot {
+    let mut mail = web(1, "Inbox (3)", "https://mail.example/inbox");
+    mail.pinned = true;
+    mail.favicon = icon(0xd0_5a_4a);
+    let mut chat = web(2, "Team chat", "https://chat.example/");
+    chat.pinned = true;
+    chat.muted = true;
+    chat.favicon = icon(0x55_a0_7a);
+    let mut wiki = web(3, "Iron - Wikipedia", "https://en.wikipedia.org/wiki/Iron");
+    wiki.favicon = icon(0x9a_9c_a0);
+    let mut rust = web(
+        4,
+        "std::vec::Vec - Rust documentation of the standard library",
+        "https://doc.rust-lang.org/std/vec/struct.Vec.html",
+    );
+    rust.lifecycle = Lifecycle::Active;
+    rust.can_go_forward = false;
+    rust.bookmarked = true;
+    rust.favicon = icon(0xb8_86_66);
+    let mut load = web(5, "Loading a large page", "https://example.com/large");
+    load.loading = true;
+    load.progress = 0.62;
+    let mut asleep = web(6, "Sleeping documentation page", "https://docs.example/");
+    asleep.lifecycle = Lifecycle::Discarded;
+    asleep.favicon = icon(0x7f_a3_d8);
+    let mut frozen = web(7, "Frozen background page", "https://news.example/");
+    frozen.lifecycle = Lifecycle::Frozen;
+    let plain = web(8, "Router status", "http://router.test/status");
+    let bookmarks = links(&[
+        (
+            "The Rust Programming Language",
+            "https://doc.rust-lang.org/book/",
+        ),
+        ("Iron - Wikipedia", "https://en.wikipedia.org/wiki/Iron"),
+        (
+            "Chromium Embedded Framework",
+            "https://bitbucket.org/chromiumembedded/cef",
+        ),
+        (
+            "Direct2D documentation",
+            "https://learn.microsoft.com/windows/win32/direct2d/",
+        ),
+        ("Weather", "https://weather.example/today"),
+    ]);
+    let history: Vec<(String, String)> = (0..60)
+        .map(|i| {
+            (
+                format!("Visited page number {i} with a descriptive title"),
+                format!("https://site{}.example/articles/{i}?ref=index", i % 9),
+            )
+        })
+        .collect();
+    let history = history
+        .into_iter()
+        .map(|(title, url)| Link { title, url })
+        .collect();
+    let mb = 1024 * 1024;
+    let samples = (0..90_u64)
+        .map(|i| Sample {
+            elapsed_ms: i * 2000,
+            private_bytes: Reading::Measured((310 + (i * 7 % 41) + i) * mb),
+            cpu_percent: if (40..44).contains(&i) {
+                Reading::Unavailable
+            } else {
+                Reading::Measured(1.5 + ((i * 13) % 17) as f64)
+            },
+        })
+        .collect();
+    Snapshot {
+        tabs: vec![mail, chat, wiki, rust, load, asleep, frozen, plain],
+        active: TabId(4),
+        profile: "Default".into(),
+        can_reopen: true,
+        bookmarks,
+        history,
+        metrics: Metrics {
+            cpu_percent: Reading::Measured(3.4),
+            private_bytes: Reading::Measured(412 * mb),
+            working_set_bytes: Reading::Measured(688 * mb),
+            process_count: Reading::Measured(11),
+            system_available_bytes: Reading::Measured(9_400 * mb),
+            system_total_bytes: Reading::Measured(32_510 * mb),
+            startup_ms: Reading::Measured(412),
+            last_restore_ms: Reading::Unavailable,
+            on_battery: Reading::Measured(false),
+            samples,
+        },
+        ..Snapshot::default()
+    }
+}
+
+fn open(view: &mut Snapshot, page: Page, title: &str) {
+    let tab = view.tabs.iter_mut().find(|t| t.id == view.active).unwrap();
+    *tab = Tab {
+        can_go_back: true,
+        ..own(tab.id.0, page, title)
+    };
+}
+
+#[test]
+#[ignore = "writes pictures for design review"]
+fn gallery() {
+    let folder = PathBuf::from(std::env::var("FERRUM_GALLERY").expect("FERRUM_GALLERY is not set"));
+    let wanted = std::env::var("FERRUM_GALLERY_ONLY").unwrap_or_default();
+    let camera = Camera::new().unwrap();
+    type Act = fn(&mut Bench);
+    type Change = fn(&mut Snapshot);
+    let still: Act = |_| {};
+    let shots: Vec<(&str, f32, Change, Act)> = vec![
+        ("web-top-dark", 1.0, |_| {}, still),
+        ("web-top-dark-150", 1.5, |_| {}, still),
+        (
+            "web-top-light-200",
+            2.0,
+            |v| v.settings.theme = Theme::Light,
+            still,
+        ),
+        ("web-top-compact", 1.0, |v| v.settings.compact = true, still),
+        (
+            "web-left-dark",
+            1.0,
+            |v| v.settings.layout = Layout::Left,
+            still,
+        ),
+        (
+            "web-right-light",
+            1.0,
+            |v| {
+                v.settings.layout = Layout::Right;
+                v.settings.theme = Theme::Light;
+            },
+            still,
+        ),
+        (
+            "web-left-rail",
+            1.5,
+            |v| {
+                v.settings.layout = Layout::Left;
+                v.settings.sidebar_collapsed = true;
+            },
+            still,
+        ),
+        ("web-private", 1.0, |v| v.private = true, still),
+        (
+            "web-left-private-150",
+            1.5,
+            |v| {
+                v.private = true;
+                v.settings.layout = Layout::Left;
+            },
+            still,
+        ),
+        (
+            "suggestions",
+            1.0,
+            |_| {},
+            |b| {
+                b.activate();
+                b.rt.with(|app, cx| app.focus_address(cx));
+                b.settle();
+                b.write("iron");
+                b.key(Key::plain(vk::DOWN));
+            },
+        ),
+        (
+            "menu",
+            1.0,
+            |_| {},
+            |b| {
+                b.activate();
+                b.rt.foreground(true);
+                b.key(Key::plain(vk::F10));
+            },
+        ),
+        (
+            "menu-light",
+            1.5,
+            |v| v.settings.theme = Theme::Light,
+            |b| {
+                b.activate();
+                b.key(Key::plain(vk::F10));
+            },
+        ),
+        (
+            "tab-menu",
+            1.0,
+            |_| {},
+            |b| {
+                let at = b.rect(tabs::id(TabId(3))).center();
+                b.press(at, Button::Right);
+            },
+        ),
+        (
+            "find",
+            1.0,
+            |v| {
+                v.tabs[3].find = Some(FindState {
+                    matches: 12,
+                    current: 3,
+                });
+            },
+            |b| {
+                b.activate();
+                b.rt.with(|app, cx| app.focus_find(cx));
+                b.settle();
+                b.write("capacity");
+            },
+        ),
+        (
+            "status",
+            1.0,
+            |v| {
+                v.hovered_url = Some(
+                    "https://doc.rust-lang.org/std/vec/struct.Vec.html#method.with_capacity".into(),
+                );
+            },
+            |b| b.show(|v| v.status = Some("The download was blocked by a rule.".into())),
+        ),
+        (
+            "newtab-dark",
+            1.0,
+            |v| open(v, Page::NewTab, "New tab"),
+            still,
+        ),
+        (
+            "newtab-light-150",
+            1.5,
+            |v| {
+                open(v, Page::NewTab, "New tab");
+                v.settings.theme = Theme::Light;
+                v.settings.layout = Layout::Left;
+            },
+            |b| {
+                b.rt.with(|app, cx| app.focus_address(cx));
+                b.activate();
+            },
+        ),
+        (
+            "newtab-private",
+            1.0,
+            |v| {
+                open(v, Page::NewTab, "New tab");
+                v.private = true;
+            },
+            still,
+        ),
+        (
+            "settings-dark",
+            1.0,
+            |v| open(v, Page::Settings, "Settings"),
+            still,
+        ),
+        (
+            "settings-light-150",
+            1.5,
+            |v| {
+                open(v, Page::Settings, "Settings");
+                v.settings.theme = Theme::Light;
+                v.settings.accent = Accent::Bronze;
+                v.settings.layout = Layout::Left;
+            },
+            |b| {
+                b.activate();
+                b.rt.with(|app, cx| app.focus_content(cx));
+                b.settle();
+                b.write("sidebar");
+            },
+        ),
+        ("history", 1.0, |v| open(v, Page::History, "History"), still),
+        (
+            "bookmarks-light",
+            1.0,
+            |v| {
+                open(v, Page::Bookmarks, "Bookmarks");
+                v.settings.theme = Theme::Light;
+            },
+            |b| b.hover(Id::new("link.row").with(2)),
+        ),
+        (
+            "performance-dark",
+            1.0,
+            |v| open(v, Page::Performance, "Performance"),
+            still,
+        ),
+        (
+            "performance-light-150",
+            1.5,
+            |v| {
+                open(v, Page::Performance, "Performance");
+                v.settings.theme = Theme::Light;
+            },
+            still,
+        ),
+        (
+            "error",
+            1.0,
+            |v| {
+                let tab = &mut v.tabs[3];
+                tab.page = Page::Error;
+                tab.title = "This site can’t be reached".into();
+                tab.error = Some(
+                    "The address was not found. Check the spelling, or try again in a moment."
+                        .into(),
+                );
+                tab.url = "https://doc.rust-lang.test/std".into();
+                tab.favicon = None;
+            },
+            still,
+        ),
+        (
+            "dialog",
+            1.0,
+            |v| open(v, Page::History, "History"),
+            |b| {
+                b.activate();
+                b.rt.send(Msg::Ask(Dialog::ClearHistory));
+                b.settle();
+            },
+        ),
+        (
+            "many-tabs",
+            1.0,
+            |v| {
+                for i in 20..60 {
+                    v.tabs.push(web(i, "Another page", "https://example.com/"));
+                }
+            },
+            still,
+        ),
+        (
+            "hint",
+            1.0,
+            |_| {},
+            |b| {
+                b.hover(tabs::id(TabId(6)));
+                b.wait(600);
+            },
+        ),
+        (
+            "focus",
+            1.5,
+            |v| v.settings.layout = Layout::Left,
+            |b| {
+                b.activate();
+                b.rt.with(|_, cx| cx.focus_visibly(tabs::id(TabId(4))));
+                b.settle();
+            },
+        ),
+    ];
+    for (name, scale, change, act) in shots {
+        if !name.contains(&wanted) {
+            continue;
+        }
+        let mut view = rich();
+        change(&mut view);
+        let mut b = Bench::with(view, DARK, 1200.0, 760.0, scale);
+        b.rt.foreground(true);
+        act(&mut b);
+        b.settle();
+        let picture: Picture = camera.shoot(&mut b.rt, Color::hex(0xff_ff_ff)).unwrap();
+        picture
+            .save_png(&folder.join(format!("{name}.png")))
+            .unwrap();
+    }
+}

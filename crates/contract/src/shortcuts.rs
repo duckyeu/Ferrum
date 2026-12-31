@@ -7,6 +7,7 @@ pub fn shortcut(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Command>
         (true, false, false, 0x4c) | (false, false, false, 0x75) | (false, false, true, 0x44) => {
             FocusAddress
         }
+        (false, false, false, 0x79) | (false, false, true, 0x46) => ShowMenu,
         (true, false, false, 0x54) => NewTab,
         (true, false, false, 0x46) => ShowFind,
         (false, _, false, 0x72) => FindNext { forward: !shift },
@@ -48,6 +49,8 @@ mod tests {
             Some(Command::FocusAddress)
         );
         assert_eq!(shortcut(0x54, true, true, false), Some(Command::Reopen));
+        assert_eq!(shortcut(0x79, false, false, false), Some(Command::ShowMenu));
+        assert_eq!(shortcut(0x79, false, true, false), None);
         assert_eq!(shortcut(0x46, true, false, false), Some(Command::ShowFind));
         assert_eq!(
             shortcut(0x72, false, true, false),

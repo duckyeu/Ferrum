@@ -133,6 +133,17 @@ impl Node {
         rect(self.pos[X], self.pos[Y], self.dim[X], self.dim[Y])
     }
 
+    /// The part inside the padding.
+    pub fn inner(&self) -> Rect {
+        let (r, p) = (self.rect(), &self.pad);
+        rect(
+            r.x + p.left,
+            r.y + p.top,
+            (r.w - p.left - p.right).max(0.0),
+            (r.h - p.top - p.bottom).max(0.0),
+        )
+    }
+
     fn along(&self, axis: usize) -> bool {
         self.flow == if axis == X { Flow::Row } else { Flow::Column }
     }
@@ -192,7 +203,11 @@ fn fit(nodes: &mut [Node], root: usize, axis: usize, measure: &mut Measure) {
         let n = &nodes[i];
         let (mut fit, mut least) = (0.0f32, 0.0f32);
         if n.leaf {
-            (fit, least) = measure(i, axis, n.dim[X]);
+            let width = n.dim[X] - n.pad.left - n.pad.right;
+            let (lead, trail) = n.pads(axis);
+            (fit, least) = measure(i, axis, width.max(0.0));
+            fit += lead + trail;
+            least += lead + trail;
         } else {
             let along = n.along(axis);
             let mut count = 0;
@@ -549,5 +564,40 @@ mod tests {
             run(&mut n, 100.0, 10.0);
             assert_eq!([n[1].pos[X], n[2].pos[X]], expected);
         }
+    }
+
+    #[test]
+    fn padding_of_a_label_is_space_around_its_text() {
+        let leaf = Node {
+            leaf: true,
+            pad: Edges::new(4.0, 20.0, 6.0, 8.0),
+            ..Node::default()
+        };
+        let mut n = tree(vec![
+            (
+                None,
+                Node {
+                    flow: Flow::Column,
+                    ..Node::default()
+                },
+            ),
+            (Some(0), leaf),
+        ]);
+        let mut widths = Vec::new();
+        solve(
+            &mut n,
+            0,
+            point(0.0, 0.0),
+            [None, None],
+            &mut |_, axis, width| {
+                if axis == Y {
+                    widths.push(width);
+                }
+                ([50.0, 16.0][axis], 0.0)
+            },
+        );
+        assert_eq!(n[1].rect(), rect(0.0, 0.0, 60.0, 44.0));
+        assert_eq!(n[1].inner(), rect(4.0, 20.0, 50.0, 16.0));
+        assert_eq!(widths, [50.0]);
     }
 }
