@@ -1,0 +1,708 @@
+//! Browser-owned tab metadata survives the lifetime of a Chromium browser.
+//! There is one selected tab. A pinned prefix is preserved across every edit.
+use crate::{
+    navigation::{Destination, WebUrl, clean_title, internal_page, internal_url, resolve},
+    profile::{
+        MAX_BOOKMARKS, MAX_HISTORY, MAX_TABS, MAX_TRAIL, ProfileData, SavedTab, validated_settings,
+    },
+};
+use ferrum_contract::{
+    Command, Layout, Lifecycle, Link, Page, Security, Settings, Snapshot, Tab, TabId,
+};
+use std::collections::{HashMap, VecDeque};
+
+const CLOSED_LIMIT: usize = 25;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Direction {
+    Back,
+    Forward,
+}
+
+/// Browser-specific effects executed on the CEF UI thread after model mutation.
+pub enum Effect {
+    None,
+    FocusAddress,
+    FocusContent,
+    Navigate(WebUrl),
+    Travel(Direction),
+    Reload { ignore_cache: bool },
+    Stop,
+    Zoom(i8),
+    Print,
+    NewPrivateWindow,
+    Close(TabId),
+    ConfirmDiscard(TabId),
+    CloseWindow,
+}
+
+#[derive(Default)]
+struct Trail {
+    back: Vec<String>,
+    forward: Vec<String>,
+    /// Web tabs must prove that the current entry is safe to reload.
+    recoverable: bool,
+    pending: Option<Direction>,
+    engine_back: bool,
+    engine_forward: bool,
+    /// Once a recovered entry is loaded as a URL, Chromium's new navigation
+    /// stack has a different order. Do not mix it with the saved sequence.
+    replaying: bool,
+}
+
+impl Trail {
+    fn push(stack: &mut Vec<String>, url: &str) {
+        if stack.len() >= MAX_TRAIL {
+            stack.remove(0);
+        }
+        stack.push(url.to_owned());
+    }
+
+    fn commit(&mut self, from: &str, to: &str, safe: bool) {
+        let direction = self.pending.take();
+        if from != to {
+            match direction {
+                Some(Direction::Back) => {
+                    self.back.pop();
+                    if self.recoverable {
+                        Self::push(&mut self.forward, from);
+                    }
+                }
+                Some(Direction::Forward) => {
+                    self.forward.pop();
+                    if self.recoverable {
+                        Self::push(&mut self.back, from);
+                    }
+                }
+                None => {
+                    if self.recoverable {
+                        Self::push(&mut self.back, from);
+                    }
+                    self.forward.clear();
+                }
+            }
+        }
+        self.recoverable = safe;
+    }
+
+    fn reflect(&self, tab: &mut Tab) {
+        tab.can_go_back = self.engine_back || !self.back.is_empty();
+        tab.can_go_forward = self.engine_forward || !self.forward.is_empty();
+    }
+}
+
+fn native(id: TabId, page: Page) -> Tab {
+    let title = match page {
+        Page::Settings => "Settings",
+        Page::Bookmarks => "Bookmarks",
+        Page::History => "History",
+        Page::Performance => "Performance",
+        _ => "New tab",
+    };
+    Tab {
+        id,
+        page,
+        title: title.into(),
+        url: internal_url(page).unwrap_or_default().into(),
+        zoom_percent: 100,
+        ..Tab::default()
+    }
+}
+
+pub struct Tabs {
+    view: Snapshot,
+    next_id: u64,
+    trails: HashMap<TabId, Trail>,
+    closed: VecDeque<SavedTab>,
+    initial_acceleration: bool,
+    dirty: bool,
+}
+
+impl Tabs {
+    pub fn new(profile: String, private: bool, data: ProfileData) -> Self {
+        let mut tabs = Self {
+            view: Snapshot {
+                profile,
+                private,
+                settings: validated_settings(data.settings),
+                bookmarks: if private { vec![] } else { data.bookmarks }.into(),
+                history: if private { vec![] } else { data.history }.into(),
+                ..Default::default()
+            },
+            next_id: 1,
+            trails: HashMap::new(),
+            closed: VecDeque::new(),
+            initial_acceleration: data.settings.hardware_acceleration,
+            dirty: false,
+        };
+        let mut selected = None;
+        if !private && tabs.view.settings.restore_session {
+            for (index, item) in data.tabs.into_iter().take(MAX_TABS).enumerate() {
+                let id = tabs.insert(item);
+                if index == data.active {
+                    selected = Some(id);
+                }
+            }
+        }
+        if tabs.view.tabs.is_empty() {
+            tabs.insert(SavedTab::default());
+        }
+        let active = selected.unwrap_or(tabs.view.tabs[0].id);
+        tabs.select(active);
+        tabs.dirty = false;
+        tabs
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.view
+    }
+    pub fn active(&self) -> TabId {
+        self.view.active
+    }
+    pub fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.view.tabs.iter().find(|t| t.id == id)
+    }
+    pub fn set_status(&mut self, text: impl Into<String>) {
+        self.view.status = Some(text.into());
+    }
+    pub fn metrics_mut(&mut self) -> &mut ferrum_contract::Metrics {
+        &mut self.view.metrics
+    }
+
+    fn index(&self, id: TabId) -> Option<usize> {
+        self.view.tabs.iter().position(|t| t.id == id)
+    }
+
+    fn insert(&mut self, item: SavedTab) -> TabId {
+        let id = TabId(self.next_id);
+        self.next_id += 1;
+        let mut tab = if let Some(url) = WebUrl::parse(&item.url) {
+            let url = url.into_string();
+            let title = clean_title(&item.title);
+            let mut web = Tab {
+                id,
+                page: Page::Web,
+                title: if title.is_empty() {
+                    url.chars().take(128).collect()
+                } else {
+                    title
+                },
+                lifecycle: Lifecycle::Discarded,
+                bookmarked: self.view.bookmarks.iter().any(|b| b.url == url),
+                zoom_percent: 100,
+                url,
+                ..Tab::default()
+            };
+            let trail = Trail {
+                back: item.back,
+                forward: item.forward,
+                recoverable: true,
+                ..Default::default()
+            };
+            trail.reflect(&mut web);
+            self.trails.insert(id, trail);
+            web
+        } else {
+            let mut local = native(id, internal_page(&item.url).unwrap_or(Page::NewTab));
+            local.lifecycle = Lifecycle::Background;
+            local
+        };
+        tab.pinned = item.pinned;
+        tab.muted = item.muted;
+        let index = if tab.pinned {
+            self.view.tabs.partition_point(|t| t.pinned)
+        } else {
+            self.view.tabs.len()
+        };
+        self.view.tabs.insert(index, tab);
+        self.dirty = true;
+        id
+    }
+
+    fn saved(&self, tab: &Tab) -> Option<SavedTab> {
+        let mut saved = SavedTab {
+            pinned: tab.pinned,
+            muted: tab.muted,
+            ..Default::default()
+        };
+        if let Some(url) = internal_url(tab.page) {
+            saved.url = url.into();
+        } else {
+            let trail = self.trails.get(&tab.id)?;
+            if !trail.recoverable || tab.page != Page::Web {
+                return None;
+            }
+            saved.url.clone_from(&tab.url);
+            saved.title.clone_from(&tab.title);
+            saved.back.clone_from(&trail.back);
+            saved.forward.clone_from(&trail.forward);
+        }
+        Some(saved)
+    }
+
+    pub fn take_save(&mut self) -> Option<ProfileData> {
+        if self.view.private || !std::mem::take(&mut self.dirty) {
+            return None;
+        }
+        let mut data = ProfileData::default();
+        data.settings = self.view.settings;
+        data.history = self.view.history.to_vec();
+        data.bookmarks = self.view.bookmarks.to_vec();
+        if data.settings.restore_session {
+            for tab in &self.view.tabs {
+                if tab.id == self.active() {
+                    data.active = data.tabs.len();
+                }
+                // A failed or unsafe entry becomes a new tab; never turn POST into GET.
+                data.tabs.push(self.saved(tab).unwrap_or_default());
+            }
+        }
+        Some(data)
+    }
+
+    fn select(&mut self, id: TabId) {
+        let Some(index) = self.index(id) else { return };
+        if let Some(previous) = self.index(self.view.active) {
+            let old = &mut self.view.tabs[previous];
+            if old.lifecycle == Lifecycle::Active {
+                old.lifecycle = Lifecycle::Background;
+            }
+        }
+        self.view.active = id;
+        let tab = &mut self.view.tabs[index];
+        tab.lifecycle = match tab.lifecycle {
+            Lifecycle::Discarded | Lifecycle::Restoring => Lifecycle::Restoring,
+            _ => Lifecycle::Active,
+        };
+        self.dirty = true;
+    }
+
+    fn add(&mut self, item: SavedTab) -> Effect {
+        if self.view.tabs.len() >= MAX_TABS {
+            self.set_status("Tab limit reached. Close a tab to open another.");
+            return Effect::None;
+        }
+        let id = self.insert(item);
+        self.select(id);
+        if self
+            .view
+            .tabs
+            .last()
+            .is_some_and(|t| t.id == id && t.page == Page::NewTab)
+        {
+            Effect::FocusAddress
+        } else {
+            Effect::FocusContent
+        }
+    }
+
+    fn open_native(&mut self, page: Page) -> Effect {
+        let Some(url) = internal_url(page) else {
+            return Effect::None;
+        };
+        if page == Page::NewTab {
+            return self.add(SavedTab::default());
+        }
+        if let Some(t) = self.view.tabs.iter().find(|t| t.page == page) {
+            self.select(t.id);
+        } else if let Some(index) = self.index(self.active())
+            && self.view.tabs[index].page == Page::NewTab
+        {
+            let tab = &mut self.view.tabs[index];
+            let mut replacement = native(tab.id, page);
+            replacement.pinned = tab.pinned;
+            *tab = replacement;
+            self.dirty = true;
+        } else {
+            return self.add(SavedTab {
+                url: url.into(),
+                ..Default::default()
+            });
+        }
+        Effect::FocusContent
+    }
+
+    pub fn open_web(&mut self, link: WebUrl, background: bool) -> Effect {
+        let item = SavedTab {
+            url: link.into_string(),
+            ..Default::default()
+        };
+        if background {
+            if self.view.tabs.len() < MAX_TABS {
+                // A link opened in the background is lazy until selected.
+                self.insert(item);
+            }
+            Effect::None
+        } else {
+            self.add(item)
+        }
+    }
+
+    fn submit(&mut self, input: &str) -> Effect {
+        match resolve(input, self.view.settings.search) {
+            Some(Destination::Native(page)) => self.open_native(page),
+            Some(Destination::Web(url)) => {
+                let Some(i) = self.index(self.active()) else {
+                    return Effect::None;
+                };
+                let tab = &mut self.view.tabs[i];
+                if !matches!(tab.page, Page::Web | Page::Error) {
+                    tab.url = url.as_str().into();
+                    tab.title = tab.url.chars().take(128).collect();
+                    tab.bookmarked = self.view.bookmarks.iter().any(|link| link.url == tab.url);
+                    tab.can_go_back = false;
+                    tab.can_go_forward = false;
+                    self.trails.insert(tab.id, Trail::default());
+                }
+                tab.page = Page::Web;
+                tab.loading = true;
+                tab.progress = 0.0;
+                tab.error = None;
+                self.dirty = true;
+                Effect::Navigate(url)
+            }
+            None => {
+                self.set_status(
+                    "Enter a web address or search query. This address cannot be opened.",
+                );
+                Effect::FocusAddress
+            }
+        }
+    }
+
+    fn move_tab(&mut self, id: TabId, to: usize, flip_pin: bool) {
+        let Some(index) = self.index(id) else { return };
+        let mut tab = self.view.tabs.remove(index);
+        if flip_pin {
+            tab.pinned = !tab.pinned;
+        }
+        let boundary = self.view.tabs.partition_point(|t| t.pinned);
+        let target = if flip_pin {
+            boundary
+        } else if tab.pinned {
+            to.min(boundary)
+        } else {
+            to.clamp(boundary, self.view.tabs.len())
+        };
+        self.view.tabs.insert(target, tab);
+        self.dirty = true;
+    }
+
+    pub fn close_confirmed(&mut self, id: TabId) {
+        let Some(index) = self.index(id) else { return };
+        let tab = self.view.tabs.remove(index);
+        if let Some(saved) = self.saved(&tab) {
+            if self.closed.len() == CLOSED_LIMIT {
+                self.closed.pop_front();
+            }
+            self.closed.push_back(saved);
+        }
+        self.view.can_reopen = !self.closed.is_empty();
+        self.trails.remove(&id);
+        if self.view.tabs.is_empty() {
+            self.insert(SavedTab::default());
+        }
+        if self.view.active == id {
+            self.select(self.view.tabs[index.min(self.view.tabs.len() - 1)].id);
+        }
+        self.dirty = true;
+    }
+
+    pub fn can_discard(&self, id: TabId) -> bool {
+        self.tab(id).is_some_and(|tab| {
+            id != self.active()
+                && !tab.pinned
+                && !tab.loading
+                && tab.page == Page::Web
+                && tab.lifecycle == Lifecycle::Background
+                && self.trails.get(&id).is_some_and(|t| t.recoverable)
+        })
+    }
+
+    /// The caller has received CEF OnBeforeClose and released the page.
+    pub fn discard_confirmed(&mut self, id: TabId) {
+        let Some(i) = self.index(id) else { return };
+        let tab = &mut self.view.tabs[i];
+        if tab.page != Page::Web {
+            return;
+        }
+        tab.lifecycle = if id == self.view.active {
+            Lifecycle::Restoring
+        } else {
+            Lifecycle::Discarded
+        };
+        if let Some(trail) = self.trails.get_mut(&id) {
+            trail.engine_back = false;
+            trail.engine_forward = false;
+            trail.pending = None;
+            trail.reflect(tab);
+        }
+    }
+
+    fn set_settings(&mut self, settings: Settings) {
+        self.view.settings = validated_settings(settings);
+        self.view.restart_required = self.initial_acceleration != settings.hardware_acceleration;
+        self.dirty = true;
+    }
+
+    fn bookmark(&mut self, remove: Option<String>) {
+        let mut bookmarks = self.view.bookmarks.to_vec();
+        if let Some(url) = remove {
+            bookmarks.retain(|b| b.url != url);
+        } else if let Some(tab) = self
+            .view
+            .selected()
+            .filter(|t| t.page == Page::Web && !t.loading)
+        {
+            if tab.bookmarked {
+                bookmarks.retain(|b| b.url != tab.url);
+            } else if bookmarks.len() == MAX_BOOKMARKS {
+                self.set_status("Bookmark limit reached.");
+                return;
+            } else {
+                bookmarks.insert(
+                    0,
+                    Link {
+                        url: tab.url.clone(),
+                        title: tab.title.clone(),
+                    },
+                );
+            }
+        } else {
+            return;
+        }
+        self.view.bookmarks = bookmarks.into();
+        for tab in &mut self.view.tabs {
+            tab.bookmarked = self.view.bookmarks.iter().any(|b| b.url == tab.url);
+        }
+        self.dirty = true;
+    }
+
+    fn travel(&mut self, direction: Direction) -> Effect {
+        let active = self.active();
+        let Some(trail) = self.trails.get_mut(&active) else {
+            return Effect::None;
+        };
+        let (live, fallback) = match direction {
+            Direction::Back => (trail.engine_back, trail.back.last()),
+            Direction::Forward => (trail.engine_forward, trail.forward.last()),
+        };
+        if live {
+            trail.pending = Some(direction);
+            Effect::Travel(direction)
+        } else if let Some(url) = fallback.and_then(|s| WebUrl::parse(s)) {
+            trail.replaying = true;
+            trail.engine_back = false;
+            trail.engine_forward = false;
+            trail.pending = Some(direction);
+            Effect::Navigate(url)
+        } else {
+            Effect::None
+        }
+    }
+
+    pub fn dispatch(&mut self, command: Command) -> Effect {
+        use Command::*;
+        self.view.status = None;
+        let active = self.active();
+        match command {
+            Submit(text) => return self.submit(&text),
+            NewTab => return self.add(SavedTab::default()),
+            Open(page) => return self.open_native(page),
+            Select(id) => { self.select(id); return Effect::FocusContent; }
+            Cycle(step) => {
+                let len = self.view.tabs.len() as i64;
+                let index = (self.index(active).unwrap_or(0) as i64 + i64::from(step)).rem_euclid(len);
+                self.select(self.view.tabs[index as usize].id);
+                return Effect::FocusContent;
+            }
+            SelectIndex(index) => {
+                let idx = if index == usize::MAX { self.view.tabs.len() - 1 } else { index };
+                if let Some(tab) = self.view.tabs.get(idx) {
+                    self.select(tab.id);
+                    return Effect::FocusContent;
+                }
+            }
+            CloseActive => return Effect::Close(active),
+            CloseTab(id) => return Effect::Close(id),
+            CloseWindow => return Effect::CloseWindow,
+            Discard(id) if self.can_discard(id) => return Effect::ConfirmDiscard(id),
+            Discard(_) => self.set_status("Only loaded, unpinned background pages with a recoverable address can be discarded."),
+            Reopen => {
+                if self.view.tabs.len() < MAX_TABS && let Some(item) = self.closed.pop_back() {
+                    self.view.can_reopen = !self.closed.is_empty();
+                    return self.add(item);
+                }
+            }
+            Duplicate(id) => {
+                if let Some(mut item) = self.tab(id).and_then(|t| self.saved(t)) {
+                    item.pinned = false;
+                    return self.add(item);
+                }
+                self.set_status("This page cannot be duplicated safely.");
+            }
+            TogglePin(id) => self.move_tab(id, 0, true),
+            Move(id, index) => self.move_tab(id, index, false),
+            ToggleMute(id) => {
+                if let Some(i) = self.index(id) && self.view.tabs[i].page == Page::Web {
+                    self.view.tabs[i].muted = !self.view.tabs[i].muted;
+                    self.dirty = true;
+                }
+            }
+            ToggleLayout => {
+                let mut settings = self.view.settings;
+                settings.layout = if settings.layout == Layout::Horizontal { Layout::Left } else { Layout::Horizontal };
+                self.set_settings(settings);
+            }
+            SetSettings(settings) => self.set_settings(settings),
+            Back => return self.travel(Direction::Back),
+            Forward => return self.travel(Direction::Forward),
+            FocusContent => return Effect::FocusContent,
+            FocusAddress => return Effect::FocusAddress,
+            Reload | ReloadIgnoringCache => return Effect::Reload { ignore_cache: command == ReloadIgnoringCache },
+            Stop => return Effect::Stop,
+            Print => return Effect::Print,
+            ZoomIn => return Effect::Zoom(1),
+            ZoomOut => return Effect::Zoom(-1),
+            ZoomReset => return Effect::Zoom(0),
+            NewPrivateWindow => return Effect::NewPrivateWindow,
+            ToggleBookmark => self.bookmark(None),
+            RemoveBookmark(url) => self.bookmark(Some(url)),
+            ClearHistory => {
+                self.view.history = Default::default();
+                self.closed.clear();
+                self.view.can_reopen = false;
+                self.dirty = true;
+            }
+            LayoutChanged => {}
+        }
+        Effect::None
+    }
+
+    /// Never trust a page title, window caption or user edit as an origin indicator.
+    pub fn committed(&mut self, id: TabId, url: WebUrl, safe_get: bool) {
+        let Some(index) = self.index(id) else { return };
+        let Some(trail) = self.trails.get_mut(&id) else {
+            return;
+        };
+        let tab = &mut self.view.tabs[index];
+        trail.commit(&tab.url, url.as_str(), safe_get);
+        trail.reflect(tab);
+        tab.page = Page::Web;
+        tab.error = None;
+        if tab.url != url.as_str() {
+            tab.title = url.as_str().chars().take(128).collect();
+        }
+        tab.url = url.into_string();
+        tab.security = if tab.url.starts_with("https://") {
+            Security::Https
+        } else {
+            Security::Http
+        };
+        tab.bookmarked = self.view.bookmarks.iter().any(|link| link.url == tab.url);
+        self.dirty = true;
+    }
+
+    pub fn title(&mut self, id: TabId, title: &str) {
+        let Some(index) = self.index(id) else { return };
+        let tab = &mut self.view.tabs[index];
+        if tab.page != Page::Web {
+            return;
+        }
+        let title = clean_title(title);
+        if title.is_empty() || title == tab.title {
+            return;
+        }
+        tab.title = title;
+        if !tab.loading
+            && let Some(link) = self.view.history.iter().position(|l| l.url == tab.url)
+        {
+            std::sync::Arc::make_mut(&mut self.view.history)[link]
+                .title
+                .clone_from(&tab.title);
+        }
+        self.dirty = true;
+    }
+
+    pub fn loading(&mut self, id: TabId, busy: bool, back: bool, forward: bool) {
+        let Some(index) = self.index(id) else { return };
+        let tab = &mut self.view.tabs[index];
+        tab.loading = busy;
+        if let Some(trail) = self.trails.get_mut(&id) {
+            trail.engine_back = back && !trail.replaying;
+            trail.engine_forward = forward && !trail.replaying;
+            if !busy {
+                trail.pending = None;
+            }
+            trail.reflect(tab);
+        }
+        if !busy && tab.lifecycle == Lifecycle::Restoring {
+            tab.lifecycle = if self.view.active == id {
+                Lifecycle::Active
+            } else {
+                Lifecycle::Background
+            };
+        }
+    }
+
+    pub fn loaded(&mut self, id: TabId, safe_get: bool) {
+        let Some(index) = self.index(id) else { return };
+        let tab = &self.view.tabs[index];
+        if tab.page != Page::Web {
+            return;
+        }
+        if let Some(trail) = self.trails.get_mut(&id) {
+            trail.recoverable = safe_get;
+        }
+        self.dirty = true;
+        if !self.view.private && safe_get {
+            let mut links = Vec::with_capacity((self.view.history.len() + 1).min(MAX_HISTORY));
+            links.push(Link {
+                title: tab.title.clone(),
+                url: tab.url.clone(),
+            });
+            links.extend(
+                self.view
+                    .history
+                    .iter()
+                    .filter(|l| l.url != tab.url)
+                    .take(MAX_HISTORY - 1)
+                    .cloned(),
+            );
+            self.view.history = links.into();
+        }
+    }
+
+    pub fn progress(&mut self, id: TabId, value: f64) {
+        if let Some(index) = self.index(id)
+            && value.is_finite()
+        {
+            self.view.tabs[index].progress = value.clamp(0.0, 1.0) as f32;
+        }
+    }
+
+    pub fn set_zoom(&mut self, id: TabId, percent: u16) {
+        if let Some(index) = self.index(id) {
+            self.view.tabs[index].zoom_percent = percent;
+        }
+    }
+
+    pub fn failed(&mut self, id: TabId, url: Option<WebUrl>, message: &str) {
+        let Some(index) = self.index(id) else { return };
+        let tab = &mut self.view.tabs[index];
+        if let Some(url) = url {
+            tab.url = url.into_string();
+        }
+        tab.page = Page::Error;
+        tab.title = "Page unavailable".into();
+        tab.error = Some(message.into());
+        tab.security = Security::Failed;
+        tab.loading = false;
+        tab.lifecycle = if self.view.active == id {
+            Lifecycle::Active
+        } else {
+            Lifecycle::Background
+        };
+        self.dirty = true;
+    }
+}
