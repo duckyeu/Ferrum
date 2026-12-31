@@ -21,7 +21,7 @@ pub enum Notice {
     Favicon(u64, Arc<Icon>),
     Hover(Option<WebUrl>),
     FindResult {
-        identifier: i32,
+        generation: u64,
         count: i32,
         current: i32,
     },

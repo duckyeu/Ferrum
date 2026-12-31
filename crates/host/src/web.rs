@@ -6,10 +6,10 @@ use crate::{
 };
 use cef::*;
 use ferrum_contract::Bounds;
-use ferrum_core::{navigation::WebUrl, tabs::Direction};
+use ferrum_core::{find::FindRequests, navigation::WebUrl, tabs::Direction};
 use std::ptr::{null, null_mut};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Instant;
@@ -31,7 +31,7 @@ pub struct WebView {
     visible: Arc<AtomicBool>,
     find_visible: Arc<AtomicBool>,
     search: Option<(String, bool)>,
-    last_result_id: Option<i32>,
+    find_requests: Arc<Mutex<FindRequests>>,
     bounds: Option<Bounds>,
     muted: bool,
 }
@@ -71,12 +71,14 @@ impl WebView {
         }
         let visible = Arc::new(AtomicBool::new(false));
         let find_visible = Arc::new(AtomicBool::new(false));
+        let find_requests = Arc::new(Mutex::new(FindRequests::default()));
         let target = Target {
             key,
             parent,
             bus,
             visible: visible.clone(),
             find_visible: find_visible.clone(),
+            find_requests: find_requests.clone(),
             icon_requested: Default::default(),
             navigations: Default::default(),
         };
@@ -114,7 +116,7 @@ impl WebView {
             visible,
             find_visible,
             search: None,
-            last_result_id: None,
+            find_requests,
             bounds: None,
             muted: false,
             closing: None,
@@ -239,6 +241,10 @@ impl WebView {
         }
         let request = (text, match_case);
         let next = self.search.as_ref() == Some(&request);
+        if !next {
+            // Cancel Chromium's pending old session before starting a new one.
+            self.stop_find();
+        }
         self.search = Some(request);
         self.run_find(forward, next);
     }
@@ -247,6 +253,10 @@ impl WebView {
         if let Some((text, match_case)) = &self.search
             && let Some(host) = self.host()
         {
+            self.find_requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .begin(!next);
             host.find(
                 Some(&CefString::from(text.as_str())),
                 forward.into(),
@@ -256,19 +266,22 @@ impl WebView {
         }
     }
 
-    pub fn accepts_find_result(&mut self, identifier: i32) -> bool {
-        if self.search.is_none() || self.last_result_id.is_some_and(|last| identifier < last) {
-            return false;
-        }
-        self.last_result_id = Some(identifier);
-        true
+    pub fn accepts_find_result(&self, generation: u64) -> bool {
+        self.find_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .accepts(generation)
     }
 
     pub fn stop_find(&mut self) {
-        if self.search.take().is_some()
-            && let Some(host) = self.host()
-        {
-            host.stop_finding(1);
+        if self.search.take().is_some() {
+            self.find_requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stop();
+            if let Some(host) = self.host() {
+                host.stop_finding(1);
+            }
         }
     }
 

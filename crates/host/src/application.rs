@@ -204,14 +204,14 @@ impl Application {
                 }
             }
             Notice::FindResult {
-                identifier,
+                generation,
                 count,
                 current,
             } => {
                 if !self
                     .views
-                    .get_mut(&id)
-                    .is_some_and(|v| v.accepts_find_result(identifier))
+                    .get(&id)
+                    .is_some_and(|v| v.accepts_find_result(generation))
                     || !self.tabs.find_result(id, count, current)
                 {
                     return;

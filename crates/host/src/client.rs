@@ -2,6 +2,7 @@
 use crate::events::{Event, Events, Key, Notice};
 use cef::*;
 use ferrum_contract::{Command, shortcut};
+use ferrum_core::find::FindRequests;
 use ferrum_core::navigation::{WebUrl, clean_title};
 use ferrum_core::visits::{Failure, HistoryPosition, Navigations, VisibleEntry};
 use std::sync::{
@@ -17,6 +18,7 @@ pub struct Target {
     pub parent: isize,
     pub visible: Arc<AtomicBool>,
     pub find_visible: Arc<AtomicBool>,
+    pub find_requests: Arc<Mutex<FindRequests>>,
     pub icon_requested: Arc<AtomicU64>,
     pub navigations: Arc<Mutex<Navigations>>,
 }
@@ -304,7 +306,11 @@ wrap_find_handler! {
     impl FindHandler {
         fn on_find_result(&self, _browser: Option<&mut Browser>, identifier: i32,
             count: i32, _rect: Option<&Rect>, current: i32, _final_update: i32) {
-            self.target.send(Notice::FindResult { identifier, count, current });
+            let generation = self.target.find_requests.lock()
+                .unwrap_or_else(|e| e.into_inner()).observe(identifier);
+            if let Some(generation) = generation {
+                self.target.send(Notice::FindResult { generation, count, current });
+            }
         }
     }
 }
