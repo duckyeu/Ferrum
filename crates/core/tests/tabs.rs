@@ -17,6 +17,7 @@ fn document(url: WebUrl, safe_get: bool) -> Visit {
         serial: NEXT.fetch_add(1, Ordering::Relaxed),
         url,
         safe_get,
+        position: None,
     }
 }
 
@@ -456,4 +457,42 @@ fn failed_form_and_lost_renderer_never_offer_a_get_retry() {
     let retry = WebUrl::parse("https://safe.test/").unwrap();
     t.failed(id, Some(retry), "A GET failed.");
     assert!(matches!(t.dispatch(Reload), Effect::Reload { .. }));
+}
+
+#[test]
+fn same_url_history_moves_past_a_replayed_boundary_without_saving_a_post() {
+    use ferrum_core::visits::HistoryPosition;
+    let mut t = profile();
+    let id = visit(&mut t, "a.test", true);
+    visit(&mut t, "b.test", true);
+    visit(&mut t, "c.test", true);
+    t.dispatch(NewTab);
+    t.discard_confirmed(id);
+    t.dispatch(Select(id));
+    t.loading(id, false, false, false);
+    let Effect::Navigate(previous) = t.dispatch(Back) else {
+        panic!("saved Back")
+    };
+    let entry = |index, safe| Visit {
+        position: Some(HistoryPosition { index, total: 3 }),
+        ..document(previous.clone(), safe)
+    };
+    t.committed(id, entry(1, true));
+    t.loading(id, false, true, false);
+    t.committed(id, entry(2, false));
+    t.loading(id, false, true, false);
+    assert!(t.recovery_url(id).is_none());
+    assert!(matches!(t.dispatch(Back), Effect::Travel(Direction::Back)));
+    t.committed(id, entry(1, true));
+    t.loading(id, false, true, true);
+    assert!(matches!(
+        t.dispatch(Forward),
+        Effect::Travel(Direction::Forward)
+    ));
+    t.committed(id, entry(2, false));
+    t.loading(id, false, true, false);
+    t.dispatch(Back);
+    t.committed(id, entry(1, true));
+    t.loading(id, false, true, true);
+    assert!(matches!(t.dispatch(Back), Effect::Navigate(url) if url.as_str()=="https://a.test/"));
 }

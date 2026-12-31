@@ -3,7 +3,7 @@ use crate::events::{Event, Events, Key, Notice};
 use cef::*;
 use ferrum_contract::{Command, shortcut};
 use ferrum_core::navigation::{WebUrl, clean_title};
-use ferrum_core::visits::{Failure, Navigations, VisibleEntry};
+use ferrum_core::visits::{Failure, HistoryPosition, Navigations, VisibleEntry};
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -51,17 +51,34 @@ impl Target {
     }
 }
 
-// Read the entire CEF snapshot before locking or invoking application code.
-fn visible_entry(browser: Option<&Browser>) -> Option<VisibleEntry> {
-    let entry = browser?.host()?.visible_navigation_entry()?;
-    if entry.is_valid() == 0 {
-        return None;
+// CEF calls the visitor synchronously on the UI thread in the pinned build.
+// Snapshot the current committed entry, never a speculative visible address.
+// If a future runtime supplies no snapshot the request remains unverified.
+wrap_navigation_entry_visitor! {
+    struct CurrentEntry { output: Arc<Mutex<Option<VisibleEntry>>> }
+    impl NavigationEntryVisitor {
+        fn visit(&self, entry: Option<&mut NavigationEntry>, current: i32, index: i32, total: i32) -> i32 {
+            if current != 0 && index >= 0 && index < total
+                && let Some(entry) = entry.filter(|item| item.is_valid() != 0)
+                && let Some(url) = WebUrl::parse(&CefString::from(&entry.url()).to_string()) {
+                let snapshot = VisibleEntry {
+                    url,
+                    original: WebUrl::parse(&CefString::from(&entry.original_url()).to_string()),
+                    has_post: entry.has_post_data() != 0,
+                    position: Some(HistoryPosition { index: index as usize, total: total as usize }),
+                };
+                *self.output.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+            }
+            0
+        }
     }
-    Some(VisibleEntry {
-        url: WebUrl::parse(&CefString::from(&entry.url()).to_string())?,
-        original: WebUrl::parse(&CefString::from(&entry.original_url()).to_string()),
-        has_post: entry.has_post_data() != 0,
-    })
+}
+
+fn current_entry(browser: Option<&Browser>) -> Option<VisibleEntry> {
+    let host = browser?.host()?;
+    let result = Arc::new(Mutex::new(None));
+    host.navigation_entries(Some(&mut CurrentEntry::new(result.clone())), 1);
+    result.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 wrap_client! {
@@ -113,7 +130,7 @@ wrap_display_handler! {
         fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if let Some(frame) = frame.filter(|f| f.is_main() != 0)
                 && let Some(url) = url.and_then(|url| WebUrl::parse(&url.to_string())) {
-                let entry = visible_entry(browser.as_deref());
+                let entry = current_entry(browser.as_deref());
                 let key = CefString::from(&frame.identifier()).to_string();
                 let visit = self.target.visits().commit(key, url, entry);
                 self.target.send(Notice::Committed(visit));
@@ -176,7 +193,7 @@ wrap_load_handler! {
             if let Some(frame) = frame.filter(|f| f.is_main() != 0)
                 && let Some(url) = WebUrl::parse(&CefString::from(&frame.url()).to_string())
                 && let Some(host) = browser.as_ref().and_then(|b| b.host()) {
-                let entry = visible_entry(browser.as_deref());
+                let entry = current_entry(browser.as_deref());
                 let key = CefString::from(&frame.identifier()).to_string();
                 let visit = self.target.visits().finish(&key, &url, entry);
                 if let Some(visit) = visit {

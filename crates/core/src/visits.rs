@@ -10,12 +10,20 @@ pub struct Visit {
     pub serial: u64,
     pub url: WebUrl,
     pub safe_get: bool,
+    pub position: Option<HistoryPosition>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct HistoryPosition {
+    pub index: usize,
+    pub total: usize,
 }
 
 pub struct VisibleEntry {
     pub url: WebUrl,
     pub original: Option<WebUrl>,
     pub has_post: bool,
+    pub position: Option<HistoryPosition>,
 }
 
 pub enum Failure {
@@ -113,6 +121,10 @@ impl Navigations {
                 .iter()
                 .any(|(key, address)| key == &frame && address == &url)
         };
+        let position = entry
+            .as_ref()
+            .filter(|e| e.url == url)
+            .and_then(|e| e.position);
         let safe_get = method_verified
             && !frame.is_empty()
             && entry.is_some_and(|e| !e.has_post && e.url == url);
@@ -127,6 +139,7 @@ impl Navigations {
             serial: self.serial,
             url,
             safe_get,
+            position,
         };
         self.document = Some(Document {
             visit: visit.clone(),
@@ -166,6 +179,7 @@ mod tests {
             url: page(path),
             original: None,
             has_post: false,
+            position: None,
         })
     }
 

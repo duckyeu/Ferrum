@@ -5,7 +5,7 @@ use crate::{
     profile::{
         MAX_BOOKMARKS, MAX_HISTORY, MAX_TABS, MAX_TRAIL, ProfileData, SavedTab, validated_settings,
     },
-    visits::Visit,
+    visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
     Command, FindState, Icon, Layout, Lifecycle, Link, Page, Security, Settings, Snapshot, Tab,
@@ -58,6 +58,7 @@ enum Step {
 /// inside Chromium. Only entries created after that boundary are live travel.
 #[derive(Default)]
 struct LiveSegment {
+    boundary: Option<usize>,
     back: usize,
     forward: usize,
 }
@@ -73,6 +74,7 @@ struct Trail {
     engine_back: bool,
     engine_forward: bool,
     segment: Option<LiveSegment>,
+    position: Option<HistoryPosition>,
 }
 
 impl Trail {
@@ -83,11 +85,18 @@ impl Trail {
         stack.push(url.to_owned());
     }
 
-    fn commit(&mut self, from: &str, to: &str, safe: bool) {
+    fn commit(&mut self, from: &str, to: &str, safe: bool, position: Option<HistoryPosition>) {
         let step = self.pending.take();
-        if from != to || step.is_some() {
+        let advanced = position
+            .zip(self.position)
+            .is_some_and(|(now, old)| now.index > old.index);
+        self.position = position;
+        if from != to || step.is_some() || advanced {
             if matches!(step, Some(Step::Saved(_))) {
-                self.segment = Some(LiveSegment::default());
+                self.segment = Some(LiveSegment {
+                    boundary: position.map(|pos| pos.index),
+                    ..Default::default()
+                });
             } else if let Some(segment) = &mut self.segment {
                 match step {
                     Some(Step::Chromium(Direction::Back)) => {
@@ -111,7 +120,7 @@ impl Trail {
                 Some(Direction::Back) => {
                     // A CEF-only entry (e.g. POST) has no stored counterpart.
                     if matches!(step, Some(Step::Saved(_)))
-                        || self.back.last().is_some_and(|s| s == to)
+                        || (safe && self.back.last().is_some_and(|s| s == to))
                     {
                         self.back.pop();
                     }
@@ -121,7 +130,7 @@ impl Trail {
                 }
                 Some(Direction::Forward) => {
                     if matches!(step, Some(Step::Saved(_)))
-                        || self.forward.last().is_some_and(|s| s == to)
+                        || (safe && self.forward.last().is_some_and(|s| s == to))
                     {
                         self.forward.pop();
                     }
@@ -130,12 +139,21 @@ impl Trail {
                     }
                 }
                 None => {
-                    if self.recoverable {
+                    if self.recoverable && (from != to || !safe) {
                         Self::push(&mut self.back, from);
                     }
                     self.forward.clear();
                 }
             }
+        }
+        // A form or pushState may create a Chromium history item without a URL
+        // change. Prefer its actual position over inference from address events.
+        if let Some(segment) = &mut self.segment
+            && let Some(boundary) = segment.boundary
+            && let Some(pos) = position
+        {
+            segment.back = pos.index.saturating_sub(boundary);
+            segment.forward = pos.total.saturating_sub(pos.index + 1);
         }
         self.recoverable = safe;
     }
@@ -552,6 +570,7 @@ impl Tabs {
             trail.engine_forward = false;
             trail.document = None;
             trail.segment = None;
+            trail.position = None;
             trail.pending = None;
             trail.reflect(tab);
         }
@@ -732,6 +751,7 @@ impl Tabs {
             serial,
             url,
             safe_get,
+            position,
         } = visit;
         let Some(index) = self.index(id) else { return };
         let Some(trail) = self.trails.get_mut(&id) else {
@@ -742,7 +762,7 @@ impl Tabs {
             return;
         }
         trail.document = Some(serial);
-        trail.commit(&tab.url, url.as_str(), safe_get);
+        trail.commit(&tab.url, url.as_str(), safe_get, position);
         trail.reflect(tab);
         tab.page = Page::Web;
         tab.error = None;
@@ -906,7 +926,12 @@ impl Tabs {
         // Preserve the last successful GET, never the unreachable destination.
         if let Some(trail) = self.trails.get_mut(&id) {
             trail.document = None;
-            trail.commit(&tab.url, retry.as_ref().map_or("", WebUrl::as_str), false);
+            trail.commit(
+                &tab.url,
+                retry.as_ref().map_or("", WebUrl::as_str),
+                false,
+                None,
+            );
             trail.reflect(tab);
         }
         // Never reuse the previous tab URL as a fallback for an unsafe failure.
