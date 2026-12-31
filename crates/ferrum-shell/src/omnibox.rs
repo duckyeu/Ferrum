@@ -250,9 +250,10 @@ pub struct Omnibox {
 }
 
 impl Omnibox {
-    /// Shows a page address without the focus.
+    /// Shows a page address without the focus, and the name of a page of our own.
     pub fn rest(&mut self, url: &str) {
-        self.reset(readable(url).0);
+        let own = PAGES.iter().find(|p| internal_url(p.0) == Some(url));
+        self.reset(own.map_or(readable(url).0, |p| p.1));
     }
 
     /// Shows the whole address, selected and ready to be replaced or copied.

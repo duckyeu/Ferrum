@@ -11,7 +11,7 @@ pub struct Window(win::Window<Shell>);
 fn appearance(app: &Shell) -> Appearance {
     Appearance {
         dark: app.c.dark,
-        background: app.c.chrome,
+        background: app.c.window,
     }
 }
 

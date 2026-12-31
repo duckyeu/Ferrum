@@ -19,11 +19,12 @@ fn near(a: f64, b: f64) -> bool {
 pub fn layouts(test: &Test) {
     let b = test.browser(&["--profile", "test"]);
     b.open(&test.site.url("/one"), "First rendered");
+    // The page is a card with a gap of 6 beside and below it.
     let [x, top, wide, _] = b.page_area().expect("no page is visible");
-    assert!(near(x, 0.0) && top < 90.0, "the page starts at {x}, {top}");
+    assert!(near(x, 6.0) && top < 90.0, "the page starts at {x}, {top}");
     b.key(VK_A, CTRL_SHIFT);
     wait_page_area(&b, "room for a sidebar", |a| {
-        near(a[0], 232.0) && near(a[2], wide - 232.0) && a[1] < top
+        near(a[0], 232.0) && near(a[2], wide - 226.0) && a[1] < top
     });
     test.picture(&b, "left");
     b.click_named("Collapse sidebar");
@@ -43,7 +44,7 @@ pub fn layouts(test: &Test) {
     b.click_tab("First rendered", Mouse::Left);
     b.wait_page("First rendered");
     wait_page_area(&b, "a sidebar on the right", |a| {
-        near(a[0], 0.0) && near(a[2], wide - 232.0)
+        near(a[0], 6.0) && near(a[2], wide - 226.0)
     });
     test.picture(&b, "right");
     b.key(VK_A, CTRL_SHIFT);

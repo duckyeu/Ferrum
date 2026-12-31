@@ -8,6 +8,7 @@ mod menu;
 mod omnibox;
 mod overlay;
 mod pages;
+mod sidebar;
 mod tabs;
 #[cfg(test)]
 mod tests;

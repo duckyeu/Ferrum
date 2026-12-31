@@ -13,7 +13,7 @@ use ferrum_ui::color::Color;
 use ferrum_ui::geom::{Point, Rect, point, rect, size};
 use ferrum_ui::runtime::{Button, Clipboard, Effect, Event, Key, Runtime, vk};
 use ferrum_ui::text::TextSystem;
-use ferrum_ui::win::shot::{Camera, Picture};
+use ferrum_ui::win::shot::{Camera, Meter, Picture};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -553,14 +553,15 @@ fn find_follows_typing_and_returns_to_the_page() {
 fn the_layout_switches_live_and_moves_the_page_once() {
     let mut b = Bench::new(four());
     let before = b.rt.app.pixels(b.rt.app.frame.content);
-    assert_eq!((before.x, before.width), (0, 1200));
+    assert_eq!((before.x, before.width), (6, 1188));
     b.show(|v| v.settings.layout = Layout::Left);
     let left = b.rt.app.pixels(b.rt.app.frame.content);
-    assert_eq!((left.x, left.width), (232, 968));
+    assert_eq!((left.x, left.width), (232, 962));
+    assert_eq!(left.y + left.height, 794, "the gap below the page");
     assert_eq!(b.take(), [Command::LayoutChanged]);
     b.show(|v| v.settings.layout = Layout::Right);
     let right = b.rt.app.pixels(b.rt.app.frame.content);
-    assert_eq!((right.x, right.width), (0, 968));
+    assert_eq!((right.x, right.width), (6, 962));
     b.take();
     // Collapsing gives the space back at once, expanding takes it at the end.
     b.show(|v| v.settings.sidebar_collapsed = true);
@@ -857,12 +858,213 @@ fn reduced_motion_shows_the_result_at_once() {
 }
 
 #[test]
+fn any_hue_can_be_the_accent() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::Settings, "Settings");
+    let mut b = Bench::new(view);
+    let hue = Id::new("setting").with(Id::new("Custom accent").0).with(1);
+    let bar = b.rect(hue);
+    let accents = |sent: Vec<Command>| -> Vec<Accent> {
+        let accent = |c| match c {
+            Command::SetSettings(s) => Some(s.accent),
+            _ => None,
+        };
+        sent.into_iter().filter_map(accent).collect()
+    };
+    let at = |part: f32| point(bar.x + bar.w * part, bar.center().y);
+    let before = b.rt.app.c.accent;
+    b.rt.pointer_down(at(0.25), Button::Left, 1, false);
+    b.settle();
+    let green = crate::theme::accent_of_hue(90.0);
+    assert_eq!(accents(b.take()), [green]);
+    b.rt.pointer_moved(at(0.5));
+    b.settle();
+    assert_ne!(b.rt.app.c.accent, before, "seen while it is dragged");
+    assert_eq!(b.take(), [], "and saved at the end");
+    b.rt.pointer_up(at(0.5), Button::Left);
+    b.settle();
+    assert_eq!(
+        accents(b.take()),
+        [crate::theme::accent_of_hue(180.0)],
+        "once"
+    );
+    b.activate();
+    b.rt.with(|_, cx| cx.focus_visibly(hue));
+    b.settle();
+    b.key(Key::plain(vk::RIGHT));
+    assert_eq!(accents(b.take()).len(), 1);
+}
+
+#[test]
+fn a_section_name_scrolls_to_its_settings() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::Settings, "Settings");
+    let mut b = Bench::new(view);
+    let heading = Id::new("Privacy");
+    let before = b.rect(heading).y;
+    let link = Id::new("section").with(heading.0);
+    let place = b.rect(link);
+    b.click(link);
+    let page = b.rt.app.frame.content;
+    assert!(b.rect(heading).y < before && b.rect(heading).y >= page.y);
+    assert_eq!(b.rect(link), place, "the names stay in place");
+}
+
+#[test]
+fn a_small_window_narrows_the_sidebar_and_a_maximized_one_has_no_frame() {
+    let mut view = four();
+    view.settings.layout = Layout::Left;
+    view.settings.sidebar_width = 480;
+    let mut b = Bench::new(view);
+    assert_eq!(b.rect(SIDEBAR).w, 480.0);
+    b.rt.set_window(size(640.0, 430.0), 1.0, rect(0.0, 0.0, 1200.0, 800.0));
+    b.settle();
+    assert_eq!(b.rect(SIDEBAR).w, 200.0);
+    assert!(b.rect(ADDRESS_BOX).w > 100.0);
+    b.rt.set_window(size(1200.0, 800.0), 1.0, rect(0.0, 0.0, 1200.0, 800.0));
+    b.rt.set_maximized(true);
+    b.settle();
+    let page = b.rt.app.frame.content;
+    assert_eq!(
+        (page.x, page.right(), page.bottom()),
+        (480.0, 1200.0, 800.0)
+    );
+}
+
+#[test]
+fn the_highlight_slides_and_neighbours_follow() {
+    let mut b = Bench::new(four());
+    let last = b.rect(tabs::id(TabId(4)));
+    let step = |b: &mut Bench| {
+        b.now += Duration::from_millis(16);
+        b.rt.frame(b.now);
+    };
+    b.rt.with(|app, cx| {
+        let mut view = app.view.clone();
+        view.active = TabId(4);
+        app.show(&view, cx);
+    });
+    step(&mut b);
+    step(&mut b);
+    assert!(b.rt.is_moving(), "the highlight is on its way");
+    b.settle();
+    b.rt.with(|app, cx| {
+        let mut view = app.view.clone();
+        view.tabs.remove(0);
+        app.show(&view, cx);
+    });
+    step(&mut b);
+    step(&mut b);
+    let between = b.rect(tabs::id(TabId(4))).x;
+    b.settle();
+    let end = b.rect(tabs::id(TabId(4))).x;
+    assert!(
+        end < between && between < last.x,
+        "{end} {between} {last:?}"
+    );
+    // At rest nothing asks for another frame.
+    assert!(!b.rt.is_moving() && !b.rt.needs_frame());
+}
+
+#[test]
+fn the_sidebar_tells_only_known_memory_and_collapses() {
+    let mut view = four();
+    view.settings.layout = Layout::Left;
+    let mut b = Bench::new(view);
+    assert!(!b.has(Id::new("tally")));
+    b.show(|v| v.metrics.private_bytes = Reading::Measured(300 << 20));
+    assert!(b.has(Id::new("tally")));
+    b.click(Id::new("collapse"));
+    assert!(matches!(
+        b.take()[..],
+        [Command::SetSettings(Settings {
+            sidebar_collapsed: true,
+            ..
+        })]
+    ));
+}
+
+#[test]
 fn closing_the_window_and_system_changes_reach_the_shell() {
     let mut b = Bench::new(four());
     b.rt.event(Event::CloseRequested);
     assert_eq!(b.take(), [Command::CloseWindow]);
     b.rt.event(Event::SystemChanged);
     b.settle();
+}
+
+// Time from an event to the finished picture, only of what changed:
+// cargo test --release -p ferrum-shell frame_times -- --ignored --nocapture
+#[test]
+#[ignore = "measures time"]
+fn frame_times() {
+    type Act = fn(&mut Bench, usize);
+    let select: Act = |b, i| {
+        let mut view = b.rt.app.view.clone();
+        view.active = TabId([4, 5, 7][i % 3]);
+        b.rt.with(|app, cx| app.show(&view, cx));
+    };
+    let toggle: Act = |b, _| {
+        let mut view = b.rt.app.view.clone();
+        view.settings.sidebar_collapsed ^= true;
+        b.rt.with(|app, cx| app.show(&view, cx));
+    };
+    let page: Act = |b, i| {
+        let mut view = b.rt.app.view.clone();
+        let (page, name) = [(Page::Settings, "Settings"), (Page::History, "History")][i % 2];
+        open(&mut view, page, name);
+        b.rt.with(|app, cx| app.show(&view, cx));
+    };
+    let hover: Act = |b, i| {
+        let at = b.rect(tabs::id(TabId([3, 6, 8][i % 3]))).center();
+        b.rt.pointer_moved(at);
+    };
+    let menu: Act = |b, _| {
+        b.rt.key(Key::plain(vk::F10));
+    };
+    for (name, layout, act) in [
+        ("hover a tab", Layout::Horizontal, hover),
+        ("select a tab", Layout::Horizontal, select),
+        ("select a tab", Layout::Left, select),
+        ("slide the sidebar", Layout::Left, toggle),
+        ("open a page", Layout::Left, page),
+        ("open a menu", Layout::Left, menu),
+    ] {
+        let mut view = rich();
+        view.settings.layout = layout;
+        let mut b = Bench::with(view, DARK, 1600.0, 1000.0, 1.5);
+        let mut meter = Meter::new(2400, 1500).unwrap();
+        b.activate();
+        meter.paint(&mut b.rt).unwrap();
+        let (mut times, mut pixels, mut most) = (Vec::new(), 0.0, 0);
+        for i in 0..40 {
+            act(&mut b, i);
+            let mut frames = 0;
+            loop {
+                b.now += Duration::from_millis(7);
+                let start = Instant::now();
+                b.rt.frame(b.now);
+                let painted = meter.paint(&mut b.rt).unwrap();
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+                pixels += painted;
+                frames += 1;
+                if !b.rt.is_moving() || frames > 400 {
+                    break;
+                }
+            }
+            most = most.max(frames);
+        }
+        times.sort_by(f64::total_cmp);
+        let at = |part: f64| times[(times.len() as f64 * part) as usize];
+        println!(
+            "{name:18} {layout:?}: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms, {most} frames, \
+             {:.1} % of the window per frame",
+            at(0.5),
+            at(0.95),
+            times[times.len() - 1],
+            pixels / times.len() as f32 / 36_000.0,
+        );
+    }
 }
 
 // Pictures for design review: FERRUM_GALLERY=<directory> cargo test -p ferrum-shell
@@ -1011,6 +1213,54 @@ fn gallery() {
             still,
         ),
         ("web-private", 1.0, |v| v.private = true, still),
+        ("web-top-narrow", 1.0, |_| {}, still),
+        ("web-top-maximized", 1.0, |_| {}, still),
+        (
+            "web-left-maximized",
+            1.0,
+            |v| v.settings.layout = Layout::Left,
+            still,
+        ),
+        (
+            "web-left-narrow-light",
+            1.0,
+            |v| {
+                v.settings.layout = Layout::Left;
+                v.settings.theme = Theme::Light;
+            },
+            still,
+        ),
+        (
+            "settings-narrow",
+            1.0,
+            |v| open(v, Page::Settings, "Settings"),
+            still,
+        ),
+        (
+            "newtab-narrow",
+            1.0,
+            |v| open(v, Page::NewTab, "New tab"),
+            still,
+        ),
+        (
+            "web-left-compact",
+            1.0,
+            |v| {
+                v.settings.layout = Layout::Left;
+                v.settings.compact = true;
+            },
+            still,
+        ),
+        (
+            "settings-custom-light",
+            1.0,
+            |v| {
+                open(v, Page::Settings, "Settings");
+                v.settings.theme = Theme::Light;
+                v.settings.accent = Accent::Custom(0x3f_9d_87);
+            },
+            still,
+        ),
         (
             "web-left-private-150",
             1.5,
@@ -1223,7 +1473,13 @@ fn gallery() {
         }
         let mut view = rich();
         change(&mut view);
-        let mut b = Bench::with(view, DARK, 1200.0, 760.0, scale);
+        let width = if name.contains("narrow") {
+            640.0
+        } else {
+            1200.0
+        };
+        let mut b = Bench::with(view, DARK, width, 760.0, scale);
+        b.rt.set_maximized(name.contains("maximized"));
         b.rt.foreground(true);
         act(&mut b);
         b.settle();
