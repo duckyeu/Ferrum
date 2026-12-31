@@ -182,6 +182,30 @@ impl Application {
             }
             Notice::Committed(visit) => self.tabs.committed(id, visit),
             Notice::Title(title) => self.tabs.title(id, &title),
+            Notice::Favicon(serial, icon) => {
+                if !self.tabs.icon(id, serial, icon) {
+                    return;
+                }
+            }
+            Notice::Hover(url) => {
+                if !self.tabs.hover(id, url) {
+                    return;
+                }
+            }
+            Notice::FindResult {
+                identifier,
+                count,
+                current,
+            } => {
+                if !self
+                    .views
+                    .get_mut(&id)
+                    .is_some_and(|v| v.accepts_find_result(identifier))
+                    || !self.tabs.find_result(id, count, current)
+                {
+                    return;
+                }
+            }
             Notice::Loading {
                 busy,
                 back,
@@ -219,6 +243,26 @@ impl Application {
         match effect {
             Effect::None | Effect::FocusAddress => {}
             Effect::FocusContent => focus = true,
+            Effect::Find {
+                text,
+                forward,
+                match_case,
+            } => {
+                if let Some(view) = self.views.get_mut(&active) {
+                    view.find(text, forward, match_case);
+                }
+            }
+            Effect::FindNext(forward) => {
+                if let Some(view) = view {
+                    view.run_find(forward, true);
+                }
+            }
+            Effect::StopFind => {
+                if let Some(view) = self.views.get_mut(&active) {
+                    view.stop_find();
+                }
+                focus = true;
+            }
             Effect::Navigate(url) => {
                 if let Some(view) = view {
                     view.load(&url);
@@ -338,6 +382,7 @@ impl Application {
         for (id, view) in &mut self.views {
             if let Some(tab) = self.tabs.tab(*id) {
                 view.position(bounds, *id == active && tab.page == Page::Web, tab.muted);
+                view.show_find(tab.find.is_some());
             }
         }
     }

@@ -298,3 +298,99 @@ fn reordered_get_and_post_completions_cannot_promote_a_form_result() {
     assert!(t.recovery_url(id).is_none());
     assert!(t.take_save().unwrap().tabs[0].url.is_empty());
 }
+
+#[test]
+fn find_results_and_hover_are_scoped_to_the_live_page() {
+    let mut t = profile();
+    let first = visit(&mut t, "https://a.test/", true);
+    assert!(t.hover(first, WebUrl::parse("https://destination.test/")));
+    assert!(!t.hover(first, WebUrl::parse("https://destination.test/")));
+    t.dispatch(ShowFind);
+    assert!(t.tab(first).unwrap().find.is_some());
+    assert!(matches!(
+        t.dispatch(Find {
+            text: "a private search".into(),
+            forward: true,
+            match_case: false
+        }),
+        Effect::Find { .. }
+    ));
+    assert!(t.find_result(first, 7, 2));
+    assert!(t.find_result(first, -1, 4));
+    let state = t.tab(first).unwrap().find.unwrap();
+    assert_eq!((state.current, state.matches), (4, 7));
+    t.dispatch(NewTab);
+    assert!(t.snapshot().hovered_url.is_none());
+    assert!(!t.hover(first, WebUrl::parse("https://stale.test/")));
+    assert!(!t.find_result(t.active(), 4, 1));
+    t.dispatch(Select(first));
+    assert!(matches!(
+        t.dispatch(FindNext { forward: false }),
+        Effect::FindNext(false)
+    ));
+    assert!(matches!(t.dispatch(StopFind), Effect::StopFind));
+    assert!(!t.find_result(first, 4, 1));
+    assert!(t.tab(first).unwrap().find.is_none());
+    let saved = serde_json::to_string(&t.take_save().unwrap()).unwrap();
+    assert!(!saved.contains("private search") && !saved.contains("destination.test"));
+}
+
+#[test]
+fn favicons_must_match_document_dimensions_and_generation() {
+    use ferrum_contract::Icon;
+    use std::sync::Arc;
+    let mut t = profile();
+    let id = t.active();
+    let Effect::Navigate(url) = t.dispatch(Submit("https://example.test/".into())) else {
+        panic!()
+    };
+    let entry = document(url, true);
+    let serial = entry.serial;
+    t.committed(id, entry);
+    let icon = Arc::new(Icon {
+        width: 1,
+        height: 1,
+        bgra: vec![0, 20, 30, 255],
+    });
+    assert!(!t.icon(id, serial + 1, icon.clone()));
+    assert!(!t.icon(
+        id,
+        serial,
+        Arc::new(Icon {
+            width: 65,
+            height: 1,
+            bgra: vec![0; 260]
+        })
+    ));
+    assert!(!t.icon(
+        id,
+        serial,
+        Arc::new(Icon {
+            width: 1,
+            height: 1,
+            bgra: vec![0; 3]
+        })
+    ));
+    assert!(t.icon(id, serial, icon.clone()));
+    assert!(t.tab(id).unwrap().favicon.is_some());
+    visit(&mut t, "https://another.test/", true);
+    assert!(!t.icon(id, serial, icon));
+    assert!(t.tab(id).unwrap().favicon.is_none());
+}
+
+#[test]
+fn legacy_settings_gain_appearance_defaults_and_rgb_is_normalized() {
+    use ferrum_contract::{Accent, Motion};
+    let mut prefs: Settings = serde_json::from_str(r#"{"theme":"Light"}"#).unwrap();
+    assert_eq!(prefs.accent, Accent::Blue);
+    assert_eq!(prefs.motion, Motion::System);
+    prefs.accent = Accent::Custom(0xff12_3456);
+    prefs.motion = Motion::Reduced;
+    let mut t = profile();
+    t.dispatch(SetSettings(prefs));
+    let record = t.take_save().unwrap();
+    assert_eq!(record.settings.accent, Accent::Custom(0x12_3456));
+    let serialized = serde_json::to_string(&record).unwrap();
+    let restored: ProfileData = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(restored.settings, record.settings);
+}

@@ -14,4 +14,4 @@ if (!$browser.WaitForExit(1700)) {
 }
 if (!$browser.WaitForExit(17000)) { throw "Probe did not close (PID $($browser.Id))" }
 if ($browser.ExitCode) { throw "Renderer probe failed ($($browser.ExitCode))" }
-Write-Host 'The offline renderer executed JavaScript and closed.'
+Write-Host 'The offline renderer executed JavaScript, found two case-sensitive matches and closed.'

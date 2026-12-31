@@ -1,7 +1,7 @@
 //! Versioned profile records and a coalescing, single-writer atomic store.
 //! This store never accepts credentials, cookies, POST data, or HTML.
 use crate::navigation::{WebUrl, clean_title, internal_page};
-use ferrum_contract::{Link, MemoryProfile, Settings};
+use ferrum_contract::{Accent, Link, MemoryProfile, Settings};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -91,6 +91,9 @@ impl Default for ProfileData {
 
 pub fn validated_settings(mut settings: Settings) -> Settings {
     settings.sidebar_width = settings.sidebar_width.clamp(160, 480);
+    if let Accent::Custom(value) = &mut settings.accent {
+        *value &= 0xff_ffff;
+    }
     // The pinned CEF API cannot yet prove safety for every automatic discard.
     settings.memory = MemoryProfile::Disabled;
     settings

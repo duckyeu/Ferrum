@@ -1,7 +1,7 @@
 //! CEF wakes the UI thread only on an empty-to-nonempty transition. The queue
 //! stays scheduled during dispatch so modal Win32 messages cannot re-enter it.
 use cef::*;
-use ferrum_contract::{Command, Metrics, TabId};
+use ferrum_contract::{Command, Icon, Metrics, TabId};
 use ferrum_core::navigation::WebUrl;
 use ferrum_core::visits::Visit;
 use std::cell::RefCell;
@@ -18,6 +18,13 @@ pub enum Notice {
     Command(Command),
     Committed(Visit),
     Title(String),
+    Favicon(u64, Arc<Icon>),
+    Hover(Option<WebUrl>),
+    FindResult {
+        identifier: i32,
+        count: i32,
+        current: i32,
+    },
     Loading {
         busy: bool,
         back: bool,

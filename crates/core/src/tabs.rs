@@ -8,9 +8,11 @@ use crate::{
     visits::Visit,
 };
 use ferrum_contract::{
-    Command, Layout, Lifecycle, Link, Page, Security, Settings, Snapshot, Tab, TabId,
+    Command, FindState, Icon, Layout, Lifecycle, Link, Page, Security, Settings, Snapshot, Tab,
+    TabId,
 };
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 const CLOSED_LIMIT: usize = 25;
 
@@ -25,9 +27,18 @@ pub enum Effect {
     None,
     FocusAddress,
     FocusContent,
+    Find {
+        text: String,
+        forward: bool,
+        match_case: bool,
+    },
+    FindNext(bool),
+    StopFind,
     Navigate(WebUrl),
     Travel(Direction),
-    Reload { ignore_cache: bool },
+    Reload {
+        ignore_cache: bool,
+    },
     Stop,
     Zoom(i8),
     Print,
@@ -268,6 +279,7 @@ impl Tabs {
 
     fn select(&mut self, id: TabId) {
         let Some(index) = self.index(id) else { return };
+        self.view.hovered_url = None;
         if let Some(previous) = self.index(self.view.active) {
             let old = &mut self.view.tabs[previous];
             if old.lifecycle == Lifecycle::Active {
@@ -478,6 +490,7 @@ impl Tabs {
         if tab.page != Page::Web {
             return;
         }
+        tab.find = None;
         tab.lifecycle = if id == self.view.active {
             Lifecycle::Restoring
         } else {
@@ -614,6 +627,33 @@ impl Tabs {
             Forward => return self.travel(Direction::Forward),
             FocusContent => return Effect::FocusContent,
             FocusAddress => return Effect::FocusAddress,
+            ShowFind | FindNext { .. } | StopFind | Find { .. } => {
+                let Some(i) = self.index(active) else { return Effect::None };
+                let tab = &mut self.view.tabs[i];
+                if tab.page != Page::Web {
+                    if matches!(command, ShowFind) {
+                        return Effect::FocusContent;
+                    }
+                    return Effect::None;
+                }
+                match command {
+                    ShowFind => { tab.find.get_or_insert_default(); }
+                    FindNext { forward } => {
+                        tab.find.get_or_insert_default();
+                        return Effect::FindNext(forward);
+                    }
+                    Find { text, forward, match_case } => {
+                        if text.len() > 8192 || text.contains('\0') {
+                            self.set_status("The find text is too long or contains an unsupported character.");
+                            return Effect::None;
+                        }
+                        tab.find = Some(FindState::default());
+                        return Effect::Find { text, forward, match_case };
+                    }
+                    StopFind if tab.find.take().is_some() => return Effect::StopFind,
+                    _ => {}
+                }
+            }
             Reload | ReloadIgnoringCache if self.tab(active).is_some_and(|tab| {
                 matches!(tab.page, Page::Web | Page::Error) && !tab.url.is_empty()
             }) => return Effect::Reload { ignore_cache: command == ReloadIgnoringCache },
@@ -657,7 +697,12 @@ impl Tabs {
         trail.reflect(tab);
         tab.page = Page::Web;
         tab.error = None;
+        tab.find = None;
+        if self.view.active == id {
+            self.view.hovered_url = None;
+        }
         if tab.url != url.as_str() {
+            tab.favicon = None;
             tab.title = url.as_str().chars().take(128).collect();
         }
         tab.url = url.into_string();
@@ -761,6 +806,50 @@ impl Tabs {
         }
     }
 
+    pub fn hover(&mut self, id: TabId, url: Option<WebUrl>) -> bool {
+        if id != self.active() || self.tab(id).is_none_or(|t| t.page != Page::Web) {
+            return false;
+        }
+        let value = url.map(WebUrl::into_string);
+        if self.view.hovered_url == value {
+            return false;
+        }
+        self.view.hovered_url = value;
+        true
+    }
+
+    pub fn icon(&mut self, id: TabId, serial: u64, icon: Arc<Icon>) -> bool {
+        if self.trails.get(&id).and_then(|t| t.document) != Some(serial)
+            || !(1..=64).contains(&icon.width)
+            || !(1..=64).contains(&icon.height)
+            || icon.bgra.len() != (icon.width * icon.height * 4) as usize
+        {
+            return false;
+        }
+        let Some(i) = self.index(id) else {
+            return false;
+        };
+        self.view.tabs[i].favicon = Some(icon);
+        true
+    }
+
+    pub fn find_result(&mut self, id: TabId, matches: i32, current: i32) -> bool {
+        let Some(i) = self.index(id) else {
+            return false;
+        };
+        let Some(state) = self.view.tabs[i].find.as_mut() else {
+            return false;
+        };
+        if matches >= 0 {
+            state.matches = matches;
+        }
+        if current >= 0 {
+            state.current = current;
+        }
+        state.current = state.current.min(state.matches);
+        true
+    }
+
     pub fn failed(&mut self, id: TabId, url: Option<WebUrl>, message: &str) {
         let Some(index) = self.index(id) else { return };
         let tab = &mut self.view.tabs[index];
@@ -779,6 +868,11 @@ impl Tabs {
             tab.url = url.into_string();
         }
         tab.page = Page::Error;
+        tab.find = None;
+        tab.favicon = None;
+        if self.view.active == id {
+            self.view.hovered_url = None;
+        }
         tab.title = "Page unavailable".into();
         tab.error = Some(message.into());
         tab.security = Security::Failed;

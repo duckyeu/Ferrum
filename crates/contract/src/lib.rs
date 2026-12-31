@@ -38,6 +38,25 @@ pub enum Theme {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Accent {
+    #[default]
+    Blue,
+    Straw,
+    Bronze,
+    Plum,
+    Graphite,
+    /// An opaque sRGB colour in 0xRRGGBB order.
+    Custom(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Motion {
+    #[default]
+    System,
+    Reduced,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SearchEngine {
     #[default]
     DuckDuckGo,
@@ -60,6 +79,8 @@ pub enum MemoryProfile {
 pub struct Settings {
     pub layout: Layout,
     pub theme: Theme,
+    pub accent: Accent,
+    pub motion: Motion,
     pub compact: bool,
     pub sidebar_width: u16,
     pub sidebar_collapsed: bool,
@@ -74,6 +95,8 @@ impl Default for Settings {
         Self {
             layout: Layout::Horizontal,
             theme: Theme::System,
+            accent: Accent::default(),
+            motion: Motion::default(),
             compact: false,
             sidebar_width: 232,
             sidebar_collapsed: false,
@@ -117,6 +140,21 @@ pub enum Security {
     Failed,
 }
 
+/// Decoded by Chromium. Each row is tightly packed premultiplied BGRA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Icon {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FindState {
+    pub matches: i32,
+    /// One-based match index. Zero until a match is selected.
+    pub current: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Tab {
     pub id: TabId,
@@ -127,6 +165,8 @@ pub struct Tab {
     pub lifecycle: Lifecycle,
     pub pinned: bool,
     pub muted: bool,
+    pub favicon: Option<Arc<Icon>>,
+    pub find: Option<FindState>,
     pub loading: bool,
     pub progress: f32,
     pub can_go_back: bool,
@@ -186,6 +226,8 @@ pub struct Snapshot {
     pub history: Arc<[Link]>,
     pub metrics: Metrics,
     pub status: Option<String>,
+    /// Temporary link preview for the active page. Must not change viewport bounds.
+    pub hovered_url: Option<String>,
     pub restart_required: bool,
 }
 
@@ -220,6 +262,16 @@ pub enum Command {
     Stop,
     FocusAddress,
     FocusContent,
+    ShowFind,
+    Find {
+        text: String,
+        forward: bool,
+        match_case: bool,
+    },
+    FindNext {
+        forward: bool,
+    },
+    StopFind,
     ToggleLayout,
     SetSettings(Settings),
     ToggleBookmark,

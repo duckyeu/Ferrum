@@ -5,6 +5,7 @@ mod application;
 mod bootstrap;
 mod client;
 mod events;
+mod icons;
 mod launch;
 mod monitor;
 mod probe;

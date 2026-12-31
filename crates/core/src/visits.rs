@@ -39,6 +39,10 @@ pub struct Navigations {
 }
 
 impl Navigations {
+    pub fn current(&self) -> Option<&Visit> {
+        self.document.as_ref().map(|doc| &doc.visit)
+    }
+
     pub fn begin(&mut self, url: WebUrl, get: bool) {
         self.pending = Some(Attempt { url, get });
     }

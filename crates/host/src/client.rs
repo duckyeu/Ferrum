@@ -6,7 +6,7 @@ use ferrum_core::navigation::{WebUrl, clean_title};
 use ferrum_core::visits::{Navigations, VisibleEntry};
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 
@@ -16,6 +16,8 @@ pub struct Target {
     pub bus: Events,
     pub parent: isize,
     pub visible: Arc<AtomicBool>,
+    pub find_visible: Arc<AtomicBool>,
+    pub icon_requested: Arc<AtomicU64>,
     pub navigations: Arc<Mutex<Navigations>>,
 }
 
@@ -67,6 +69,7 @@ wrap_client! {
     impl Client {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Lifetime::new(self.target.clone())) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Display::new(self.target.clone())) }
+        fn find_handler(&self) -> Option<FindHandler> { Some(Find::new(self.target.clone())) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(Loading::new(self.target.clone())) }
         fn keyboard_handler(&self) -> Option<KeyboardHandler> { Some(Keyboard::new(self.target.clone())) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.target.clone())) }
@@ -119,6 +122,16 @@ wrap_display_handler! {
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let Some(title) = title {
                 self.target.send(Notice::Title(clean_title(&title.to_string())));
+            }
+        }
+        fn on_status_message(&self, _browser: Option<&mut Browser>, value: Option<&CefString>) {
+            if self.target.visible.load(Ordering::Acquire) {
+                self.target.send(Notice::Hover(value.and_then(|s| WebUrl::parse(&s.to_string()))));
+            }
+        }
+        fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, icons: Option<&mut CefStringList>) {
+            if let (Some(browser), Some(icons)) = (browser, icons) {
+                crate::icons::request(&self.target, browser, icons);
             }
         }
         fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
@@ -259,6 +272,16 @@ wrap_focus_handler! {
     }
 }
 
+wrap_find_handler! {
+    struct Find { target: Target }
+    impl FindHandler {
+        fn on_find_result(&self, _browser: Option<&mut Browser>, identifier: i32,
+            count: i32, _rect: Option<&Rect>, current: i32, _final_update: i32) {
+            self.target.send(Notice::FindResult { identifier, count, current });
+        }
+    }
+}
+
 wrap_keyboard_handler! {
     struct Keyboard { target: Target }
     impl KeyboardHandler {
@@ -267,6 +290,10 @@ wrap_keyboard_handler! {
             use cef::sys::cef_event_flags_t as Flag;
             let Some(event) = event else { return 0 };
             if event.type_ != KeyEventType::RAWKEYDOWN { return 0; }
+            if event.windows_key_code == 0x1b && self.target.find_visible.load(Ordering::Acquire) {
+                self.target.send(Notice::Command(Command::StopFind));
+                return 1;
+            }
             let has = |flag: Flag| event.modifiers & flag.0 as u32 != 0;
             if let Some(cmd) = shortcut(event.windows_key_code as u32, has(Flag::EVENTFLAG_CONTROL_DOWN),
                 has(Flag::EVENTFLAG_SHIFT_DOWN), has(Flag::EVENTFLAG_ALT_DOWN)) {

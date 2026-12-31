@@ -29,6 +29,9 @@ pub struct WebView {
     viewport: windows_sys::Win32::Foundation::HWND,
     browser: Browser,
     visible: Arc<AtomicBool>,
+    find_visible: Arc<AtomicBool>,
+    search: Option<(String, bool)>,
+    last_result_id: Option<i32>,
     bounds: Option<Bounds>,
     muted: bool,
 }
@@ -67,11 +70,14 @@ impl WebView {
             return None;
         }
         let visible = Arc::new(AtomicBool::new(false));
+        let find_visible = Arc::new(AtomicBool::new(false));
         let target = Target {
             key,
             parent,
             bus,
             visible: visible.clone(),
+            find_visible: find_visible.clone(),
+            icon_requested: Default::default(),
             navigations: Default::default(),
         };
         let info = WindowInfo {
@@ -106,6 +112,9 @@ impl WebView {
             viewport,
             browser,
             visible,
+            find_visible,
+            search: None,
+            last_result_id: None,
             bounds: None,
             muted: false,
             closing: None,
@@ -213,6 +222,53 @@ impl WebView {
     pub fn print(&self) {
         if let Some(host) = self.host() {
             host.print();
+        }
+    }
+
+    pub fn show_find(&mut self, visible: bool) {
+        self.find_visible.store(visible, Ordering::Release);
+        if !visible {
+            self.stop_find();
+        }
+    }
+
+    pub fn find(&mut self, text: String, forward: bool, match_case: bool) {
+        if text.is_empty() {
+            self.stop_find();
+            return;
+        }
+        let request = (text, match_case);
+        let next = self.search.as_ref() == Some(&request);
+        self.search = Some(request);
+        self.run_find(forward, next);
+    }
+
+    pub fn run_find(&self, forward: bool, next: bool) {
+        if let Some((text, match_case)) = &self.search
+            && let Some(host) = self.host()
+        {
+            host.find(
+                Some(&CefString::from(text.as_str())),
+                forward.into(),
+                (*match_case).into(),
+                next.into(),
+            );
+        }
+    }
+
+    pub fn accepts_find_result(&mut self, identifier: i32) -> bool {
+        if self.search.is_none() || self.last_result_id.is_some_and(|last| identifier < last) {
+            return false;
+        }
+        self.last_result_id = Some(identifier);
+        true
+    }
+
+    pub fn stop_find(&mut self) {
+        if self.search.take().is_some()
+            && let Some(host) = self.host()
+        {
+            host.stop_finding(1);
         }
     }
 
