@@ -177,14 +177,106 @@ fn read_record(file: &Path) -> io::Result<ProfileData> {
     Ok(data)
 }
 
-fn write_record(file: &Path, data: &ProfileData) -> io::Result<()> {
-    let bytes = serde_json::to_vec(data)?;
-    if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "Profile exceeds the size limit",
-        ));
+/// Stop the serializer at the file limit instead of allocating an intermediate
+/// copy of every URL in a large collection of navigation trails.
+struct BoundedJson {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for BoundedJson {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.limit.saturating_sub(self.bytes.len()) {
+            return Err(ErrorKind::FileTooLarge.into());
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
     }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn reserve_item(
+    item: &impl Serialize,
+    comma: bool,
+    remaining: &mut usize,
+    scratch: &mut Vec<u8>,
+) -> io::Result<bool> {
+    scratch.clear();
+    serde_json::to_writer(&mut *scratch, item)?;
+    let cost = scratch.len() + usize::from(comma);
+    if cost > *remaining {
+        return Ok(false);
+    }
+    *remaining -= cost;
+    Ok(true)
+}
+
+fn encode_record(mut data: ProfileData, limit: usize) -> io::Result<Vec<u8>> {
+    let mut output = BoundedJson {
+        bytes: Vec::new(),
+        limit,
+    };
+    match serde_json::to_writer(&mut output, &data) {
+        Ok(()) => return Ok(output.bytes),
+        Err(e) if e.io_error_kind() == Some(ErrorKind::FileTooLarge) => {}
+        Err(e) => return Err(e.into()),
+    }
+    // Keep settings, user bookmarks and all current tab addresses. Add recent
+    // history next, then one level of navigation per tab at a time. Never drop
+    // the nearest Back or Forward entry while preserving a more distant one.
+    let history = std::mem::take(&mut data.history);
+    let mut trails: Vec<_> = data
+        .tabs
+        .iter_mut()
+        .map(|tab| {
+            (
+                std::mem::take(&mut tab.back),
+                std::mem::take(&mut tab.forward),
+            )
+        })
+        .collect();
+    output.bytes.clear();
+    serde_json::to_writer(&mut output, &data)?;
+    let mut remaining = limit - output.bytes.len();
+    let mut scratch = Vec::new();
+    for link in history {
+        if !reserve_item(
+            &link,
+            !data.history.is_empty(),
+            &mut remaining,
+            &mut scratch,
+        )? {
+            break;
+        }
+        data.history.push(link);
+    }
+    for _ in 0..MAX_TRAIL {
+        for (tab, (back, forward)) in data.tabs.iter_mut().zip(&mut trails) {
+            for (dest, source) in [(&mut tab.back, back), (&mut tab.forward, forward)] {
+                if let Some(url) = source.pop() {
+                    if reserve_item(&url, !dest.is_empty(), &mut remaining, &mut scratch)? {
+                        dest.push(url);
+                    } else {
+                        source.clear();
+                    }
+                }
+            }
+        }
+    }
+    for tab in &mut data.tabs {
+        tab.back.reverse();
+        tab.forward.reverse();
+    }
+    output.bytes.clear();
+    serde_json::to_writer(&mut output, &data)?;
+    Ok(output.bytes)
+}
+
+fn write_record(file: &Path, data: ProfileData) -> io::Result<()> {
+    let bytes = encode_record(data, MAX_DOCUMENT_BYTES as usize)?;
     let mut temp = NamedTempFile::new_in(file.parent().ok_or(ErrorKind::InvalidInput)?)?;
     temp.write_all(&bytes)?;
     temp.as_file().sync_all()?;
@@ -235,7 +327,7 @@ impl Profile {
                 while rx.recv().is_ok() {
                     let snapshot = next.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if let Some(data) = snapshot {
-                        last_result = write_record(&path, &data);
+                        last_result = write_record(&path, data);
                         if last_result.is_err() {
                             report_failure();
                         }
@@ -349,7 +441,7 @@ mod tests {
         let path = profile.directory.join("state.json");
         drop(profile);
         record.version += 1;
-        write_record(&path, &record).unwrap();
+        write_record(&path, record).unwrap();
         assert_eq!(
             Profile::open(root.path(), &name).err().unwrap().kind(),
             ErrorKind::Unsupported
@@ -360,6 +452,69 @@ mod tests {
             ErrorKind::InvalidData
         );
         assert_eq!(fs::read(path).unwrap(), b"partial");
+    }
+
+    #[test]
+    fn oversized_session_reopens_with_bookmarks_addresses_and_nearest_trails() {
+        let root = tempfile::tempdir().unwrap();
+        let name = ProfileName::default();
+        let (profile, mut data) = Profile::open(root.path(), &name).unwrap();
+        let path = profile.directory.join("state.json");
+        data.settings.theme = Theme::Light;
+        data.bookmarks.push(Link {
+            title: "Keep me".into(),
+            url: "https://book.test/".into(),
+        });
+        let long = "x".repeat(8000);
+        data.tabs = (0..100)
+            .map(|id| SavedTab {
+                url: format!("https://example.test/{id}"),
+                back: (0..MAX_TRAIL)
+                    .map(|n| format!("https://example.test/{id}/{n}/{long}"))
+                    .collect(),
+                forward: vec![format!("https://example.test/{id}/after")],
+                ..Default::default()
+            })
+            .collect();
+        data.active = 74;
+        let mut writer = profile.writer(|| panic!("save failed")).unwrap();
+        writer.save(data).unwrap();
+        writer.finish().unwrap();
+        assert!(fs::metadata(path).unwrap().len() <= MAX_DOCUMENT_BYTES);
+        let (_, data) = Profile::open(root.path(), &name).unwrap();
+        assert_eq!(data.settings.theme, Theme::Light);
+        assert_eq!(data.bookmarks[0].title, "Keep me");
+        assert_eq!(data.active, 74);
+        assert_eq!(data.tabs.len(), 100);
+        for (i, tab) in data.tabs.iter().enumerate() {
+            assert_eq!(tab.url, format!("https://example.test/{i}"));
+            assert!(tab.back.len() < MAX_TRAIL);
+            assert!(
+                tab.back
+                    .last()
+                    .unwrap()
+                    .starts_with(&format!("https://example.test/{i}/23/"))
+            );
+            assert_eq!(tab.forward, [format!("https://example.test/{i}/after")]);
+        }
+    }
+
+    #[test]
+    fn budget_uses_encoded_lengths_and_preserves_a_recent_prefix() {
+        let data = ProfileData {
+            history: (0..30)
+                .map(|i| Link {
+                    title: format!("Quoted \"{i}\" 👋"),
+                    url: format!("https://test.example/{i}"),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut prefix = data.clone();
+        prefix.history.truncate(3);
+        let bytes = serde_json::to_vec(&prefix).unwrap();
+        assert_eq!(encode_record(data, bytes.len()).unwrap(), bytes);
+        assert!(encode_record(prefix, 4).is_err());
     }
 
     #[test]
