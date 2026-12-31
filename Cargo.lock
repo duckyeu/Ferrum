@@ -420,6 +420,7 @@ dependencies = [
  "ferrum-resources",
  "ferrum-shell",
  "tempfile",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

@@ -609,6 +609,7 @@ impl Shell {
             Page::Performance => Icon::Gauge,
             Page::History => Icon::History,
             Page::Bookmarks => Icon::Bookmark,
+            Page::Downloads => Icon::Download,
             Page::Error => Icon::Warning,
             Page::Web => {
                 monogram(ui, &c, host(&tab.url), 16.0, ink);

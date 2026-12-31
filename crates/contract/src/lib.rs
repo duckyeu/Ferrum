@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod downloads;
 mod shortcuts;
+pub use downloads::{Download, DownloadAction, DownloadId, DownloadState};
 pub use shortcuts::shortcut;
 
 pub type CommandSink = Arc<dyn Fn(Command) + Send + Sync>;
@@ -88,6 +90,8 @@ pub struct Settings {
     pub restore_session: bool,
     pub memory: MemoryProfile,
     pub hardware_acceleration: bool,
+    /// Asks for a folder and a name before each download.
+    pub ask_download: bool,
 }
 
 impl Default for Settings {
@@ -104,6 +108,7 @@ impl Default for Settings {
             restore_session: true,
             memory: MemoryProfile::Disabled,
             hardware_acceleration: true,
+            ask_download: false,
         }
     }
 }
@@ -117,6 +122,7 @@ pub enum Page {
     Performance,
     History,
     Bookmarks,
+    Downloads,
     Error,
 }
 
@@ -175,6 +181,8 @@ pub struct Tab {
     pub security: Security,
     pub zoom_percent: u16,
     pub error: Option<String>,
+    /// Downloads that this page started and that still run.
+    pub transfers: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -229,6 +237,8 @@ pub struct Snapshot {
     /// Temporary link preview for the active page. Must not change viewport bounds.
     pub hovered_url: Option<String>,
     pub restart_required: bool,
+    /// Newest first. Kept in memory only.
+    pub downloads: Arc<[Download]>,
 }
 
 impl Snapshot {
@@ -284,6 +294,9 @@ pub enum Command {
     Print,
     NewPrivateWindow,
     Discard(TabId),
+    Download(DownloadId, DownloadAction),
+    /// Removes everything that has ended from the list. Files stay.
+    ClearDownloads,
     LayoutChanged,
     CloseWindow,
 }

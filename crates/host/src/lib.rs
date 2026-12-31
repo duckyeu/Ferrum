@@ -4,7 +4,9 @@
 mod application;
 mod bootstrap;
 mod client;
+mod downloads;
 mod events;
+mod folders;
 mod icons;
 mod launch;
 mod monitor;

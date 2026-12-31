@@ -1,4 +1,5 @@
 //! What a person does with the browser, topic by topic.
+mod downloads;
 mod engine;
 mod keyboard;
 mod lifecycle;
@@ -24,4 +25,9 @@ pub const ALL: &[Case] = &[
     ("lifecycle-sleep", lifecycle::sleep),
     ("lifecycle-forms", lifecycle::forms),
     ("lifecycle-unload", lifecycle::unload),
+    ("downloads-names", downloads::names),
+    ("downloads-control", downloads::control),
+    ("downloads-danger", downloads::danger),
+    ("downloads-place", downloads::place),
+    ("downloads-leave", downloads::leave),
 ];

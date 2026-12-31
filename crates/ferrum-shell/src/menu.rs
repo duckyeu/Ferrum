@@ -135,6 +135,12 @@ impl Shell {
                 send(Command::Open(Page::Bookmarks)),
             ),
             Item::new(
+                Icon::Download,
+                "Downloads",
+                "Ctrl+J",
+                send(Command::Open(Page::Downloads)),
+            ),
+            Item::new(
                 Icon::Gauge,
                 "Performance",
                 "",

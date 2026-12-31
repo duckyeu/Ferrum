@@ -323,7 +323,7 @@ impl Shell {
     pub fn focus_content(&mut self, cx: &mut Cx<Msg>) {
         match self.page() {
             Page::NewTab => cx.focus(ADDRESS),
-            Page::Settings | Page::History | Page::Bookmarks => cx.focus(SEARCH),
+            Page::Settings | Page::History | Page::Bookmarks | Page::Downloads => cx.focus(SEARCH),
             _ => {
                 cx.blur();
                 cx.effect(Effect::TakeKeyboard);

@@ -51,8 +51,23 @@ impl Test {
             .env("LOCALAPPDATA", &self.root)
             .env("TEMP", &temp)
             .env("TMP", &temp)
+            .env("FERRUM_TEST_DOWNLOADS", self.downloads())
             .creation_flags(NO_WINDOW);
         command
+    }
+
+    pub fn downloads(&self) -> PathBuf {
+        self.root.join("downloads")
+    }
+
+    /// Release browsers only know the Downloads folder of the user, which tests must
+    /// not touch.
+    pub fn can_download(&self) -> bool {
+        let debug = self.exe.parent().is_some_and(|dir| dir.ends_with("debug"));
+        if !debug {
+            self.note("not tested: only debug builds can save to a folder of the test");
+        }
+        debug
     }
 
     /// The saved state of a profile.

@@ -289,12 +289,12 @@ impl Browser {
 
     #[track_caller]
     pub fn wait_end(&mut self) {
-        CURRENT.set(None);
         let mut status = None;
         wait("the end of the browser", || {
             status = self.process.try_wait().ok().flatten();
             status.is_some()
         });
+        CURRENT.set(None);
         let status = status.unwrap_or_default();
         assert!(status.success(), "the browser ended with {status}");
     }
@@ -469,6 +469,13 @@ impl Browser {
     }
 
     #[track_caller]
+    pub fn click_switch(&self, name: &str) {
+        let what = format!("switch '{name}'");
+        let switch = self.need_where(&what, |e| e.name == name && e.is_on().is_ok());
+        self.press(&switch, Mouse::Left);
+    }
+
+    #[track_caller]
     pub fn click_tab(&self, title: &str, button: Mouse) {
         let tab = self.need_where(&format!("tab '{title}'"), |e| {
             e.kind == UIA_TabItemControlTypeId && e.name == title
@@ -599,6 +606,35 @@ impl Browser {
 
     pub fn dialog(&self) -> Option<HWND> {
         window_of(self.id(), "#32770")
+    }
+
+    /// Answers the dialog of Windows for a file. An empty path cancels it.
+    #[track_caller]
+    pub fn choose_file(&self, path: &str) {
+        wait("the file dialog", || {
+            self.dialog()
+                .and_then(|d| child_of(d, "Edit", true))
+                .is_some()
+        });
+        let dialog = self.dialog().unwrap_or_default();
+        // The dialog fills its fields after it appears.
+        std::thread::sleep(Duration::from_millis(600));
+        if !path.is_empty() {
+            let field = child_of(dialog, "Edit", true).unwrap_or_default();
+            let text = HSTRING::from(path);
+            // SAFETY: The system marshals WM_SETTEXT, and the text is alive meanwhile.
+            unsafe {
+                SendMessageW(
+                    field,
+                    WM_SETTEXT,
+                    None,
+                    Some(LPARAM(text.as_ptr() as isize)),
+                )
+            };
+        }
+        let button = if path.is_empty() { IDCANCEL } else { IDOK };
+        post(dialog, WM_COMMAND, button.0 as usize, 0);
+        wait("the end of the file dialog", || self.dialog().is_none());
     }
 
     #[track_caller]

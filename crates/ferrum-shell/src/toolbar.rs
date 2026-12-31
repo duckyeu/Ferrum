@@ -87,6 +87,7 @@ impl Shell {
                 if title_bar && self.view.private {
                     self.private_badge(ui);
                 }
+                self.downloads_button(ui);
                 control(Icon::More, "Menu", "F10", "menu", true).show(
                     ui,
                     &c,

@@ -53,6 +53,7 @@ pub fn internal_url(page: Page) -> Option<&'static str> {
         Page::Settings => "ferrum://settings",
         Page::History => "ferrum://history",
         Page::Bookmarks => "ferrum://bookmarks",
+        Page::Downloads => "ferrum://downloads",
         Page::Performance => "ferrum://performance",
         Page::Web | Page::Error => return None,
     })
@@ -65,6 +66,7 @@ pub fn internal_page(url: &str) -> Option<Page> {
         Page::Settings,
         Page::History,
         Page::Bookmarks,
+        Page::Downloads,
         Page::Performance,
     ]
     .into_iter()

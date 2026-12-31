@@ -55,10 +55,11 @@ fn bare(url: &str) -> &str {
     text.strip_prefix("www.").unwrap_or(text)
 }
 
-pub const PAGES: [(Page, &str); 4] = [
+pub const PAGES: [(Page, &str); 5] = [
     (Page::Settings, "Settings"),
     (Page::History, "History"),
     (Page::Bookmarks, "Bookmarks"),
+    (Page::Downloads, "Downloads"),
     (Page::Performance, "Performance"),
 ];
 
