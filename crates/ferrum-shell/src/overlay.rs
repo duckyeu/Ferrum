@@ -17,6 +17,7 @@ use ferrum_ui::shape::Icon;
 const HINT: Id = Id::new("hint");
 const LINK: Id = Id::new("link");
 const TOAST: Id = Id::new("toast");
+const FULL: Id = Id::new("fullscreen");
 
 impl Shell {
     /// The window itself. A web page shows through the part that is not painted.
@@ -26,6 +27,9 @@ impl Shell {
         ui.stack().size(FILL, FILL).children(|ui| {
             if self.page() != Page::Web {
                 self.own_page(ui);
+            }
+            if self.view.fills_screen() {
+                return;
             }
             self.surround(ui, page);
             self.progress(ui, page);
@@ -137,6 +141,7 @@ impl Shell {
     pub fn overlays(&mut self, ui: &mut View) {
         self.link(ui);
         self.message(ui);
+        self.fullscreen_hint(ui);
         self.find_bar(ui);
         self.suggestions(ui);
         self.menu_layer(ui);
@@ -176,17 +181,30 @@ impl Shell {
 
     /// A message from the browser, for a few seconds.
     fn message(&mut self, ui: &mut View) {
-        let Some((_, text)) = &self.toast else { return };
+        if let Some((_, text)) = &self.toast {
+            let bottom = self.frame.content.bottom() - 56.0;
+            self.note(ui, TOAST, text, bottom);
+        }
+    }
+
+    /// Names the site that fills the screen, so that it cannot pose as something else.
+    fn fullscreen_hint(&mut self, ui: &mut View) {
+        if let Some((_, text)) = &self.full_hint {
+            self.note(ui, FULL, text, 24.0);
+        }
+    }
+
+    fn note(&self, ui: &mut View, layer: Id, text: &str, y: f32) {
         let (c, area) = (self.c, self.frame.content);
         let limit = (area.w - 48.0).max(100.0);
         let width = (ui.measure(text, BODY).w + 52.0).min(limit).ceil();
         let place = Place::Overlay(rect(
             (area.x + (area.w - width) / 2.0).round(),
-            area.bottom() - 56.0,
+            y,
             width,
             36.0,
         ));
-        ui.layer(TOAST, place, |ui| {
+        ui.layer(layer, place, |ui| {
             ui.row()
                 .size(FILL, FILL)
                 .radius(radius::SURFACE)
@@ -197,7 +215,7 @@ impl Shell {
                 .a11y(|a| {
                     a.role = Role::Status;
                     a.live = true;
-                    a.label = Some(text.as_str().into());
+                    a.label = Some(text.into());
                 })
                 .children(|ui| {
                     ui.icon(Icon::Info, 16.0, c.accent).done();

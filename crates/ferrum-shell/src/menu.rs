@@ -186,7 +186,18 @@ impl Shell {
         } else {
             (Icon::TabsLeft, "Vertical tabs")
         };
+        let label_full = if self.view.fullscreen {
+            "Leave full screen"
+        } else {
+            "Full screen"
+        };
         items.extend([
+            Item::new(
+                Icon::Window,
+                label_full,
+                "F11",
+                send(Command::ToggleFullscreen),
+            ),
             Item::new(icon, label, "Ctrl+Shift+A", send(Command::ToggleLayout)),
             Item::new(
                 Icon::Settings,
@@ -196,7 +207,10 @@ impl Shell {
             ),
         ]);
         // Ends below the button instead of reaching over the edge of the window.
-        let button = cx.rect(Id::new("more")).unwrap_or_default();
+        // Without a toolbar it opens in the corner where the button was.
+        let button = cx
+            .rect(Id::new("more"))
+            .unwrap_or(rect(cx.window().w - 8.0, 0.0, 0.0, 0.0));
         let anchor = rect(button.right() - WIDTH, button.y, WIDTH, button.h + 3.0);
         Menu {
             label: "Ferrum menu",

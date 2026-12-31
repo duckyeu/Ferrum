@@ -28,6 +28,8 @@ pub struct Target {
     pub retired: Arc<AtomicBool>,
     /// The next page menu was asked for with a key.
     pub menu_key: Arc<AtomicBool>,
+    /// The page fills the screen, and Escape ends that before the page can see the key.
+    pub fullscreen: Arc<AtomicBool>,
 }
 
 impl Target {
@@ -160,6 +162,10 @@ wrap_display_handler! {
             if let (Some(browser), Some(icons)) = (browser, icons) {
                 crate::icons::request(&self.target, browser, icons);
             }
+        }
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
+            self.target.fullscreen.store(fullscreen != 0, Ordering::Release);
+            self.target.send(Notice::Fullscreen(fullscreen != 0));
         }
         fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
             self.target.send(Notice::Progress(progress));
@@ -329,11 +335,15 @@ wrap_find_handler! {
 wrap_keyboard_handler! {
     struct Keyboard { target: Target }
     impl KeyboardHandler {
-        fn on_pre_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>,
+        fn on_pre_key_event(&self, browser: Option<&mut Browser>, event: Option<&KeyEvent>,
             _os: Option<&mut cef::sys::MSG>, _is_shortcut: Option<&mut i32>) -> i32 {
             use cef::sys::cef_event_flags_t as Flag;
             let Some(event) = event else { return 0 };
             if event.type_ != KeyEventType::RAWKEYDOWN { return 0; }
+            if event.windows_key_code == 0x1b && self.target.fullscreen.load(Ordering::Acquire) {
+                if let Some(host) = browser.and_then(|b| b.host()) { host.exit_fullscreen(1); }
+                return 1;
+            }
             if event.windows_key_code == 0x1b && self.target.find_visible.load(Ordering::Acquire) {
                 self.target.send(Notice::Command(Command::StopFind));
                 return 1;

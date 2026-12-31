@@ -217,6 +217,14 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
                 .to_owned()
                 + &ready("Places")
         }
+        "/video" => {
+            button(
+                "Fill the screen",
+                "document.documentElement.requestFullscreen()",
+            ) + "<script>document.onfullscreenchange=()=>{document.title=document.fullscreenElement?\
+                   'Full':'Small'}</script>"
+                + &ready("Page with a video")
+        }
         "/export" => {
             button(
                 "Export",

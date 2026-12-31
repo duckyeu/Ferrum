@@ -34,6 +34,7 @@ pub const MENU: Id = Id::new("menu");
 pub const DIALOG: Id = Id::new("dialog");
 
 const TOAST: Duration = Duration::from_secs(6);
+const FULL_HINT: Duration = Duration::from_secs(5);
 /// Width of the sidebar when only icons are shown.
 pub const RAIL: f32 = 48.0;
 
@@ -62,6 +63,8 @@ pub enum Msg {
     Find(bool),
     MatchCase,
     ToastDone(u64),
+    /// The hint how to leave the full screen was visible long enough.
+    FullDone(u64),
     Window(Effect),
     Form(Subject),
     /// Save or cancel.
@@ -142,6 +145,8 @@ pub struct Shell {
     pub form: Option<Form>,
     pub toast: Option<(u64, String)>,
     toasts: u64,
+    /// Who fills the screen and how to leave. Messages of a page never replace it.
+    pub full_hint: Option<(u64, String)>,
     /// Width of the sidebar while it is dragged.
     pub drag_side: Option<f32>,
     /// The accent to go back to when choosing another one is cancelled.
@@ -178,6 +183,7 @@ impl Shell {
             form: None,
             toast: None,
             toasts: 0,
+            full_hint: None,
             drag_side: None,
             hue_before: None,
             room: 0.0,
@@ -248,13 +254,20 @@ impl Shell {
     fn place(&mut self, window: Size, maximized: bool, scale: f32) {
         self.maximized = maximized;
         self.scale = scale;
-        let next = frame(
-            window,
-            self.maximized,
-            &self.m,
-            self.view.settings.layout,
-            self.room,
-        );
+        let next = if self.view.fills_screen() {
+            Frame {
+                content: rect(0.0, 0.0, window.w, window.h),
+                ..Frame::default()
+            }
+        } else {
+            frame(
+                window,
+                self.maximized,
+                &self.m,
+                self.view.settings.layout,
+                self.room,
+            )
+        };
         let moved = self.pixels(next.content) != self.pixels(self.frame.content);
         self.frame = next;
         if moved {
@@ -341,10 +354,30 @@ impl Shell {
         } else if self.view.status.is_none() && switched {
             self.toast = None;
         }
+        if !self.view.fills_screen() {
+            self.full_hint = None;
+        } else if !old.fills_screen()
+            || switched
+            || old.selected().map(|t| t.fullscreen) != self.selected().map(|t| t.fullscreen)
+        {
+            self.toasts += 1;
+            self.full_hint = Some((self.toasts, self.full_text()));
+            cx.send_after(FULL_HINT, Msg::FullDone(self.toasts));
+        }
         if self.side_target() < self.room {
             self.room = self.side_target();
         }
         self.place(cx.window(), cx.maximized(), cx.scale());
+    }
+
+    fn full_text(&self) -> String {
+        match self.selected().filter(|t| t.fullscreen) {
+            Some(tab) => {
+                let (text, host) = crate::omnibox::readable(&tab.url);
+                format!("{} fills the screen. Press Esc to leave.", &text[host])
+            }
+            None => "Press F11 to leave the full screen.".into(),
+        }
     }
 
     pub fn focus_find(&mut self, cx: &mut Cx<Msg>) {
@@ -644,6 +677,11 @@ impl App for Shell {
             Msg::ToastDone(n) => {
                 if self.toast.as_ref().is_some_and(|t| t.0 == n) {
                     self.toast = None;
+                }
+            }
+            Msg::FullDone(n) => {
+                if self.full_hint.as_ref().is_some_and(|h| h.0 == n) {
+                    self.full_hint = None;
                 }
             }
             Msg::Window(effect) => cx.effect(effect),

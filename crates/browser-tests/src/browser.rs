@@ -333,6 +333,39 @@ impl Browser {
         .expect("the window cannot be moved");
     }
 
+    pub fn maximize(&self) {
+        // SAFETY: Changes the test's own window.
+        let _ = unsafe { ShowWindow(self.window, SW_MAXIMIZE) };
+        wait("a maximized window", || self.is_maximized());
+    }
+
+    pub fn is_maximized(&self) -> bool {
+        // SAFETY: A plain query.
+        unsafe { IsZoomed(self.window) }.as_bool()
+    }
+
+    /// Left, top, right and bottom on the screen.
+    pub fn area(&self) -> [i32; 4] {
+        let mut r = RECT::default();
+        // SAFETY: The output is a live local.
+        let _ = unsafe { GetWindowRect(self.window, &mut r) };
+        [r.left, r.top, r.right, r.bottom]
+    }
+
+    pub fn monitor(&self) -> [i32; 4] {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The structure is live and carries its size.
+        unsafe {
+            let monitor = MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST);
+            let _ = GetMonitorInfoW(monitor, &mut info);
+        }
+        let r = info.rcMonitor;
+        [r.left, r.top, r.right, r.bottom]
+    }
+
     pub fn title(&self) -> String {
         title_of(self.window)
     }

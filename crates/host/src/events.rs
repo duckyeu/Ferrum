@@ -41,6 +41,7 @@ pub enum Notice {
     Failed(Option<WebUrl>, &'static str),
     Status(&'static str),
     Context(Box<Context>),
+    Fullscreen(bool),
     ReadyToClose,
     CloseCancelled,
     Closed,

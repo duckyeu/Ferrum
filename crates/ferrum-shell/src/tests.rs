@@ -1619,6 +1619,7 @@ fn the_menu_of_a_page_lists_only_what_applies() {
     );
 }
 
+#[test]
 fn a_page_can_be_used_while_it_comes_in() {
     let mut view = four();
     view.history = visits(&[("Iron", "https://en.wikipedia.org/wiki/Iron")]);

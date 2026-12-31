@@ -107,10 +107,19 @@ impl Shell {
             }
             group.push(send(Icon::Reload, "Reload", "Ctrl+R", Command::Reload));
             groups.push(group);
-            groups.push(vec![
+            let mut group = vec![
                 send(Icon::Search, "Find on page", "Ctrl+F", Command::ShowFind),
                 send(Icon::Print, "Print…", "Ctrl+P", Command::Print),
-            ]);
+            ];
+            if self.view.fills_screen() {
+                group.push(send(
+                    Icon::Window,
+                    "Leave full screen",
+                    "F11",
+                    Command::ToggleFullscreen,
+                ));
+            }
+            groups.push(group);
         }
         let mut items = Vec::new();
         for group in groups.into_iter().filter(|g| !g.is_empty()) {

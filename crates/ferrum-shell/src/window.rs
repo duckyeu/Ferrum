@@ -50,6 +50,7 @@ impl Window {
             app.show(view, cx);
             (app.title(), appearance(app))
         });
+        self.0.set_fullscreen(view.fills_screen());
         self.0.set_title(&title);
         self.0.set_appearance(look);
     }
