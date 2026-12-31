@@ -240,6 +240,10 @@ impl Tabs {
         Some(saved)
     }
 
+    pub fn needs_save(&self) -> bool {
+        self.dirty && !self.view.private
+    }
+
     pub fn take_save(&mut self) -> Option<ProfileData> {
         if self.view.private || !std::mem::take(&mut self.dirty) {
             return None;
@@ -503,7 +507,9 @@ impl Tabs {
 
     pub fn dispatch(&mut self, command: Command) -> Effect {
         use Command::*;
-        self.view.status = None;
+        if command != Command::LayoutChanged {
+            self.view.status = None;
+        }
         let active = self.active();
         match command {
             Submit(text) => return self.submit(&text),
@@ -690,6 +696,16 @@ impl Tabs {
     pub fn failed(&mut self, id: TabId, url: Option<WebUrl>, message: &str) {
         let Some(index) = self.index(id) else { return };
         let tab = &mut self.view.tabs[index];
+        // A failed navigation can arrive before CEF reports an address change.
+        // Preserve the last successful GET, never the unreachable destination.
+        if let Some(trail) = self.trails.get_mut(&id) {
+            trail.commit(
+                &tab.url,
+                url.as_ref().map_or(&tab.url, WebUrl::as_str),
+                false,
+            );
+            trail.reflect(tab);
+        }
         if let Some(url) = url {
             tab.url = url.into_string();
         }

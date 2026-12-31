@@ -1,0 +1,260 @@
+//! Windowed Alloy browser. Each page has a disposable native viewport so the
+//! page's close sequence never destroys the application's top-level window.
+use crate::{
+    client::{PageClient, Target, zoom_percent},
+    events::{Events, Key},
+};
+use cef::*;
+use ferrum_contract::Bounds;
+use ferrum_core::{navigation::WebUrl, tabs::Direction};
+use std::ptr::{null, null_mut};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Instant;
+use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    Remove,
+    Discard,
+    Shutdown,
+}
+
+pub struct WebView {
+    pub key: Key,
+    pub closing: Option<Closing>,
+    pub restoring: Option<Instant>,
+    viewport: windows_sys::Win32::Foundation::HWND,
+    browser: Browser,
+    visible: Arc<AtomicBool>,
+    bounds: Option<Bounds>,
+    muted: bool,
+}
+
+impl WebView {
+    pub fn create(
+        key: Key,
+        parent: isize,
+        bus: Events,
+        bounds: Bounds,
+        url: &WebUrl,
+        restore: bool,
+    ) -> Option<Self> {
+        let start = restore.then(Instant::now);
+        let width = bounds.width.max(1);
+        let height = bounds.height.max(1);
+        // SAFETY: Parent is the live native shell on this UI thread. STATIC
+        // belongs to Windows and holds no application data or borrowed pointers.
+        let viewport = unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!("Web content"),
+                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                bounds.x,
+                bounds.y,
+                width,
+                height,
+                parent as _,
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        if viewport.is_null() {
+            return None;
+        }
+        let visible = Arc::new(AtomicBool::new(false));
+        let target = Target {
+            key,
+            parent,
+            bus,
+            visible: visible.clone(),
+            safe_request: Arc::new(AtomicBool::new(false)),
+        };
+        let info = WindowInfo {
+            runtime_style: RuntimeStyle::ALLOY,
+            ..Default::default()
+        }
+        .set_as_child(
+            sys::HWND(viewport.cast()),
+            &Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+        );
+        let Some(browser) = browser_host_create_browser_sync(
+            Some(&info),
+            Some(&mut PageClient::new(target)),
+            Some(&CefString::from(url.as_str())),
+            Some(&BrowserSettings::default()),
+            None,
+            None,
+        ) else {
+            // SAFETY: Browser creation failed. The newly created parent is ours.
+            unsafe {
+                DestroyWindow(viewport);
+            }
+            return None;
+        };
+        Some(Self {
+            key,
+            viewport,
+            browser,
+            visible,
+            bounds: None,
+            muted: false,
+            closing: None,
+            restoring: start,
+        })
+    }
+
+    fn host(&self) -> Option<BrowserHost> {
+        if self.viewport.is_null() || self.browser.is_valid() == 0 {
+            None
+        } else {
+            self.browser.host()
+        }
+    }
+
+    pub fn position(&mut self, bounds: Bounds, show: bool, muted: bool) {
+        let Some(host) = self.host() else { return };
+        let show = show && bounds.width > 0 && bounds.height > 0;
+        if muted != self.muted {
+            host.set_audio_muted(i32::from(muted));
+            self.muted = host.is_audio_muted() != 0;
+        }
+        let changed = self.visible.swap(show, Ordering::AcqRel) != show;
+        if !show {
+            if changed {
+                host.set_focus(0);
+                // SAFETY: The viewport is alive on its creating UI thread.
+                unsafe {
+                    ShowWindow(self.viewport, SW_HIDE);
+                }
+            }
+            return;
+        }
+        if self.bounds != Some(bounds) {
+            let child = host.window_handle().0.cast();
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            // SAFETY: Both HWNDs are alive and belong to this UI thread. Coordinates
+            // are physical pixels relative to the owning client and then viewport.
+            unsafe {
+                SetWindowPos(
+                    self.viewport,
+                    null_mut(),
+                    bounds.x,
+                    bounds.y,
+                    bounds.width,
+                    bounds.height,
+                    flags,
+                );
+                SetWindowPos(child, null_mut(), 0, 0, bounds.width, bounds.height, flags);
+            }
+            host.notify_move_or_resize_started();
+            self.bounds = Some(bounds);
+        }
+        if changed {
+            // SAFETY: Positioning has completed. Focus is controlled separately.
+            unsafe {
+                ShowWindow(self.viewport, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    pub fn focus(&self) {
+        if self.visible.load(Ordering::Acquire)
+            && let Some(host) = self.host()
+        {
+            host.set_focus(1);
+        }
+    }
+
+    pub fn load(&self, url: &WebUrl) {
+        if self.host().is_some()
+            && let Some(frame) = self.browser.main_frame()
+        {
+            frame.load_url(Some(&CefString::from(url.as_str())));
+        }
+    }
+
+    pub fn travel(&self, direction: Direction) {
+        if self.host().is_none() {
+            return;
+        }
+        match direction {
+            Direction::Back => self.browser.go_back(),
+            Direction::Forward => self.browser.go_forward(),
+        }
+    }
+
+    pub fn reload(&self, ignore_cache: bool) {
+        if self.host().is_none() {
+            return;
+        }
+        if ignore_cache {
+            self.browser.reload_ignore_cache();
+        } else {
+            self.browser.reload();
+        }
+    }
+
+    pub fn stop(&self) {
+        if self.host().is_some() {
+            self.browser.stop_load();
+        }
+    }
+
+    pub fn print(&self) {
+        if let Some(host) = self.host() {
+            host.print();
+        }
+    }
+
+    pub fn zoom(&self, delta: i8) -> Option<u16> {
+        let host = self.host()?;
+        let command = match delta.cmp(&0) {
+            std::cmp::Ordering::Less => ZoomCommand::OUT,
+            std::cmp::Ordering::Equal => ZoomCommand::RESET,
+            std::cmp::Ordering::Greater => ZoomCommand::IN,
+        };
+        if host.can_zoom(command) != 0 {
+            host.zoom(command);
+        }
+        Some(zoom_percent(&host))
+    }
+
+    pub fn request_close(&mut self, reason: Closing) {
+        if self.closing.is_none()
+            && let Some(host) = self.host()
+        {
+            self.closing = Some(reason);
+            // Let Chromium run beforeunload. The user can cancel even manual discard.
+            host.close_browser(0);
+        }
+    }
+
+    /// Called only after DoClose or after an independently destroyed CEF child.
+    pub fn tear_down(&mut self) {
+        self.visible.store(false, Ordering::Release);
+        let viewport = std::mem::replace(&mut self.viewport, null_mut());
+        if !viewport.is_null() {
+            // SAFETY: This UI thread owns the parent window exclusively. CEF performs
+            // child destruction and will confirm it with OnBeforeClose.
+            unsafe {
+                DestroyWindow(viewport);
+            }
+        }
+    }
+}
+
+impl Drop for WebView {
+    fn drop(&mut self) {
+        self.tear_down();
+    }
+}

@@ -1,0 +1,293 @@
+//! CEF callback adapters. No CEF reference crosses the event queue.
+use crate::events::{Event, Events, Key, Notice};
+use cef::*;
+use ferrum_contract::{Command, shortcut};
+use ferrum_core::navigation::{WebUrl, clean_title};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
+
+#[derive(Clone)]
+pub struct Target {
+    pub key: Key,
+    pub bus: Events,
+    pub parent: isize,
+    pub visible: Arc<AtomicBool>,
+    pub safe_request: Arc<AtomicBool>,
+}
+
+impl Target {
+    fn send(&self, notice: Notice) {
+        self.bus.send(Event::Engine(self.key, notice));
+    }
+
+    fn safe_entry(&self, browser: Option<&Browser>) -> bool {
+        self.safe_request.load(Ordering::Acquire)
+            && browser
+                .and_then(|b| b.host())
+                .and_then(|host| host.visible_navigation_entry())
+                .is_some_and(|entry| entry.is_valid() != 0 && entry.has_post_data() == 0)
+    }
+
+    fn new_page(
+        &self,
+        target: Option<&CefString>,
+        disposition: WindowOpenDisposition,
+        gesture: i32,
+    ) {
+        if gesture != 0
+            && let Some(url) = target.and_then(|s| WebUrl::parse(&s.to_string()))
+        {
+            self.send(Notice::Open(
+                url,
+                disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB,
+            ));
+        } else {
+            self.send(Notice::Status(
+                "Ferrum blocked a popup or an unsupported address.",
+            ));
+        }
+    }
+}
+
+wrap_client! {
+    pub struct PageClient { target: Target }
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Lifetime::new(self.target.clone())) }
+        fn display_handler(&self) -> Option<DisplayHandler> { Some(Display::new(self.target.clone())) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(Loading::new(self.target.clone())) }
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> { Some(Keyboard::new(self.target.clone())) }
+        fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.target.clone())) }
+        fn permission_handler(&self) -> Option<PermissionHandler> { Some(Permissions::new(self.target.clone())) }
+        fn focus_handler(&self) -> Option<FocusHandler> { Some(Focus::new(self.target.clone())) }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new(self.target.clone())) }
+        fn download_handler(&self) -> Option<DownloadHandler> { Some(Downloads::new(self.target.clone())) }
+    }
+}
+
+wrap_life_span_handler! {
+    struct Lifetime { target: Target }
+    impl LifeSpanHandler {
+        fn on_before_popup(
+            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: i32,
+            url: Option<&CefString>, _target_name: Option<&CefString>, disposition: WindowOpenDisposition,
+            gesture: i32, _features: Option<&PopupFeatures>, _info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>,
+            _extra: Option<&mut Option<DictionaryValue>>, _no_js_access: Option<&mut i32>,
+        ) -> i32 {
+            self.target.new_page(url, disposition, gesture);
+            1 // Only the controller may create child browsers.
+        }
+
+        fn do_close(&self, _browser: Option<&mut Browser>) -> i32 {
+            // Prevent CEF from sending WM_CLOSE to the whole tabbed window.
+            // The controller tears down only this tab's viewport on the next task.
+            self.target.send(Notice::ReadyToClose);
+            1
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            self.target.send(Notice::Closed);
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct Display { target: Target }
+    impl DisplayHandler {
+        fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+            if frame.is_some_and(|f| f.is_main() != 0)
+                && let Some(url) = url.and_then(|url| WebUrl::parse(&url.to_string())) {
+                self.target.send(Notice::Committed(url, self.target.safe_entry(browser.as_deref())));
+            }
+        }
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let Some(title) = title {
+                self.target.send(Notice::Title(clean_title(&title.to_string())));
+            }
+        }
+        fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
+            self.target.send(Notice::Progress(progress));
+        }
+        fn on_console_message(&self, _browser: Option<&mut Browser>, _level: LogSeverity, _message: Option<&CefString>, _source: Option<&CefString>, _line: i32) -> i32 {
+            1 // Suppress default browser-process console logging of untrusted data.
+        }
+    }
+}
+
+fn describe_failure(code: Errorcode) -> &'static str {
+    match code {
+        Errorcode::NAME_NOT_RESOLVED => {
+            "The site address could not be found. Check the spelling and your connection."
+        }
+        Errorcode::INTERNET_DISCONNECTED => "You appear to be offline. Reconnect and try again.",
+        Errorcode::CONNECTION_REFUSED => "The server refused the connection.",
+        Errorcode::TIMED_OUT | Errorcode::CONNECTION_TIMED_OUT => {
+            "The connection timed out. Try again later."
+        }
+        _ if (-299..=-200).contains(&code.get_raw()) => {
+            "The site's certificate could not be verified. Ferrum blocked the connection."
+        }
+        _ => "The page could not be loaded. Check the address and try again.",
+    }
+}
+
+pub fn zoom_percent(host: &BrowserHost) -> u16 {
+    (100.0 * 1.2_f64.powf(host.zoom_level()))
+        .round()
+        .clamp(1.0, 1000.0) as u16
+}
+
+wrap_load_handler! {
+    struct Loading { target: Target }
+    impl LoadHandler {
+        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, loading: i32, back: i32, forward: i32) {
+            self.target.send(Notice::Loading { busy: loading != 0, back: back != 0, forward: forward != 0 });
+        }
+        fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _code: i32) {
+            if frame.is_some_and(|f| f.is_main() != 0)
+                && let Some(host) = browser.as_ref().and_then(|b| b.host()) {
+                self.target.send(Notice::Loaded { safe: self.target.safe_entry(browser.as_deref()), zoom: zoom_percent(&host) });
+            }
+        }
+        fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, code: Errorcode,
+            _text: Option<&CefString>, failed_url: Option<&CefString>) {
+            if code != Errorcode::ABORTED && frame.is_some_and(|f| f.is_main() != 0) {
+                let url = failed_url.and_then(|s| WebUrl::parse(&s.to_string()));
+                self.target.send(Notice::Failed(url, describe_failure(code)));
+            }
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct Requests { target: Target }
+    impl RequestHandler {
+        fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>,
+            _user_gesture: i32, _is_redirect: i32) -> i32 {
+            let (Some(frame), Some(request)) = (frame, request) else { return 1 };
+            let raw = CefString::from(&request.url()).to_string();
+            let main = frame.is_main() != 0;
+            if !main && (matches!(raw.as_str(), "about:blank" | "about:srcdoc")
+                || raw.starts_with("blob:") || raw.starts_with("data:")) {
+                return 0;
+            }
+            if WebUrl::parse(&raw).is_none() {
+                if main { self.target.send(Notice::Status("Web pages cannot open this kind of address.")); }
+                return 1;
+            }
+            if main {
+                let get = CefString::from(&request.method()).to_string() == "GET" && request.post_data().is_none();
+                self.target.safe_request.store(get, Ordering::Release);
+            }
+            0
+        }
+
+        fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            url: Option<&CefString>, disposition: WindowOpenDisposition, gesture: i32) -> i32 {
+            if disposition == WindowOpenDisposition::CURRENT_TAB {
+                return i32::from(url.and_then(|v| WebUrl::parse(&v.to_string())).is_none());
+            }
+            self.target.new_page(url, disposition, gesture);
+            1
+        }
+
+        fn on_certificate_error(&self, _browser: Option<&mut Browser>, _error: Errorcode, _url: Option<&CefString>,
+            _ssl_info: Option<&mut Sslinfo>, _callback: Option<&mut Callback>) -> i32 {
+            0 // CEF cancels when a certificate error is not handled. No exception path.
+        }
+
+        fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, _status: TerminationStatus,
+            _code: i32, _error: Option<&CefString>) {
+            self.target.send(Notice::Failed(None, "The page process stopped. Reload this tab to recover."));
+        }
+    }
+}
+
+wrap_permission_handler! {
+    struct Permissions { target: Target }
+    impl PermissionHandler {
+        fn on_request_media_access_permission(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            _origin: Option<&CefString>, _requested: u32, callback: Option<&mut MediaAccessCallback>) -> i32 {
+            if let Some(answer) = callback { answer.cancel(); }
+            self.target.send(Notice::Status("Camera, microphone and screen capture are blocked in this build."));
+            1
+        }
+        fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, _id: u64,
+            _origin: Option<&CefString>, _requested: u32, callback: Option<&mut PermissionPromptCallback>) -> i32 {
+            if let Some(answer) = callback { answer.cont(PermissionRequestResult::DENY); }
+            self.target.send(Notice::Status("Site permission denied. Permission prompts are not enabled in this build."));
+            1
+        }
+    }
+}
+
+wrap_focus_handler! {
+    struct Focus { target: Target }
+    impl FocusHandler {
+        fn on_take_focus(&self, _browser: Option<&mut Browser>, _next: i32) {
+            self.target.send(Notice::Command(Command::FocusAddress));
+        }
+        fn on_set_focus(&self, _browser: Option<&mut Browser>, source: FocusSource) -> i32 {
+            // A navigation must not steal typing from the native address bar.
+            i32::from(!self.target.visible.load(Ordering::Acquire) || source == FocusSource::NAVIGATION)
+        }
+    }
+}
+
+wrap_keyboard_handler! {
+    struct Keyboard { target: Target }
+    impl KeyboardHandler {
+        fn on_pre_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>,
+            _os: Option<&mut cef::sys::MSG>, _is_shortcut: Option<&mut i32>) -> i32 {
+            use cef::sys::cef_event_flags_t as Flag;
+            let Some(event) = event else { return 0 };
+            if event.type_ != KeyEventType::RAWKEYDOWN { return 0; }
+            let has = |flag: Flag| event.modifiers & flag.0 as u32 != 0;
+            if let Some(cmd) = shortcut(event.windows_key_code as u32, has(Flag::EVENTFLAG_CONTROL_DOWN),
+                has(Flag::EVENTFLAG_SHIFT_DOWN), has(Flag::EVENTFLAG_ALT_DOWN)) {
+                self.target.send(Notice::Command(cmd));
+                return 1;
+            }
+            0
+        }
+    }
+}
+
+wrap_jsdialog_handler! {
+    struct Dialogs { target: Target }
+    impl JsdialogHandler {
+        fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message: Option<&CefString>,
+            _is_reload: i32, callback: Option<&mut JsdialogCallback>) -> i32 {
+            let Some(answer) = callback else { return 0 };
+            // SAFETY: Runs on the UI thread with a live top-level owner. Only host
+            // literals are passed to this modal dialog. No untrusted title or URL.
+            let choice = unsafe {
+                MessageBoxW(self.target.parent as _, w!("Leave this page? Changes you made may not be saved."),
+                    w!("Ferrum"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2)
+            };
+            if choice != IDYES { self.target.send(Notice::CloseCancelled); }
+            answer.cont(i32::from(choice == IDYES), None);
+            1
+        }
+    }
+}
+
+// Until download prompts and provenance tracking are implemented, never allow a
+// renderer to initiate an unreviewed write to a user-selected filesystem path.
+wrap_download_handler! {
+    struct Downloads { target: Target }
+    impl DownloadHandler {
+        fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> i32 {
+            self.target.send(Notice::Status("This build does not save downloads."));
+            0
+        }
+        fn on_before_download(&self, _browser: Option<&mut Browser>, _item: Option<&mut DownloadItem>,
+            _name: Option<&CefString>, _callback: Option<&mut BeforeDownloadCallback>) -> i32 {
+            self.target.send(Notice::Status("This build does not save downloads."));
+            0
+        }
+    }
+}

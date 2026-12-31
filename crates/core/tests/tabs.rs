@@ -210,3 +210,25 @@ fn maximum_collection_has_exactly_one_selected_tab() {
             .all(|pair| pair[0].pinned || !pair[1].pinned)
     );
 }
+
+#[test]
+fn failed_navigation_is_never_replayed_after_a_successful_retry() {
+    let mut t = profile();
+    let id = visit(&mut t, "https://good.test", true);
+    let failed = WebUrl::parse("https://failed.test/").unwrap();
+    t.dispatch(Submit(failed.as_str().into()));
+    t.failed(id, Some(failed), "Connection failed.");
+    t.loaded(id, true); // Some error documents produce a terminal load callback.
+    assert!(t.tab(id).unwrap().can_go_back);
+    assert_eq!(t.tab(id).unwrap().page, Page::Error);
+    assert!(
+        !t.snapshot()
+            .history
+            .iter()
+            .any(|link| link.url.contains("failed"))
+    );
+    visit(&mut t, "https://other.test/", true);
+    let data = t.take_save().unwrap();
+    assert_eq!(data.tabs[0].back, ["https://good.test/"]);
+    assert!(data.tabs[0].forward.is_empty());
+}

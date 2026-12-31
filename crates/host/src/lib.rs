@@ -1,8 +1,14 @@
 //! CEF's sandboxed Windows executable loads this Rust DLL in every process.
 #![cfg(windows)]
 
+mod application;
 mod bootstrap;
+mod client;
+mod events;
+mod launch;
+mod monitor;
 mod probe;
+mod web;
 
 use cef::*;
 use std::ffi::c_void;
@@ -20,6 +26,7 @@ pub unsafe extern "C" fn RunWinMain(
     sandbox: *mut u8,
     version: *const c_void,
 ) -> i32 {
+    let start = std::time::Instant::now();
     // SAFETY: CEF passes the version structure described by cef_version_info.h.
     if sandbox.is_null() || !unsafe { bootstrap::matches_runtime(version) } {
         return 2;
@@ -35,23 +42,57 @@ pub unsafe extern "C" fn RunWinMain(
     if code >= 0 {
         return code;
     }
-    let Ok(root) = tempfile::Builder::new().prefix("ferrum-probe-").tempdir() else {
-        return 4;
+    let launch = match launch::Launch::from_process() {
+        Ok(launch) => launch,
+        Err(error) => {
+            use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
+            let message = match error.kind() {
+                std::io::ErrorKind::InvalidInput => return 9,
+                std::io::ErrorKind::WouldBlock => w!(
+                    "This profile is already open. Switch to its window or choose another profile."
+                ),
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::Unsupported => {
+                    w!("Ferrum could not read this profile. The original data was left intact.")
+                }
+                _ => {
+                    w!("Could not open the Ferrum profile. Check permissions and available space.")
+                }
+            };
+            // SAFETY: Browser process only. No user-controlled text reaches this dialog.
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    message,
+                    w!("Ferrum"),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+            return 4;
+        }
     };
     let settings = Settings {
         command_line_args_disabled: 1,
-        root_cache_path: CefString::from(root.path().to_string_lossy().as_ref()),
+        root_cache_path: CefString::from(launch.root.to_string_lossy().as_ref()),
+        cache_path: CefString::from(launch.cache.to_string_lossy().as_ref()),
         log_file: CefString::from("NUL"),
         log_severity: LogSeverity::DISABLE,
         ..Default::default()
     };
-    let mut app = bootstrap::Policies::new(true);
+    let mut app = bootstrap::Policies::new(launch.tabs.snapshot().settings.hardware_acceleration);
     if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) == 0 {
         return 3;
     }
-    let outcome = probe::run();
+    let outcome = if launch.probe {
+        probe::run()
+    } else if application::run(start, launch.tabs, launch.profile).is_ok() {
+        0
+    } else {
+        6
+    };
     shutdown();
-    if root.close().is_err() {
+    if let Some(root) = launch.ephemeral
+        && root.close().is_err()
+    {
         return 8;
     }
     outcome

@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot\sandbox.ps1"
 $mode = if ($Release) { 'release' } else { 'debug' }
 $dir = (Resolve-Path "$PSScriptRoot\..\target\$mode").Path
-$browser = Start-Process -FilePath "$dir\Ferrum.exe" -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+$browser = Start-Process -FilePath "$dir\Ferrum.exe" -ArgumentList '--engine-probe' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
 if (!$browser.WaitForExit(1700)) {
     Test-FerrumRendererSandbox $browser
 } else {
