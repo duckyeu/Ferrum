@@ -64,6 +64,8 @@ namespace FerrumTest {
                     lock(requests) {
                         n = Count(path) + 1;
                         requests[path] = n;
+                        var methodPath = parts[0] + " " + path;
+                        requests[methodPath] = Count(methodPath) + 1;
                     }
                     // Closing without a response exercises a failed, real POST.
                     if (path == "/lost" && parts[0] == "POST") return;
