@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod library;
 mod shortcuts;
+pub use library::*;
 pub use shortcuts::shortcut;
 
 pub type CommandSink = Arc<dyn Fn(Command) + Send + Sync>;
@@ -222,8 +224,10 @@ pub struct Snapshot {
     pub profile: String,
     pub private: bool,
     pub can_reopen: bool,
-    pub bookmarks: Arc<[Link]>,
-    pub history: Arc<[Link]>,
+    pub bookmarks: Arc<[Bookmark]>,
+    pub history: History,
+    /// Number of the current day at this place, for names such as "Today".
+    pub today: i64,
     pub metrics: Metrics,
     pub status: Option<String>,
     /// Temporary link preview for the active page. Must not change viewport bounds.
@@ -286,4 +290,18 @@ pub enum Command {
     Discard(TabId),
     LayoutChanged,
     CloseWindow,
+    /// Forgets one page on one day.
+    RemoveVisit {
+        url: String,
+        day: i64,
+    },
+    RemoveDay(i64),
+    /// Replaces the bookmark with this address.
+    EditBookmark {
+        url: String,
+        to: Bookmark,
+    },
+    /// Both ask for a file first.
+    ImportBookmarks,
+    ExportBookmarks,
 }

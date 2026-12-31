@@ -1,5 +1,6 @@
 use crate::{
     events::{Event, Events, Key, Notice},
+    files::{self, Outcome},
     monitor::{self, Monitor},
     web::{Closing, WebView},
 };
@@ -104,6 +105,17 @@ impl Application {
             Event::WriteFailed => self.tabs.set_status(
                 "Ferrum could not save this profile. Check free space and permissions.",
             ),
+            Event::Files(Outcome::Imported(Ok(import))) => self.tabs.import_bookmarks(import),
+            Event::Files(Outcome::Imported(Err(_))) => {
+                self.tabs.set_status("This file could not be read.");
+            }
+            Event::Files(Outcome::Exported(Ok(count))) => {
+                self.tabs.set_status(format!("Exported {count} bookmarks."));
+            }
+            Event::Files(Outcome::Exported(Err(_))) => {
+                self.tabs
+                    .set_status("The bookmarks could not be written there.");
+            }
             Event::Metrics(metrics) => {
                 monitor::merge(self.tabs.metrics_mut(), metrics, self.start);
                 if self
@@ -329,6 +341,11 @@ impl Application {
                 {
                     self.tabs.set_status("The private window could not open.");
                 }
+            }
+            Effect::ImportBookmarks => files::import(self.window.hwnd(), self.bus.clone()),
+            Effect::ExportBookmarks => {
+                let list = self.tabs.snapshot().bookmarks.clone();
+                files::export(self.window.hwnd(), self.bus.clone(), list);
             }
             Effect::Close(id) => {
                 if let Some(view) = self.views.get_mut(&id) {

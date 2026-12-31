@@ -93,6 +93,16 @@ fn class_of(window: HWND) -> String {
     text_of(|b| unsafe { GetClassNameW(window, b) })
 }
 
+/// Text of a control in another process.
+fn title_of_control(window: HWND) -> String {
+    text_of(|b| {
+        let size = WPARAM(b.len());
+        let to = LPARAM(b.as_mut_ptr() as isize);
+        // SAFETY: The buffer is live and its length is known to the call.
+        unsafe { SendMessageW(window, WM_GETTEXT, Some(size), Some(to)) }.0 as i32
+    })
+}
+
 fn title_of(window: HWND) -> String {
     // SAFETY: As above.
     text_of(|b| unsafe { GetWindowTextW(window, b) })
@@ -599,6 +609,39 @@ impl Browser {
 
     pub fn dialog(&self) -> Option<HWND> {
         window_of(self.id(), "#32770")
+    }
+
+    /// Chooses a file in the open or save dialog of Windows.
+    #[track_caller]
+    pub fn choose_file(&self, path: &Path) {
+        // The name field of the dialog. It appears after the dialog itself.
+        let field = |dialog| {
+            let mut found = None;
+            for class in ["ComboBoxEx32", "ComboBox", "Edit"] {
+                found = child_of(found.unwrap_or(dialog), class, true);
+                found?;
+            }
+            found
+        };
+        // Saving uses another arrangement, without the extended list.
+        let plain =
+            |dialog| child_of(dialog, "ComboBox", true).and_then(|c| child_of(c, "Edit", true));
+        let mut edit = None;
+        wait("a file dialog", || {
+            edit = self.dialog().and_then(|d| field(d).or_else(|| plain(d)));
+            edit.is_some()
+        });
+        let (dialog, edit) = (self.dialog().unwrap_or_default(), edit.unwrap_or_default());
+        let text = HSTRING::from(path);
+        wait("the file name", || {
+            // SAFETY: The text outlives the call, which copies it.
+            unsafe { SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize))) };
+            title_of_control(edit) == path.to_string_lossy()
+        });
+        // SAFETY: Looks up the main button of a live dialog.
+        let button = unsafe { GetDlgItem(Some(dialog), IDOK.0) }.expect("no button");
+        post(button, BM_CLICK, 0, 0);
+        wait("the end of the file dialog", || self.dialog().is_none());
     }
 
     #[track_caller]

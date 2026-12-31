@@ -5,8 +5,8 @@ use crate::menu::Dialog;
 use crate::tabs;
 use crate::theme::System;
 use ferrum_contract::{
-    Accent, Command, FindState, Icon, Layout, Lifecycle, Link, Metrics, Motion, Page, Reading,
-    Sample, Security, Settings, Snapshot, Tab, TabId, Theme,
+    Accent, Bookmark, Command, DAY, FindState, History, Icon, Layout, Lifecycle, Metrics, Motion,
+    Page, PageVisit, Reading, Sample, Security, Settings, Snapshot, Tab, TabId, Theme,
 };
 use ferrum_ui::Id;
 use ferrum_ui::color::Color;
@@ -231,11 +231,25 @@ fn four() -> Snapshot {
     }
 }
 
-fn links(list: &[(&str, &str)]) -> Arc<[Link]> {
+fn links(list: &[(&str, &str)]) -> Arc<[Bookmark]> {
     list.iter()
-        .map(|(title, url)| Link {
+        .map(|(title, url)| Bookmark {
             title: (*title).into(),
             url: (*url).into(),
+            folder: String::new(),
+        })
+        .collect()
+}
+
+fn visits(list: &[(&str, &str)]) -> History {
+    list.iter()
+        .map(|(title, url)| {
+            Arc::new(PageVisit {
+                title: (*title).into(),
+                url: (*url).into(),
+                time: 20_818 * DAY + 60,
+                visits: 1,
+            })
         })
         .collect()
 }
@@ -335,7 +349,7 @@ fn many_tabs_scroll_and_the_selected_one_stays_visible() {
 #[test]
 fn the_address_field_selects_edits_completes_and_submits() {
     let mut view = four();
-    view.history = links(&[("Router", "http://router.test/status")]);
+    view.history = visits(&[("Router", "http://router.test/status")]);
     let mut b = Bench::new(view);
     assert_eq!(b.address(), "www.rust-lang.org/learn");
     b.click(ADDRESS);
@@ -488,7 +502,7 @@ fn a_tab_menu_offers_what_the_tab_can_do() {
 fn clearing_history_asks_first_and_defaults_to_no() {
     let mut view = four();
     view.tabs[1] = own(2, Page::History, "History");
-    view.history = links(&[("A", "https://a.test/"), ("B", "https://b.test/")]);
+    view.history = visits(&[("A", "https://a.test/"), ("B", "https://b.test/")]);
     let mut b = Bench::new(view);
     b.activate();
     b.click(Id::new("history.clear"));
@@ -501,6 +515,68 @@ fn clearing_history_asks_first_and_defaults_to_no() {
     b.key(Key::plain(vk::RETURN));
     assert_eq!(b.take(), [Command::ClearHistory]);
     assert!(!b.rt.is_modal());
+}
+
+#[test]
+fn history_entries_and_days_can_be_removed() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::History, "History");
+    view.history = visits(&[("A", "https://a.test/"), ("B", "https://b.test/")]);
+    let mut b = Bench::new(view);
+    b.activate();
+    let row = |i: u64| Id::new("link.row").with(i);
+    let gone = |url: &str| Command::RemoveVisit {
+        url: url.into(),
+        day: 20_818,
+    };
+    b.hover(row(2));
+    b.click(row(2).with(1));
+    assert_eq!(b.take(), [gone("https://b.test/")]);
+    b.rt.with(|_, cx| cx.focus(row(1)));
+    b.key(Key::plain(vk::DELETE));
+    assert_eq!(b.take(), [gone("https://a.test/")]);
+    b.click(row(0).with(1));
+    assert_eq!(b.take(), [], "a whole day needs a second answer");
+    b.key(Key::plain(vk::TAB));
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::RemoveDay(20_818)]);
+}
+
+#[test]
+fn a_bookmark_is_edited_in_a_form() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::Bookmarks, "Bookmarks");
+    view.bookmarks = links(&[("Iron", "https://iron.test/")]);
+    let mut b = Bench::new(view);
+    b.activate();
+    b.rt.with(|_, cx| cx.focus(Id::new("link.row").with(0)));
+    b.key(Key::plain(crate::form::F2));
+    assert!(b.rt.is_modal());
+    b.write("Rust");
+    b.key(Key::plain(vk::TAB));
+    b.write("no address");
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [], "a wrong address keeps the form open");
+    assert!(b.rt.is_modal());
+    b.key(Key::plain(0x41).ctrl());
+    b.write("rust.test/x");
+    b.key(Key::plain(vk::TAB));
+    b.write("Work");
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(
+        b.take(),
+        [Command::EditBookmark {
+            url: "https://iron.test/".into(),
+            to: Bookmark {
+                title: "Rust".into(),
+                url: "https://rust.test/x".into(),
+                folder: "Work".into(),
+            },
+        }]
+    );
+    assert!(!b.rt.is_modal());
+    b.click(Id::new("import"));
+    assert_eq!(b.take(), [Command::ImportBookmarks]);
 }
 
 #[test]
@@ -722,17 +798,21 @@ fn long_lists_only_build_visible_rows() {
     let mut view = four();
     view.tabs[1] = own(2, Page::History, "History");
     view.history = (0..500)
-        .map(|i| Link {
-            title: format!("Entry {i}"),
-            url: format!("https://site{i}.test/"),
+        .map(|i| {
+            Arc::new(PageVisit {
+                title: format!("Entry {i}").into(),
+                url: format!("https://site{i}.test/").into(),
+                ..Default::default()
+            })
         })
         .collect();
     let mut b = Bench::new(view);
     let row = |i: u64| Id::new("link.row").with(i);
-    assert!(b.has(row(0)) && !b.has(row(200)));
+    // The first line names the day.
+    assert!(b.has(row(1)) && !b.has(row(200)));
     b.rt.with(|_, cx| cx.scroll_to(PAGE, 200.0 * 38.0));
     b.settle();
-    assert!(!b.has(row(0)) && b.has(row(205)));
+    assert!(!b.has(row(1)) && b.has(row(205)));
 }
 
 #[test]
@@ -912,17 +992,15 @@ fn rich() -> Snapshot {
         ),
         ("Weather", "https://weather.example/today"),
     ]);
-    let history: Vec<(String, String)> = (0..60)
+    let history = (0..60)
         .map(|i| {
-            (
-                format!("Visited page number {i} with a descriptive title"),
-                format!("https://site{}.example/articles/{i}?ref=index", i % 9),
-            )
+            Arc::new(PageVisit {
+                title: format!("Visited page number {i} with a descriptive title").into(),
+                url: format!("https://site{}.example/articles/{i}?ref=index", i % 9).into(),
+                time: 20_818 * DAY + 60_000 - i * 4000,
+                visits: 1,
+            })
         })
-        .collect();
-    let history = history
-        .into_iter()
-        .map(|(title, url)| Link { title, url })
         .collect();
     let mb = 1024 * 1024;
     let samples = (0..90_u64)
@@ -943,6 +1021,7 @@ fn rich() -> Snapshot {
         can_reopen: true,
         bookmarks,
         history,
+        today: 20_818,
         metrics: Metrics {
             cpu_percent: Reading::Measured(3.4),
             private_bytes: Reading::Measured(412 * mb),

@@ -49,6 +49,7 @@ pub enum Event {
     Metrics(Metrics),
     Save,
     WriteFailed,
+    Files(crate::files::Outcome),
 }
 
 #[derive(Default)]

@@ -496,3 +496,67 @@ fn same_url_history_moves_past_a_replayed_boundary_without_saving_a_post() {
     t.loading(id, false, true, true);
     assert!(matches!(t.dispatch(Back), Effect::Navigate(url) if url.as_str()=="https://a.test/"));
 }
+
+#[test]
+fn single_visits_and_whole_days_can_be_forgotten() {
+    let mut t = profile();
+    t.set_clock(|| 20_000 * 86_400);
+    visit(&mut t, "https://a.test/", true);
+    visit(&mut t, "https://b.test/", true);
+    t.set_clock(|| 20_001 * 86_400 + 5);
+    assert_eq!(t.snapshot().today, 20_001);
+    visit(&mut t, "https://a.test/", true);
+    assert_eq!(t.snapshot().history.len(), 3);
+    t.dispatch(RemoveVisit {
+        url: "https://a.test/".into(),
+        day: 20_000,
+    });
+    let left: Vec<_> = t.snapshot().history.iter().map(|v| v.day()).collect();
+    assert_eq!(left, [20_001, 20_000]);
+    t.take_save();
+    t.dispatch(RemoveDay(20_001));
+    assert_eq!(&*t.take_save().unwrap().history[0].url, "https://b.test/");
+}
+
+#[test]
+fn bookmarks_can_be_edited_and_imported() {
+    use ferrum_contract::Bookmark;
+    let mark = |title: &str, url: &str| Bookmark {
+        title: title.into(),
+        url: url.into(),
+        folder: String::new(),
+    };
+    let mut t = profile();
+    visit(&mut t, "https://a.test/", true);
+    t.dispatch(ToggleBookmark);
+    let edit = |t: &mut Tabs, url: &str, to: Bookmark| {
+        t.dispatch(EditBookmark {
+            url: url.into(),
+            to,
+        });
+        t.snapshot().status.clone()
+    };
+    assert!(edit(&mut t, "https://a.test/", mark("x", "javascript:x")).is_some());
+    assert!(t.snapshot().tabs[0].bookmarked);
+    let mut to = mark("  New ", "https://b.test");
+    to.folder = "Work".into();
+    assert_eq!(edit(&mut t, "https://a.test/", to), None);
+    let b = &t.snapshot().bookmarks[0];
+    assert_eq!(
+        (&*b.title, &*b.url, &*b.folder),
+        ("New", "https://b.test/", "Work")
+    );
+    assert!(!t.snapshot().tabs[0].bookmarked);
+
+    t.import_bookmarks(ferrum_core::bookmarks::Import {
+        bookmarks: vec![mark("A", "https://a.test/"), mark("B", "https://b.test/")],
+        skipped: 2,
+    });
+    assert!(t.snapshot().tabs[0].bookmarked);
+    assert_eq!(
+        t.snapshot().status.as_deref(),
+        Some("Imported 1 bookmark. Skipped 2 without a web address.")
+    );
+    assert!(edit(&mut t, "https://a.test/", mark("", "https://b.test/")).is_some());
+    assert_eq!(t.take_save().unwrap().bookmarks.len(), 2);
+}

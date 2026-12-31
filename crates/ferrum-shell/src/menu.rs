@@ -82,12 +82,14 @@ fn entry(i: usize) -> Id {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     ClearHistory,
+    RemoveDay(i64),
 }
 
 impl Dialog {
     pub fn command(self) -> Command {
         match self {
             Self::ClearHistory => Command::ClearHistory,
+            Self::RemoveDay(day) => Command::RemoveDay(day),
         }
     }
 
@@ -97,6 +99,11 @@ impl Dialog {
                 "Clear history?",
                 "This clears the Ferrum history list and recently closed tabs. Cookies and open tabs stay in place.",
                 "Clear",
+            ),
+            Self::RemoveDay(_) => (
+                "Remove this day?",
+                "This removes every page of that day from the history. Cookies and open tabs stay in place.",
+                "Remove",
             ),
         }
     }
