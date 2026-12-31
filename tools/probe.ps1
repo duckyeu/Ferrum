@@ -1,12 +1,13 @@
 [CmdletBinding()]
-param([switch]$Release)
+param([switch]$Release, [string]$Executable)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot\sandbox.ps1"
 $mode = if ($Release) { 'release' } else { 'debug' }
-$dir = (Resolve-Path "$PSScriptRoot\..\target\$mode").Path
-$browser = Start-Process -FilePath "$dir\Ferrum.exe" -ArgumentList '--engine-probe' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+if (!$Executable) { $Executable = "$PSScriptRoot\..\target\$mode\Ferrum.exe" }
+$exe = (Resolve-Path -LiteralPath $Executable).Path
+$browser = Start-Process -FilePath $exe -ArgumentList '--engine-probe' -WorkingDirectory (Split-Path -Parent $exe) -WindowStyle Hidden -PassThru
 if (!$browser.WaitForExit(1700)) {
     Test-FerrumRendererSandbox $browser
 } else {
