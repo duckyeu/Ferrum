@@ -115,6 +115,23 @@ fn window_of(process: u32, class: &str) -> Option<HWND> {
     None
 }
 
+/// Class and title of everything a process shows.
+fn windows_of(process: u32) -> Vec<(HWND, String)> {
+    let (mut found, mut last) = (Vec::new(), None);
+    // SAFETY: Plain queries of windows. The output is a live local.
+    unsafe {
+        while let Ok(next) = FindWindowExW(None, last, PCWSTR::null(), PCWSTR::null()) {
+            let mut owner = 0;
+            GetWindowThreadProcessId(next, Some(&mut owner));
+            if owner == process && IsWindowVisible(next).as_bool() {
+                found.push((next, format!("{} '{}'", class_of(next), title_of(next))));
+            }
+            last = Some(next);
+        }
+    }
+    found
+}
+
 /// Menus, lists and hints of a browser window.
 fn popups(window: HWND) -> Vec<HWND> {
     let (mut found, mut last) = (Vec::new(), None);
@@ -185,6 +202,15 @@ fn post(window: HWND, message: u32, wp: usize, lp: isize) {
 pub fn evidence(root: &Path) {
     let Some(window) = CURRENT.get() else { return };
     save(window, root, "failure");
+    let mut process = 0;
+    // SAFETY: The output is a live local.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    for (i, (other, name)) in windows_of(process).into_iter().enumerate() {
+        println!("window {i}: {name}");
+        if other != window {
+            save(other, root, &format!("window{i}"));
+        }
+    }
     if let Ok(list) = Automation::new().and_then(|a| a.elements(window)) {
         let lines: Vec<String> = list
             .iter()
@@ -370,6 +396,31 @@ impl Browser {
             "timed out: the page '{title}', the window shows '{}'",
             self.title()
         );
+    }
+
+    /// The window with the developer tools.
+    pub fn tools(&self) -> Option<HWND> {
+        window_of(self.id(), "Ferrum.Tools")
+    }
+
+    /// False while the window is still one colour.
+    pub fn saves_picture_of(&self, window: HWND, folder: &Path, name: &str) -> bool {
+        let Some(picture) = picture(window) else {
+            return false;
+        };
+        let pixels = picture.bgra.as_chunks::<4>().0;
+        let _ = picture.save_png(&folder.join(format!("{name}.png")));
+        pixels.iter().any(|p| p != &pixels[0])
+    }
+
+    pub fn is_in(&self, inner: HWND, outer: Option<HWND>) -> bool {
+        // SAFETY: Compares two window handles.
+        outer.is_some_and(|o| inner == o || unsafe { IsChild(o, inner) }.as_bool())
+    }
+
+    /// Number of windows that people can see.
+    pub fn windows(&self) -> usize {
+        windows_of(self.id()).len()
     }
 
     /// A Chromium window inside this one.

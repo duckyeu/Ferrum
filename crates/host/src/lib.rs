@@ -12,6 +12,7 @@ mod icons;
 mod launch;
 mod monitor;
 mod probe;
+mod tools;
 mod web;
 
 use cef::*;

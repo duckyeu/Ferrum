@@ -1248,14 +1248,14 @@ fn the_menu_of_a_page_lists_only_what_applies() {
     let nothing = PageMenu::default();
     assert_eq!(
         labels(&b, &nothing),
-        ["Back", "Reload", "Find on page", "Print…"]
+        ["Back", "Reload", "Find on page", "Print…", "Inspect"]
     );
     // A mail address can only be copied.
     let mail = PageMenu {
         link: true,
         ..nothing.clone()
     };
-    assert_eq!(labels(&b, &mail), ["Copy link"]);
+    assert_eq!(labels(&b, &mail), ["Copy link", "Inspect"]);
     let text = PageMenu {
         selection: Some("rust".into()),
         copy: true,
@@ -1267,7 +1267,12 @@ fn the_menu_of_a_page_lists_only_what_applies() {
     };
     assert_eq!(
         labels(&b, &text),
-        ["Copy", "Select all", "Search DuckDuckGo for “rust”"]
+        [
+            "Copy",
+            "Select all",
+            "Search DuckDuckGo for “rust”",
+            "Inspect"
+        ]
     );
     b.rt.with(|app, cx| {
         let menu = app.page_menu(&text);

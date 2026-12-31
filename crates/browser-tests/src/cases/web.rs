@@ -33,6 +33,7 @@ pub fn menus(test: &Test) {
             "Open image in new tab",
             "Save image",
             "Copy image address",
+            "Inspect",
         ]
     );
     b.click_named("Open link in background tab");
@@ -158,4 +159,54 @@ pub fn fullscreen(test: &Test) {
     b.need("address");
     assert!(b.is_maximized());
     b.stop();
+}
+
+/// Developer tools have a window of their own and open no door to the outside.
+pub fn tools(test: &Test) {
+    let mut b = test.browser(&["--profile", "test"]);
+    b.open(&test.site.url("/one"), "First rendered");
+    let open = |b: &Browser| wait("the developer tools", || b.tools().is_some());
+    let gone = |b: &Browser| wait("no developer tools", || b.tools().is_none());
+    wait("the keyboard in the page", || b.focused() != b.window);
+    b.key(VK_F12, PLAIN);
+    open(&b);
+    crate::cases::engine::check_sandbox(test, b.id());
+    let ports = crate::process::listening(b.id());
+    let own = crate::process::listening(std::process::id());
+    assert!(
+        !own.is_empty(),
+        "the check does not see the server of this test"
+    );
+    assert!(ports.is_empty(), "the browser listens on {ports:?}");
+    wait("a picture of the tools", || {
+        b.tools()
+            .is_some_and(|w| b.saves_picture_of(w, &test.root, "tools"))
+    });
+    // Chromium knows shortcuts for windows that Ferrum would not know about.
+    wait("the keyboard in the tools", || {
+        b.is_in(b.focused(), b.tools())
+    });
+    let windows = b.windows();
+    b.key(VK_N, CTRL);
+    b.key(VK_T, CTRL);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(b.windows(), windows, "the tools opened a window");
+    b.wait_tabs(1);
+    b.key(VK_F12, PLAIN);
+    gone(&b);
+
+    menu(&b, 200, 200);
+    b.click_named("Inspect");
+    open(&b);
+    // They end with their page, and also with the browser.
+    b.click("new-tab");
+    b.wait_page("New tab");
+    b.click_tab("First rendered", Mouse::Middle);
+    gone(&b);
+    b.open(&test.site.url("/two"), "Second rendered");
+    b.click("menu");
+    b.click_named("Developer tools");
+    open(&b);
+    b.close();
+    b.wait_end();
 }

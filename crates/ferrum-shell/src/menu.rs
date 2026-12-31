@@ -168,6 +168,7 @@ impl Shell {
                     send(Command::ShowFind),
                 ),
                 Item::new(Icon::Print, "Print…", "Ctrl+P", send(Command::Print)),
+                Item::keyed("Developer tools", "F12", send(Command::ToggleTools)),
                 Item::Line,
             ]);
         }

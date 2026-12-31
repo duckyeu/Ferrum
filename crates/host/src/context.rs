@@ -27,6 +27,7 @@ pub enum Wish {
     Copy(String),
     Save(WebUrl),
     Search(String),
+    Inspect(Point),
 }
 
 impl Context {
@@ -61,6 +62,10 @@ impl Context {
             PageAction::SaveLink => web(&self.link, Wish::Save),
             PageAction::SaveMedia => web(&self.media, Wish::Save),
             PageAction::Search => Wish::Search(self.selection.clone()),
+            PageAction::Inspect => Wish::Inspect(Point {
+                x: self.menu.x,
+                y: self.menu.y,
+            }),
             PageAction::Undo => edit(Frame::undo),
             PageAction::Redo => edit(Frame::redo),
             PageAction::Cut => edit(Frame::cut),

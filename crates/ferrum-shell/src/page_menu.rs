@@ -121,6 +121,7 @@ impl Shell {
             }
             groups.push(group);
         }
+        groups.push(vec![Item::keyed("Inspect", "", act(PageAction::Inspect))]);
         let mut items = Vec::new();
         for group in groups.into_iter().filter(|g| !g.is_empty()) {
             if !items.is_empty() {

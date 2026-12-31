@@ -52,6 +52,7 @@ pub enum Effect {
     InPage(PageAction),
     /// The page in front gives the screen back.
     LeaveFullscreen,
+    ToggleTools,
     CloseWindow,
 }
 
@@ -728,6 +729,7 @@ impl Tabs {
                 }
                 return Effect::FocusAddress;
             }
+            ToggleTools => return Effect::ToggleTools,
             ToggleFullscreen => {
                 if self.tab(active).is_some_and(|t| t.fullscreen) {
                     return Effect::LeaveFullscreen;

@@ -3,6 +3,7 @@ use crate::{
     downloads::{Ask, Downloads, Transfer},
     events::{Event, Events, Key, Notice},
     monitor::{self, Monitor},
+    tools::{self, Tools},
     web::{Closing, WebView},
 };
 use ferrum_contract::{
@@ -137,6 +138,14 @@ impl Application {
                 return;
             }
             Event::Shell(_) => return,
+            Event::Tools(event) => {
+                let closed = matches!(event, Tools::Closed(_));
+                tools::finish(event);
+                if closed && self.shutdown {
+                    self.close_next();
+                }
+                return;
+            }
             Event::Transfer(transfer) => {
                 self.transfer(transfer);
                 return;
@@ -395,6 +404,11 @@ impl Application {
                     view.request_close(Closing::Discard);
                 }
             }
+            Effect::ToggleTools => {
+                if let Some(view) = view {
+                    view.toggle_tools();
+                }
+            }
             Effect::InPage(action) => focus = self.act_on_page(action),
             Effect::Download(id, action) => self.act_on_download(id, action),
             Effect::ClearDownloads => {
@@ -526,6 +540,10 @@ impl Application {
             view.request_close(Closing::Shutdown);
             return;
         }
+        // Chromium must not shut down while a window of it is open.
+        if !tools::close_all() {
+            return;
+        }
         self.exited = true;
         self.downloads.clean_up();
         self.save();
@@ -563,6 +581,10 @@ impl Application {
             Wish::Nothing => return false,
             Wish::Copy(text) => {
                 self.window.copy(&text);
+                return false;
+            }
+            Wish::Inspect(at) => {
+                view.inspect(Some(at));
                 return false;
             }
             Wish::Save(url) => {

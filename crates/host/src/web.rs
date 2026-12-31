@@ -36,6 +36,7 @@ pub struct WebView {
     muted: bool,
     retired: Arc<AtomicBool>,
     fullscreen: Arc<AtomicBool>,
+    target: Target,
 }
 
 impl WebView {
@@ -117,7 +118,7 @@ impl WebView {
         );
         let Some(browser) = browser_host_create_browser_sync(
             Some(&info),
-            Some(&mut PageClient::new(target)),
+            Some(&mut PageClient::new(target.clone())),
             Some(&CefString::from(url.as_str())),
             Some(&BrowserSettings::default()),
             None,
@@ -141,6 +142,7 @@ impl WebView {
             muted: false,
             retired,
             fullscreen,
+            target,
             closing: None,
             restoring: start,
         })
@@ -340,6 +342,20 @@ impl WebView {
         self.position(Bounds::default(), false, true);
         if let Some(frame) = self.browser.main_frame() {
             frame.load_url(Some(&CefString::from("about:blank")));
+        }
+    }
+
+    /// Opens the developer tools for the page or for a place on it.
+    pub fn inspect(&self, at: Option<Point>) {
+        if let Some(host) = self.host() {
+            crate::tools::show(&host, self.target.clone(), at);
+        }
+    }
+
+    pub fn toggle_tools(&self) {
+        match self.host() {
+            Some(host) if host.has_dev_tools() != 0 => host.close_dev_tools(),
+            _ => self.inspect(None),
         }
     }
 
