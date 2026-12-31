@@ -154,7 +154,9 @@ impl Painter<'_> {
     }
 
     fn shadow(&self, rect: Rect, radius: f32, s: &Shadow) {
-        let rect = rect.offset(0.0, s.drop);
+        // Its lower edge starts level with the surface, so no solid band shows below.
+        let rect = rect.grow(-s.drop).offset(0.0, s.drop);
+        let radius = (radius - s.drop).max(0.0);
         let step = 1.0 / self.scale;
         self.fill(rect, radius, s.color);
         // One ring per device pixel with a quadratic falloff.

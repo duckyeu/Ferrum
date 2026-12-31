@@ -2,10 +2,12 @@
 use super::gfx::Gfx;
 use super::paint::paint;
 use super::px;
+use crate::Id;
 use crate::color::Color;
-use crate::geom::{point, rect};
+use crate::geom::{Rect, point, rect};
 use crate::runtime::{App, Runtime};
-use crate::scene::Prim;
+use crate::scene::{Prim, damage};
+use std::collections::HashMap;
 use std::rc::Rc;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -35,7 +37,7 @@ impl Camera {
             .ui
             .take_layers()
             .into_iter()
-            .map(|(_, _, _, opacity, _, prims)| (opacity, prims))
+            .filter_map(|l| Some((l.opacity, l.prims?)))
             .collect();
         rt.invalidate();
         let mut all = Vec::new();
@@ -155,5 +157,92 @@ impl Picture {
             frame.Commit()?;
             encoder.Commit()
         }
+    }
+}
+
+/// Paints only what changed since the last frame, like a window does, to measure it.
+pub struct Meter {
+    gfx: Rc<Gfx>,
+    dc: ID2D1DeviceContext,
+    last: HashMap<Id, (Rect, Vec<Prim>)>,
+    /// Holds one pixel. Reading it waits until everything is drawn.
+    probe: ID2D1Bitmap1,
+}
+
+impl Meter {
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        let gfx = Gfx::new()?;
+        let bitmap = |dc: &ID2D1DeviceContext, width, height, options| {
+            let properties = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: options,
+                ..Default::default()
+            };
+            // SAFETY: Creates an empty bitmap on the device of the context.
+            unsafe { dc.CreateBitmap(D2D_SIZE_U { width, height }, None, 0, &properties) }
+        };
+        // SAFETY: The context keeps its target alive.
+        let dc = unsafe {
+            gfx.device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?
+        };
+        let target = bitmap(&dc, width, height, D2D1_BITMAP_OPTIONS_TARGET)?;
+        // SAFETY: As above.
+        unsafe { dc.SetTarget(&target) };
+        let read = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+        let probe = bitmap(&dc, 1, 1, read)?;
+        Ok(Self {
+            gfx,
+            dc,
+            last: HashMap::new(),
+            probe,
+        })
+    }
+
+    /// Returns how many pixels had to be painted.
+    pub fn paint<A: App>(&mut self, rt: &mut Runtime<A>) -> Result<f32> {
+        let scale = rt.ui.scale();
+        let mut pixels = 0.0;
+        let mut now = HashMap::new();
+        for frame in rt.ui.take_layers() {
+            let old = self.last.remove(&frame.id);
+            let Some(prims) = frame.prims else { continue };
+            let dirty = match &old {
+                Some((rect, prims_before)) if *rect == frame.rect => damage(prims_before, &prims),
+                _ => Some(frame.rect),
+            };
+            if let Some(area) = dirty.map(|d| d.intersect(frame.rect.grow(24.0))) {
+                pixels += area.w * area.h * scale * scale;
+                // SAFETY: Plain drawing into an own bitmap on this thread.
+                unsafe { self.dc.BeginDraw() };
+                let painted = paint(&self.gfx, &self.dc, &prims, area, point(0.0, 0.0), scale);
+                // SAFETY: Ends the drawing begun above.
+                unsafe { self.dc.EndDraw(None, None)? };
+                painted?;
+            }
+            now.insert(frame.id, (frame.rect, prims));
+        }
+        self.last = now;
+        if pixels > 0.0 {
+            // SAFETY: Both bitmaps belong to the context. The mapping ends at once.
+            unsafe {
+                let one = D2D_RECT_U {
+                    left: 0,
+                    top: 0,
+                    right: 1,
+                    bottom: 1,
+                };
+                self.probe
+                    .CopyFromRenderTarget(None, &self.dc, Some(&one))?;
+                self.probe.Map(D2D1_MAP_OPTIONS_READ)?;
+                self.probe.Unmap()?;
+            }
+        }
+        Ok(pixels)
     }
 }

@@ -4,12 +4,12 @@ use super::clipboard::Clipboard;
 use super::clock::Clock;
 use super::gfx::Gfx;
 use super::proc::{self, Proc, Spec};
-use super::stage::{Frame, Owner, Stage};
+use super::stage::{Owner, Stage};
 use super::{ime, px, system};
 use crate::Id;
 use crate::access::ROOT;
 use crate::color::Color;
-use crate::element::{Cursor, Region};
+use crate::element::{Cursor, Frame, Region};
 use crate::geom::{Point, Rect, Size, point, rect, size};
 use crate::runtime::{App, Button, Cx, Effect, Event, Key, Runtime};
 use crate::text::TextSystem;
@@ -369,7 +369,7 @@ impl<A: App> Host<A> {
             (work.bottom - work.top) as f32 / scale,
         );
         if let Ok(mut rt) = self.rt.try_borrow_mut() {
-            rt.ui.maximized = self.maximized();
+            rt.set_maximized(self.maximized());
             rt.set_window(
                 size(client.right as f32 / scale, client.bottom as f32 / scale),
                 scale,
@@ -512,19 +512,7 @@ impl<A: App> Host<A> {
                 return;
             };
             rt.frame(Instant::now());
-            let frames: Vec<Frame> = rt
-                .ui
-                .take_layers()
-                .into_iter()
-                .map(|(id, place, rect, opacity, passive, prims)| Frame {
-                    id,
-                    place,
-                    rect,
-                    opacity,
-                    passive,
-                    prims,
-                })
-                .collect();
+            let frames = rt.ui.take_layers();
             let editing = rt.is_editing();
             (
                 frames,
