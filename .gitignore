@@ -1,0 +1,9 @@
+/target/
+/dist/
+/.vs/
+*.pdb
+*.dmp
+*.log
+*.profraw
+.env
+Thumbs.db

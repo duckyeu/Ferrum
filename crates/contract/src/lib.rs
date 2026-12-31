@@ -1,0 +1,236 @@
+//! Engine-free, value-only boundary between the browser controller and native views.
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+mod shortcuts;
+pub use shortcuts::shortcut;
+
+pub type CommandSink = Arc<dyn Fn(Command) + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct TabId(pub u64);
+
+/// Physical pixels in the client coordinate system of the shell HWND.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Layout {
+    #[default]
+    Horizontal,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SearchEngine {
+    #[default]
+    DuckDuckGo,
+    Google,
+    Bing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MemoryProfile {
+    #[default]
+    Disabled,
+    Conservative,
+    Balanced,
+    Aggressive,
+}
+
+/// These settings have a backing implementation. Unavailable settings are omitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub layout: Layout,
+    pub theme: Theme,
+    pub compact: bool,
+    pub sidebar_width: u16,
+    pub sidebar_collapsed: bool,
+    pub search: SearchEngine,
+    pub restore_session: bool,
+    pub memory: MemoryProfile,
+    pub hardware_acceleration: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            layout: Layout::Horizontal,
+            theme: Theme::System,
+            compact: false,
+            sidebar_width: 232,
+            sidebar_collapsed: false,
+            search: SearchEngine::DuckDuckGo,
+            restore_session: true,
+            memory: MemoryProfile::Disabled,
+            hardware_acceleration: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    NewTab,
+    Web,
+    Settings,
+    Performance,
+    History,
+    Bookmarks,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lifecycle {
+    #[default]
+    Active,
+    Background,
+    Throttled,
+    Frozen,
+    Discarded,
+    Restoring,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Security {
+    #[default]
+    Internal,
+    Https,
+    Http,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tab {
+    pub id: TabId,
+    pub page: Page,
+    pub title: String,
+    /// Committed URL. Never the text an untrusted page wants the user to see.
+    pub url: String,
+    pub lifecycle: Lifecycle,
+    pub pinned: bool,
+    pub muted: bool,
+    pub loading: bool,
+    pub progress: f32,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub bookmarked: bool,
+    pub security: Security,
+    pub zoom_percent: u16,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Link {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Reading<T> {
+    Measured(T),
+    Estimated(T),
+    #[default]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Metrics {
+    /// Browser process tree, with each process counted once.
+    pub cpu_percent: Reading<f64>,
+    pub private_bytes: Reading<u64>,
+    pub working_set_bytes: Reading<u64>,
+    pub process_count: Reading<u32>,
+    pub system_available_bytes: Reading<u64>,
+    pub system_total_bytes: Reading<u64>,
+    pub startup_ms: Reading<u64>,
+    pub last_restore_ms: Reading<u64>,
+    pub on_battery: Reading<bool>,
+    pub samples: Vec<Sample>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Sample {
+    pub elapsed_ms: u64,
+    pub private_bytes: Reading<u64>,
+    pub cpu_percent: Reading<f64>,
+}
+
+/// Immutable browser state. Only the host can change it. Collections are newest first.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    pub tabs: Vec<Tab>,
+    pub active: TabId,
+    pub settings: Settings,
+    pub profile: String,
+    pub private: bool,
+    pub can_reopen: bool,
+    pub bookmarks: Arc<[Link]>,
+    pub history: Arc<[Link]>,
+    pub metrics: Metrics,
+    pub status: Option<String>,
+    pub restart_required: bool,
+}
+
+impl Snapshot {
+    pub fn selected(&self) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == self.active)
+    }
+}
+
+/// Commands are in-process only. Never deserialize commands from web content or IPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    NewTab,
+    CloseTab(TabId),
+    Select(TabId),
+    /// Destination index after removal, clamped within the pin partition.
+    Move(TabId, usize),
+    TogglePin(TabId),
+    ToggleMute(TabId),
+    Duplicate(TabId),
+    Reopen,
+    CloseActive,
+    Cycle(i32),
+    /// Zero-based index. usize::MAX selects the last tab.
+    SelectIndex(usize),
+    Submit(String),
+    Open(Page),
+    Back,
+    Forward,
+    Reload,
+    ReloadIgnoringCache,
+    Stop,
+    FocusAddress,
+    FocusContent,
+    ToggleLayout,
+    SetSettings(Settings),
+    ToggleBookmark,
+    RemoveBookmark(String),
+    ClearHistory,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Print,
+    NewPrivateWindow,
+    Discard(TabId),
+    LayoutChanged,
+    CloseWindow,
+}
