@@ -11,5 +11,8 @@ ferrum-contract.workspace = true
 ferrum-core = { path = "../core" }
 ferrum-ui = { path = "../ferrum-ui" }
 
+[dev-dependencies]
+accesskit_consumer = "0.39.3"
+
 [lints]
 workspace = true

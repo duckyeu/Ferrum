@@ -25,7 +25,7 @@ pub enum Item {
     },
     Line,
     /// Smaller and larger next to the current zoom.
-    Zoom(u16),
+    Zoom,
 }
 
 impl Item {
@@ -144,7 +144,7 @@ impl Shell {
         ];
         if web {
             items.extend([
-                Item::Zoom(self.selected().map_or(100, |t| t.zoom_percent)),
+                Item::Zoom,
                 Item::new(
                     Icon::Search,
                     "Find on page",
@@ -298,6 +298,8 @@ impl Shell {
             modal: true,
         };
         let count = menu.items.len();
+        // The menu stays open while the zoom changes.
+        let zoom = self.selected().map_or(100, |t| t.zoom_percent);
         // One highlight: the pointer wins over the keyboard.
         let hovered = (0..count).any(|i| ui.hot(entry(i)));
         ui.layer(MENU, place, |ui| {
@@ -322,7 +324,7 @@ impl Shell {
                                     .pad(Edges::new(-5.0, 4.0, -5.0, 4.0))
                                     .children(|ui| ui.row().size(FILL, 1.0).fill(c.line).done());
                             }
-                            Item::Zoom(percent) => zoom_row(ui, &c, m.menu, *percent),
+                            Item::Zoom => zoom_row(ui, &c, m.menu, zoom),
                             Item::Entry {
                                 icon,
                                 label,

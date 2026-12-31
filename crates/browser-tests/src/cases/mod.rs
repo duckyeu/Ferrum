@@ -1,0 +1,27 @@
+//! What a person does with the browser, topic by topic.
+mod engine;
+mod keyboard;
+mod lifecycle;
+mod pages;
+mod session;
+
+use crate::Case;
+
+pub const ALL: &[Case] = &[
+    ("engine-probe", engine::probe),
+    ("engine-sandbox", engine::sandbox),
+    ("pages-travel", pages::travel),
+    ("pages-failure", pages::failure),
+    ("pages-links", pages::links),
+    ("keyboard-page", keyboard::page),
+    ("keyboard-menus", keyboard::menus),
+    ("keyboard-find", keyboard::find),
+    ("keyboard-address", keyboard::address),
+    ("session-layouts", session::layouts),
+    ("session-restore", session::restore),
+    ("session-settings", session::settings),
+    ("session-storage", session::storage),
+    ("lifecycle-sleep", lifecycle::sleep),
+    ("lifecycle-forms", lifecycle::forms),
+    ("lifecycle-unload", lifecycle::unload),
+];

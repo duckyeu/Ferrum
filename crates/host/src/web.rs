@@ -69,6 +69,18 @@ impl WebView {
         if viewport.is_null() {
             return None;
         }
+        // SAFETY: The new child is alive. Bars of the shell stay above every page.
+        unsafe {
+            SetWindowPos(
+                viewport,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
         let visible = Arc::new(AtomicBool::new(false));
         let find_visible = Arc::new(AtomicBool::new(false));
         let find_requests = Arc::new(Mutex::new(FindRequests::default()));
@@ -257,11 +269,13 @@ impl WebView {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .begin(!next);
+            // Chromium recognizes a new session by its text. The last argument asks it to
+            // go to a match, which a new search needs as much as the next step.
             host.find(
                 Some(&CefString::from(text.as_str())),
                 forward.into(),
                 (*match_case).into(),
-                next.into(),
+                1,
             );
         }
     }

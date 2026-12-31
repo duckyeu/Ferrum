@@ -68,10 +68,27 @@ impl Bench {
             self.now += Duration::from_millis(16);
             self.rt.frame(self.now);
             if !self.rt.is_moving() {
+                self.check_access();
                 return;
             }
         }
         panic!("the interface never comes to rest");
+    }
+
+    /// Reads the whole interface like a screen reader. The reader itself refuses broken
+    /// trees, and everything that can be used needs a name.
+    fn check_access(&self) {
+        let tree = accesskit_consumer::Tree::new(self.rt.access_tree("Ferrum"), true);
+        let every = |_: &accesskit_consumer::NodeRef| accesskit_consumer::FilterResult::Include;
+        let mut open = vec![tree.state().root()];
+        while let Some(node) = open.pop() {
+            let _ = (node.controls().count(), node.active_descendant());
+            if node.is_clickable(&every) || node.is_focusable(&every) {
+                let name = node.label().unwrap_or_default();
+                assert!(!name.trim().is_empty(), "a {:?} has no name", node.role());
+            }
+            open.extend(node.children());
+        }
     }
 
     fn wait(&mut self, ms: u64) {
@@ -513,6 +530,10 @@ fn find_follows_typing_and_returns_to_the_page() {
             match_case: false
         }]
     );
+    let next = Id::new("find.bar").with(3);
+    b.click(next);
+    assert_eq!(b.focused(), FIND, "typing goes on after a click");
+    b.take();
     // Another tab does not show this search, and coming back brings it again.
     b.show(|v| v.active = TabId(3));
     assert!(!b.has(FIND));

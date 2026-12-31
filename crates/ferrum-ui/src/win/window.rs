@@ -7,7 +7,7 @@ use super::proc::{self, Proc, Spec};
 use super::stage::{Frame, Owner, Stage};
 use super::{ime, px, system};
 use crate::Id;
-use crate::access::{self, ROOT};
+use crate::access::ROOT;
 use crate::color::Color;
 use crate::element::{Cursor, Region};
 use crate::geom::{Point, Rect, Size, point, rect, size};
@@ -36,6 +36,8 @@ use windows::core::{HSTRING, PCWSTR, Result};
 const FRAME: u32 = WM_APP + 0x51;
 const ACCESS: u32 = WM_APP + 0x52;
 const WAKE: usize = 0x51;
+/// How often assistive technology hears about changes while something moves.
+const PUBLISH: Duration = Duration::from_millis(120);
 
 pub struct Options {
     pub class: PCWSTR,
@@ -71,6 +73,8 @@ struct Host<A: App> {
     scale: Cell<f32>,
     scheduled: Cell<bool>,
     last_frame: Cell<Instant>,
+    /// When assistive technology last heard about changes.
+    published: Cell<Instant>,
     armed: Cell<Option<Instant>>,
     editing: Cell<bool>,
     /// The key that is down was used, so the character it produces is not text.
@@ -137,6 +141,7 @@ impl<A: App> Window<A> {
             scale: Cell::new(1.0),
             scheduled: Cell::default(),
             last_frame: Cell::new(Instant::now()),
+            published: Cell::new(Instant::now()),
             armed: Cell::default(),
             editing: Cell::new(true),
             swallow: Cell::default(),
@@ -542,7 +547,9 @@ impl<A: App> Host<A> {
             if let Some(clock) = &mut *self.clock.borrow_mut() {
                 clock.request();
             }
-        } else {
+        }
+        // A page can load for a long time. What changed must not wait until it is done.
+        if !moving || self.published.get().elapsed() >= PUBLISH {
             self.publish();
         }
         self.arm(wake);
@@ -597,13 +604,14 @@ impl<A: App> Host<A> {
 
     /// Tells assistive technology what changed, if there is any.
     fn publish(&self) {
+        self.published.set(Instant::now());
         let events = {
             let Ok(mut adapter) = self.access.try_borrow_mut() else {
                 return;
             };
             let Some(adapter) = &mut *adapter else { return };
             let rt = self.rt.borrow();
-            adapter.update_if_active(|| access::tree(&rt.ui, &self.title.borrow()))
+            adapter.update_if_active(|| rt.access_tree(&self.title.borrow()))
         };
         // Raising events calls back into the window.
         if let Some(events) = events {
@@ -982,7 +990,7 @@ impl<A: App> Host<A> {
             let mut adapter = self.access.try_borrow_mut().ok()?;
             let mut source = Source(|| {
                 let rt = self.rt.try_borrow().ok()?;
-                Some(access::tree(&rt.ui, &self.title.borrow()))
+                Some(rt.access_tree(&self.title.borrow()))
             });
             adapter.as_mut()?.handle_wm_getobject(wp, lp, &mut source)
         };

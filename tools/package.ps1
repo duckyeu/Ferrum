@@ -105,9 +105,8 @@ Local application state is stored in %LOCALAPPDATA%\Ferrum\Profiles\evaluation.
     }
     if ($Smoke) {
         $app = "$output\Ferrum.exe"
-        & "$PSScriptRoot\probe.ps1" -Release -Executable $app
-        & "$PSScriptRoot\smoke.ps1" -Release -Executable $app
-        & "$PSScriptRoot\lifecycle.ps1" -Release -Executable $app
+        cargo run -p browser-tests --locked --offline -- --exe $app
+        if ($LASTEXITCODE) { throw 'The packaged browser did not pass its tests.' }
         if ((Get-FerrumTreeDigest $output) -ne $hash) { throw 'Package changed while running its checks.' }
     }
     [IO.File]::WriteAllText("$output.sha256",$hash,$utf8)

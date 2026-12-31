@@ -1,0 +1,629 @@
+//! One running browser. Everything here waits for the effect of what it does and
+//! panics with a readable message when it does not come.
+use crate::Test;
+use crate::uia::{Automation, Element};
+use ferrum_ui::win::shot::Picture;
+use std::cell::Cell;
+use std::path::Path;
+use std::process::Child;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Accessibility::{UIA_CONTROLTYPE_ID, UIA_TabItemControlTypeId};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
+
+const PATIENCE: Duration = Duration::from_secs(12);
+
+thread_local! {
+    /// The browser that is tested now, for evidence after a failure.
+    static CURRENT: Cell<Option<HWND>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mouse {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+pub const PLAIN: Mods = Mods {
+    ctrl: false,
+    shift: false,
+    alt: false,
+};
+pub const CTRL: Mods = Mods {
+    ctrl: true,
+    ..PLAIN
+};
+pub const SHIFT: Mods = Mods {
+    shift: true,
+    ..PLAIN
+};
+pub const ALT: Mods = Mods { alt: true, ..PLAIN };
+pub const CTRL_SHIFT: Mods = Mods {
+    shift: true,
+    ..CTRL
+};
+
+pub struct Browser {
+    process: Child,
+    pub window: HWND,
+    uia: Automation,
+}
+
+/// Waits until something becomes true.
+#[track_caller]
+pub fn wait(what: &str, condition: impl FnMut() -> bool) {
+    assert!(soon(PATIENCE, condition), "timed out: {what}");
+}
+
+fn soon(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        if condition() {
+            return true;
+        }
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn text_of(read: impl FnOnce(&mut [u16]) -> i32) -> String {
+    let mut buffer = [0u16; 1024];
+    let length = read(&mut buffer).max(0) as usize;
+    String::from_utf16_lossy(&buffer[..length.min(buffer.len())])
+}
+
+fn class_of(window: HWND) -> String {
+    // SAFETY: The buffer is live and its length is known to the call.
+    text_of(|b| unsafe { GetClassNameW(window, b) })
+}
+
+fn title_of(window: HWND) -> String {
+    // SAFETY: As above.
+    text_of(|b| unsafe { GetWindowTextW(window, b) })
+}
+
+/// A top-level window of a process.
+fn window_of(process: u32, class: &str) -> Option<HWND> {
+    let class = HSTRING::from(class);
+    let mut last = None;
+    // SAFETY: Enumerates windows by class without touching them.
+    while let Ok(window) = unsafe { FindWindowExW(None, last, &class, PCWSTR::null()) } {
+        let mut owner = 0;
+        // SAFETY: The output is a live local.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+        if owner == process {
+            return Some(window);
+        }
+        last = Some(window);
+    }
+    None
+}
+
+/// Menus, lists and hints of a browser window.
+fn popups(window: HWND) -> Vec<HWND> {
+    let (mut found, mut last) = (Vec::new(), None);
+    // SAFETY: Plain queries of windows by class and owner.
+    unsafe {
+        while let Ok(next) = FindWindowExW(None, last, w!("Ferrum.Popup"), PCWSTR::null()) {
+            if GetWindow(next, GW_OWNER).is_ok_and(|o| o == window)
+                && IsWindowVisible(next).as_bool()
+            {
+                found.push(next);
+            }
+            last = Some(next);
+        }
+    }
+    found
+}
+
+/// Pictures of a window and of everything that is open above it.
+fn save(window: HWND, folder: &Path, name: &str) {
+    let all = std::iter::once(window).chain(popups(window));
+    for (i, window) in all.enumerate() {
+        let part = if i == 0 {
+            String::new()
+        } else {
+            format!("-popup{i}")
+        };
+        if let Some(picture) = picture(window) {
+            let _ = picture.save_png(&folder.join(format!("{name}{part}.png")));
+        }
+    }
+}
+
+fn child_of(window: HWND, class: &str, visible: bool) -> Option<HWND> {
+    struct Search<'a> {
+        class: &'a str,
+        visible: bool,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn check(window: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the search below, which outlives the enumeration.
+        unsafe {
+            let search = &mut *(data.0 as *mut Search);
+            if class_of(window) == search.class
+                && (!search.visible || IsWindowVisible(window).as_bool())
+            {
+                search.found = Some(window);
+            }
+            BOOL::from(search.found.is_none())
+        }
+    }
+    let mut search = Search {
+        class,
+        visible,
+        found: None,
+    };
+    // SAFETY: The callback only runs during this call.
+    let _ = unsafe { EnumChildWindows(Some(window), Some(check), LPARAM((&raw mut search) as _)) };
+    search.found
+}
+
+fn post(window: HWND, message: u32, wp: usize, lp: isize) {
+    // SAFETY: Posts plain values.
+    unsafe { PostMessageW(Some(window), message, WPARAM(wp), LPARAM(lp)) }
+        .expect("the window is gone");
+}
+
+/// Screenshot and controls of a browser that did not do what a case expected.
+pub fn evidence(root: &Path) {
+    let Some(window) = CURRENT.get() else { return };
+    save(window, root, "failure");
+    if let Ok(list) = Automation::new().and_then(|a| a.elements(window)) {
+        let lines: Vec<String> = list
+            .iter()
+            .map(|e| format!("{:?} '{}' #{} {:?}", e.kind, e.name, e.id, e.area))
+            .collect();
+        let _ = std::fs::write(root.join("failure.txt"), lines.join("\n"));
+    }
+}
+
+fn picture(window: HWND) -> Option<Picture> {
+    // PW_CLIENTONLY | PW_RENDERFULLCONTENT
+    const FLAGS: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(3);
+    // SAFETY: All objects are created and released here. The pixel buffer has exactly
+    // the size that the header describes.
+    unsafe {
+        let mut area = RECT::default();
+        GetClientRect(window, &mut area).ok()?;
+        let (width, height) = (area.right.max(1), area.bottom.max(1));
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let old = SelectObject(memory, bitmap.into());
+        let drawn = PrintWindow(window, memory, FLAGS).as_bool();
+        SelectObject(memory, old);
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let mut bgra = vec![0u8; width as usize * height as usize * 4];
+        let rows = GetDIBits(
+            memory,
+            bitmap,
+            0,
+            height as u32,
+            Some(bgra.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        (drawn && rows == height).then_some(Picture {
+            width: width as u32,
+            height: height as u32,
+            bgra,
+        })
+    }
+}
+
+impl Browser {
+    #[track_caller]
+    pub fn start(test: &Test, arguments: &[&str]) -> Self {
+        let mut process = test
+            .command(arguments)
+            .spawn()
+            .expect("the browser did not start");
+        let id = process.id();
+        let mut window = None;
+        wait("the browser window", || {
+            if let Ok(Some(status)) = process.try_wait() {
+                panic!("the browser ended during startup: {status}");
+            }
+            window = window_of(id, "Ferrum.BrowserWindow")
+                // SAFETY: A plain query.
+                .filter(|&w| unsafe { IsWindowVisible(w) }.as_bool());
+            window.is_some()
+        });
+        let window = window.unwrap_or_default();
+        CURRENT.set(Some(window));
+        let browser = Self {
+            process,
+            window,
+            uia: Automation::new().expect("no UI Automation"),
+        };
+        browser.resize(1120, 760);
+        browser
+    }
+
+    pub fn id(&self) -> u32 {
+        self.process.id()
+    }
+
+    pub fn has_ended(&mut self) -> bool {
+        !matches!(self.process.try_wait(), Ok(None))
+    }
+
+    /// Closes the window and expects a clean end.
+    #[track_caller]
+    pub fn stop(mut self) {
+        self.close();
+        self.wait_end();
+    }
+
+    pub fn close(&self) {
+        post(self.window, WM_CLOSE, 0, 0);
+    }
+
+    #[track_caller]
+    pub fn wait_end(&mut self) {
+        CURRENT.set(None);
+        let mut status = None;
+        wait("the end of the browser", || {
+            status = self.process.try_wait().ok().flatten();
+            status.is_some()
+        });
+        let status = status.unwrap_or_default();
+        assert!(status.success(), "the browser ended with {status}");
+    }
+
+    // The window
+
+    pub fn scale(&self) -> f64 {
+        // SAFETY: A plain query.
+        f64::from(unsafe { GetDpiForWindow(self.window) }) / 96.0
+    }
+
+    pub fn resize(&self, width: i32, height: i32) {
+        let px = |v: i32| (f64::from(v) * self.scale()) as i32;
+        // SAFETY: Moves the test's own window without activating it.
+        unsafe {
+            SetWindowPos(
+                self.window,
+                None,
+                40,
+                40,
+                px(width),
+                px(height),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .expect("the window cannot be moved");
+    }
+
+    pub fn title(&self) -> String {
+        title_of(self.window)
+    }
+
+    /// Waits for the page with this title in the selected tab.
+    #[track_caller]
+    pub fn wait_page(&self, title: &str) {
+        let start = format!("{title}  ");
+        let found = soon(PATIENCE, || self.title().starts_with(&start));
+        assert!(
+            found,
+            "timed out: the page '{title}', the window shows '{}'",
+            self.title()
+        );
+    }
+
+    /// A Chromium window inside this one.
+    pub fn page_window(&self, class: &str, visible: bool) -> Option<HWND> {
+        child_of(self.window, class, visible)
+    }
+
+    pub fn has_page(&self, visible: bool) -> bool {
+        self.page_window("CefBrowserWindow", visible).is_some()
+    }
+
+    /// Place of the visible page in the client area, in device-independent pixels.
+    pub fn page_area(&self) -> Option<[f64; 4]> {
+        let page = self.page_window("CefBrowserWindow", true)?;
+        let mut area = RECT::default();
+        // SAFETY: The output is a live local. A rectangle is two points.
+        unsafe {
+            GetWindowRect(page, &mut area).ok()?;
+            let points = std::slice::from_raw_parts_mut((&raw mut area).cast::<POINT>(), 2);
+            MapWindowPoints(None, Some(self.window), points);
+        }
+        let s = self.scale();
+        Some([
+            f64::from(area.left) / s,
+            f64::from(area.top) / s,
+            f64::from(area.right - area.left) / s,
+            f64::from(area.bottom - area.top) / s,
+        ])
+    }
+
+    pub fn capture(&self, folder: &Path, name: &str) {
+        save(self.window, folder, name);
+    }
+
+    /// Whether a point of the screen has the background colour of the test pages.
+    pub fn shows_page(&self, x: i32, y: i32) -> bool {
+        let mut at = POINT { x, y };
+        // SAFETY: Converts one live point.
+        let _ = unsafe { ScreenToClient(self.window, &mut at) };
+        let picture = picture(self.window).expect("the window did not paint");
+        let start = (at.y as usize * picture.width as usize + at.x as usize) * 4;
+        picture.bgra[start..start + 3]
+            .iter()
+            .zip(crate::site::BACKGROUND)
+            .all(|(&seen, page)| seen.abs_diff(page) <= 2)
+    }
+
+    // Controls
+
+    pub fn elements(&self) -> Vec<Element> {
+        let mut list = Vec::new();
+        // Controls can vanish while they are read.
+        soon(Duration::from_secs(3), || {
+            match self.uia.elements(self.window) {
+                Ok(found) => list = found,
+                Err(_) => return false,
+            }
+            true
+        });
+        list
+    }
+
+    pub fn find(&self, id: &str) -> Option<Element> {
+        self.elements().into_iter().find(|e| e.id == id)
+    }
+
+    #[track_caller]
+    pub fn need(&self, id: &str) -> Element {
+        self.need_where(&format!("control '{id}'"), |e| e.id == id)
+    }
+
+    #[track_caller]
+    pub fn need_named(&self, name: &str) -> Element {
+        self.need_where(&format!("control named '{name}'"), |e| e.name == name)
+    }
+
+    #[track_caller]
+    fn need_where(&self, what: &str, is: impl Fn(&Element) -> bool) -> Element {
+        let mut found = None;
+        let ok = soon(PATIENCE, || {
+            found = self.elements().into_iter().find(&is);
+            found.is_some()
+        });
+        assert!(ok, "the window has no {what}");
+        found.unwrap()
+    }
+
+    pub fn names(&self, kind: UIA_CONTROLTYPE_ID) -> Vec<String> {
+        let list = self.elements().into_iter();
+        list.filter(|e| e.kind == kind).map(|e| e.name).collect()
+    }
+
+    pub fn tabs(&self) -> Vec<String> {
+        self.names(UIA_TabItemControlTypeId)
+    }
+
+    #[track_caller]
+    pub fn wait_tabs(&self, count: usize) {
+        let mut seen = 0;
+        let ok = soon(PATIENCE, || {
+            seen = self.tabs().len();
+            seen == count
+        });
+        assert!(ok, "there are {seen} tabs instead of {count}");
+    }
+
+    /// Waits until the address field shows an address with this end.
+    #[track_caller]
+    pub fn wait_address(&self, end: &str) {
+        wait(&format!("an address that ends with '{end}'"), || {
+            self.value("address").ends_with(end)
+        });
+    }
+
+    #[track_caller]
+    pub fn value(&self, id: &str) -> String {
+        self.need(id).value().expect("the control has no text")
+    }
+
+    // Input
+
+    #[track_caller]
+    pub fn click(&self, id: &str) {
+        self.press(&self.need(id), Mouse::Left);
+    }
+
+    #[track_caller]
+    pub fn click_named(&self, name: &str) {
+        self.press(&self.need_named(name), Mouse::Left);
+    }
+
+    #[track_caller]
+    pub fn click_tab(&self, title: &str, button: Mouse) {
+        let tab = self.need_where(&format!("tab '{title}'"), |e| {
+            e.kind == UIA_TabItemControlTypeId && e.name == title
+        });
+        self.press(&tab, button);
+    }
+
+    pub fn press(&self, element: &Element, button: Mouse) {
+        let area = element.area;
+        let at = POINT {
+            x: (area.left + area.right) / 2,
+            y: (area.top + area.bottom) / 2,
+        };
+        // Menus and lists are windows of their own.
+        let popup = popups(self.window).into_iter().find(|&popup| {
+            let mut r = RECT::default();
+            // SAFETY: The rectangle is a live local.
+            unsafe { GetWindowRect(popup, &mut r).is_ok() && PtInRect(&r, at).as_bool() }
+        });
+        press_at(popup.unwrap_or(self.window), at, button);
+    }
+
+    /// Presses a point of the page, in device-independent pixels.
+    #[track_caller]
+    pub fn click_page(&self, x: i32, y: i32, button: Mouse) {
+        let page = self
+            .page_window("Chrome_WidgetWin_1", true)
+            .expect("no page is visible");
+        let mut area = RECT::default();
+        // SAFETY: The output is a live local.
+        let _ = unsafe { GetWindowRect(page, &mut area) };
+        let px = |v: i32| (f64::from(v) * self.scale()) as i32;
+        let at = POINT {
+            x: area.left + px(x),
+            y: area.top + px(y),
+        };
+        press_at(page, at, button);
+    }
+
+    /// The window of the browser that has the keyboard.
+    pub fn focused(&self) -> HWND {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The structure is live and carries its size.
+        unsafe {
+            let thread = GetWindowThreadProcessId(self.window, None);
+            let _ = GetGUIThreadInfo(thread, &mut info);
+        }
+        info.hwndFocus
+    }
+
+    /// A key goes to whatever has the keyboard, as real ones do. Modifiers are shared
+    /// with the browser's thread while this thread is attached to its input.
+    pub fn key(&self, code: VIRTUAL_KEY, mods: Mods) {
+        let focused = self.focused();
+        let target = if focused.is_invalid() {
+            self.window
+        } else {
+            focused
+        };
+        let modified = mods.ctrl || mods.shift || mods.alt;
+        let alt = if mods.alt { 0x2000_0000 } else { 0 };
+        let (down, up) = if mods.alt {
+            (WM_SYSKEYDOWN, WM_SYSKEYUP)
+        } else {
+            (WM_KEYDOWN, WM_KEYUP)
+        };
+        let send = || {
+            post(target, down, code.0.into(), 1 | alt);
+            post(target, up, code.0.into(), 0xc000_0001 | alt);
+        };
+        if !modified {
+            send();
+            return;
+        }
+        // SAFETY: The attachment ends below. The state arrays have 256 bytes.
+        unsafe {
+            let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(target, None));
+            assert!(AttachThreadInput(me, other, true).as_bool());
+            let mut before = [0u8; 256];
+            let _ = GetKeyboardState(&mut before);
+            let mut keys = before;
+            for (on, codes) in [
+                (mods.ctrl, [VK_CONTROL, VK_LCONTROL]),
+                (mods.shift, [VK_SHIFT, VK_LSHIFT]),
+                (mods.alt, [VK_MENU, VK_LMENU]),
+            ] {
+                if on {
+                    codes.iter().for_each(|c| keys[usize::from(c.0)] = 0x80);
+                }
+            }
+            let _ = SetKeyboardState(&keys);
+            send();
+            std::thread::sleep(Duration::from_millis(120));
+            let _ = SetKeyboardState(&before);
+            let _ = AttachThreadInput(me, other, false);
+        }
+    }
+
+    /// Replaces the text of a field that gets the keyboard first.
+    #[track_caller]
+    pub fn write(&self, id: &str, text: &str) {
+        let field = self.need(id);
+        field.focus().expect("the field did not take the keyboard");
+        wait("the keyboard in the shell", || {
+            self.focused() == self.window
+        });
+        self.need(id)
+            .set_value(text)
+            .expect("the field is read-only");
+        wait("the text in the field", || self.value(id) == text);
+    }
+
+    pub fn go(&self, address: &str) {
+        self.write("address", address);
+        self.key(VK_RETURN, PLAIN);
+    }
+
+    #[track_caller]
+    pub fn open(&self, address: &str, title: &str) {
+        self.go(address);
+        self.wait_page(title);
+    }
+
+    // Dialogs of Windows
+
+    pub fn dialog(&self) -> Option<HWND> {
+        window_of(self.id(), "#32770")
+    }
+
+    #[track_caller]
+    pub fn answer(&self, button: MESSAGEBOX_RESULT) {
+        wait("a question from the browser", || self.dialog().is_some());
+        let dialog = self.dialog().unwrap_or_default();
+        assert_eq!(title_of(dialog), "Ferrum");
+        // SAFETY: Looks up a button of a live dialog.
+        let control = unsafe { GetDlgItem(Some(dialog), button.0) }.expect("no such answer");
+        post(control, BM_CLICK, 0, 0);
+        wait("the end of the question", || self.dialog().is_none());
+    }
+}
+
+fn press_at(window: HWND, at: POINT, button: Mouse) {
+    let mut at = at;
+    // SAFETY: Converts one live point.
+    let _ = unsafe { ScreenToClient(window, &mut at) };
+    let place = (at.y << 16 | (at.x & 0xffff)) as isize;
+    let (down, held) = match button {
+        Mouse::Left => (WM_LBUTTONDOWN, 1),
+        Mouse::Right => (WM_RBUTTONDOWN, 2),
+        Mouse::Middle => (WM_MBUTTONDOWN, 16),
+    };
+    post(window, WM_MOUSEMOVE, 0, place);
+    post(window, down, held, place);
+    post(window, down + 1, 0, place);
+}

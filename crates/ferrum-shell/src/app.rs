@@ -537,9 +537,11 @@ impl App for Shell {
                 cx.focus(id);
             }
             Msg::Find(forward) => {
-                if self.finder.editor.text().is_empty() {
+                // A click on a button of the bar leaves the keyboard in the field.
+                if cx.pointer().is_some() || self.finder.editor.text().is_empty() {
                     cx.focus(FIND);
-                } else {
+                }
+                if !self.finder.editor.text().is_empty() {
                     self.send(Command::Find {
                         text: self.finder.editor.text().to_owned(),
                         forward,
@@ -549,6 +551,9 @@ impl App for Shell {
             }
             Msg::MatchCase => {
                 self.finder.match_case ^= true;
+                if cx.pointer().is_some() {
+                    cx.focus(FIND);
+                }
                 self.edited(FIND, cx);
             }
             Msg::ToastDone(n) => {

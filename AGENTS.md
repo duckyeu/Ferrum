@@ -15,4 +15,4 @@ Ferrum is a Windows-first Rust browser. The current milestone is a working nativ
 - Keep web data untrusted. No native JS bridge, privileged URLs in a web renderer or diagnostics containing URLs, page text or credentials. Prefer no collection to speculative telemetry. Use separate temporary profiles in tests.
 - Work on the event loop without sleeping or busy polling. Confine native handles to documented threads and keep unsafe blocks small with safety comments. Report confirmed lifecycle changes only.
 - Each visible control must work. Use native keyboard and accessibility behavior. Do not substitute invented metrics for unavailable measurements.
-- Run cargo fmt, focused cargo test -p <crate> and cargo clippy -p <crate> --all-targets -- -D warnings. For integration use tools/build.ps1 -Check and the native smoke suite. Record untested paths and release blockers.
+- Run cargo fmt, focused cargo test -p <crate> and cargo clippy -p <crate> --all-targets -- -D warnings. For integration use tools/build.ps1 -Check -Smoke, which also runs the real browser (docs/testing.md). Record untested paths and release blockers.

@@ -9,7 +9,7 @@ use accesskit::{
     Action, AutoComplete, Live, Node, NodeId, TextPosition, TextSelection, TreeId, TreeInfo,
     TreeUpdate,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -93,6 +93,16 @@ struct Builder<'a, M> {
     ui: &'a Ui<M>,
     nodes: Vec<(NodeId, Node)>,
     used: HashSet<NodeId>,
+    /// Elements without a meaning of their own, and the only thing they contain.
+    stand_ins: HashMap<Id, NodeId>,
+    links: Vec<Link>,
+}
+
+/// A reference to another element. It may only be known after the whole tree is.
+struct Link {
+    from: usize,
+    to: Id,
+    active: bool,
 }
 
 pub(crate) fn tree<M: Clone + 'static>(ui: &Ui<M>, title: &str) -> TreeUpdate {
@@ -100,6 +110,8 @@ pub(crate) fn tree<M: Clone + 'static>(ui: &Ui<M>, title: &str) -> TreeUpdate {
         ui,
         nodes: Vec::new(),
         used: HashSet::from([ROOT]),
+        stand_ins: HashMap::new(),
+        links: Vec::new(),
     };
     let mut root = Node::new(Role::Window);
     root.set_label(title);
@@ -110,6 +122,7 @@ pub(crate) fn tree<M: Clone + 'static>(ui: &Ui<M>, title: &str) -> TreeUpdate {
     }
     root.set_children(children);
     b.nodes.push((ROOT, root));
+    b.connect();
     let focus = NodeId(ui.input.focus.0);
     TreeUpdate {
         focus: if b.used.contains(&focus) { focus } else { ROOT },
@@ -128,6 +141,24 @@ impl<M: Clone + 'static> Builder<'_, M> {
             y0: f64::from(r.y) * s,
             x1: f64::from(r.right()) * s,
             y1: f64::from(r.bottom()) * s,
+        }
+    }
+
+    /// A reference to something that is not in the tree would be a mistake that readers
+    /// of the tree do not forgive, so such references are left out.
+    fn connect(&mut self) {
+        for link in std::mem::take(&mut self.links) {
+            let same = Some(NodeId(link.to.0)).filter(|id| self.used.contains(id));
+            let Some(to) = same.or_else(|| self.stand_ins.get(&link.to).copied()) else {
+                continue;
+            };
+            let node = &mut self.nodes[link.from].1;
+            if link.active {
+                node.set_active_descendant(to);
+                node.set_auto_complete(AutoComplete::List);
+            } else {
+                node.set_controls([to]);
+            }
         }
     }
 
@@ -195,7 +226,11 @@ impl<M: Clone + 'static> Builder<'_, M> {
                     out.push(id);
                 }
             } else {
+                let before = out.len();
                 self.children(i, parent, named, out);
+                if item.id != Id::NONE && out.len() == before + 1 {
+                    self.stand_ins.insert(item.id, out[before]);
+                }
             }
             return;
         };
@@ -263,17 +298,6 @@ impl<M: Clone + 'static> Builder<'_, M> {
             node.set_max_numeric_value(n.max);
             node.set_numeric_value_step(n.step);
         }
-        for (target, active) in [(a.controls, false), (a.active, true)] {
-            if let Some(i) = target.and_then(|id| self.ui.find(id)) {
-                let target = NodeId(self.ui.items[i].id.0);
-                if active {
-                    node.set_active_descendant(target);
-                    node.set_auto_complete(AutoComplete::List);
-                } else {
-                    node.set_controls([target]);
-                }
-            }
-        }
         if let Some(act) = item.act.as_deref().filter(|act| !act.disabled) {
             if act.click.is_some() || act.press.is_some() {
                 node.add_action(Action::Click);
@@ -312,6 +336,10 @@ impl<M: Clone + 'static> Builder<'_, M> {
             self.children(i, id, named, &mut children);
         }
         node.set_children(children);
+        for (to, active) in [(a.controls, false), (a.active, true)] {
+            let from = self.nodes.len();
+            self.links.extend(to.map(|to| Link { from, to, active }));
+        }
         self.nodes.push((id, node));
         out.push(id);
     }

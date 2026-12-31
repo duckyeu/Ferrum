@@ -339,6 +339,11 @@ impl<A: App> Runtime<A> {
         self.moving
     }
 
+    /// What assistive technology is told about the last frame.
+    pub fn access_tree(&self, title: &str) -> accesskit::TreeUpdate {
+        crate::access::tree(&self.ui, title)
+    }
+
     pub fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
     }

@@ -41,7 +41,9 @@ if ($LASTEXITCODE) { throw 'Browser build failed.' }
 Copy-Item -LiteralPath "$env:CEF_PATH\bootstrap.exe" -Destination "$target\$mode\Ferrum.exe" -Force
 Write-Host "Built $target\$mode\Ferrum.exe"
 if ($Smoke) {
-    & "$PSScriptRoot\probe.ps1" -Release:$Release
-    & "$PSScriptRoot\smoke.ps1" -Release:$Release
-    & "$PSScriptRoot\lifecycle.ps1" -Release:$Release
+    # The driver is the same for every build. It runs each case on a desktop of its own.
+    $driver = @('--locked')
+    if ($Offline) { $driver += '--offline' }
+    cargo run -p browser-tests @driver -- --exe "$target\$mode\Ferrum.exe"
+    if ($LASTEXITCODE) { throw 'The browser did not pass its tests.' }
 }
