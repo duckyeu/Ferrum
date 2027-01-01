@@ -91,7 +91,7 @@ pub struct Finder {
 }
 
 /// Room the toolbar keeps beside the sidebar.
-const TOOLBAR: f32 = 440.0;
+const TOOLBAR: f32 = 520.0;
 
 /// Where the parts of the window are, in device-independent pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -425,10 +425,13 @@ impl Shell {
     }
 
     /// The pointer is above the page, so the page knows whether it opened the menu.
-    pub fn open_menu_from_page(&mut self, menu: Menu, keyboard: bool, cx: &mut Cx<Msg>) {
+    pub fn open_menu_from_page(&mut self, mut menu: Menu, keyboard: bool, cx: &mut Cx<Msg>) {
         self.address.close();
         self.lent = !cx.active();
         let first = menu.first();
+        if cx.focus_visible() {
+            menu.origin = cx.focused();
+        }
         self.menu = Some(menu);
         if let Some(first) = first {
             if keyboard {
@@ -455,7 +458,7 @@ impl Shell {
         if std::mem::take(&mut self.lent) && self.page() == Page::Web {
             self.send(Command::FocusContent);
         } else if origin != Id::NONE {
-            cx.focus(origin);
+            cx.focus_visibly(origin);
         } else {
             cx.blur();
         }

@@ -435,13 +435,18 @@ impl Shell {
         self.ghosts(ui, shape);
         let placed = self.arrange(ui, shape, view);
         self.mark(ui, &placed);
+        // Names stand before their tabs, as arrow keys and screen readers pass them.
+        let seen: Vec<(usize, Rect)> = placed.iter().map(|p| (p.place, p.seen)).collect();
+        let lead = self.strip.slots.lead;
+        let mut rest = heads;
         for &p in &placed {
+            let passed = rest.iter().take_while(|h| h.first <= p.place).count();
+            let (now, later) = rest.split_at(passed);
+            self.group_heads(ui, now, lead, &seen);
+            rest = later;
             self.tab(ui, &self.view.tabs[p.index], p);
         }
-        if !heads.is_empty() {
-            let seen: Vec<(usize, Rect)> = placed.iter().map(|p| (p.place, p.seen)).collect();
-            self.group_heads(ui, heads, self.strip.slots.lead, &seen);
-        }
+        self.group_heads(ui, rest, lead, &seen);
     }
 
     fn arrange(&self, ui: &mut View, shape: Shape, view: f32) -> Vec<Placed> {

@@ -1,7 +1,7 @@
 //! A small window with text fields and one action, for everything the user names or
 //! types in: bookmarks, search engines, shortcuts and tab groups.
 use crate::app::{Msg, Shell};
-use crate::theme::{BODY, HEADING, SMALL};
+use crate::theme::{BODY, HEADING, SMALL, radius};
 use crate::widgets::{View, button, field_style, switch};
 use ferrum_contract::{Bookmark, ClearData, Command, Group, GroupColor, Link, TabId};
 use ferrum_core::bangs;
@@ -11,7 +11,7 @@ use ferrum_ui::Id;
 use ferrum_ui::access::Role;
 use ferrum_ui::editor::Editor;
 use ferrum_ui::element::{Cursor, Place};
-use ferrum_ui::geom::{Edges, rect};
+use ferrum_ui::geom::{Edges, point, rect};
 use ferrum_ui::layout::{FILL, Justify};
 use ferrum_ui::runtime::{Cx, Key, vk};
 use ferrum_ui::scene::Side;
@@ -277,7 +277,7 @@ impl Shell {
         ui.layer(FORM, place, |ui| {
             ui.column()
                 .w(width)
-                .radius(10.0)
+                .radius(radius::SURFACE)
                 .fill(c.raised)
                 .border(1.0, c.line)
                 .shadow(c.popup_shadow())
@@ -301,7 +301,7 @@ impl Shell {
                                 .id(id.with(1))
                                 .h(32.0)
                                 .w(FILL)
-                                .radius(6.0)
+                                .radius(radius::CONTROL)
                                 .fill(c.field)
                                 .border(
                                     if focused { 1.5 } else { 1.0 },
@@ -351,5 +351,6 @@ impl Shell {
                         });
                 });
         });
+        ui.ease_layer(point(0.0, 10.0));
     }
 }
