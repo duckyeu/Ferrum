@@ -219,7 +219,7 @@ fn post(window: HWND, message: u32, wp: usize, lp: isize) {
 }
 
 /// Sends input to the thread of a window while it believes that exactly these modifier keys
-/// are held. Windows also tells a thread on a private desktop about the keys that the person
+/// are held and Caps Lock is off. Windows also tells a thread on a private desktop about the keys that the person
 /// at the computer holds, when a queue starts and whenever queues are attached or detached.
 fn with_modifiers(target: HWND, mods: Mods, send: impl FnOnce()) {
     const SETS: [[VIRTUAL_KEY; 3]; 3] = [
@@ -240,6 +240,7 @@ fn with_modifiers(target: HWND, mods: Mods, send: impl FnOnce()) {
             keys[usize::from(left.0)] = state;
             keys[usize::from(right.0)] = 0;
         }
+        keys[usize::from(VK_CAPITAL.0)] = 0;
         let _ = SetKeyboardState(&keys);
         send();
         // The thread reads the state while it handles the input.

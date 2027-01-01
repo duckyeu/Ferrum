@@ -31,7 +31,7 @@ impl Shell {
     }
 
     /// Part of the address field while a web page is shown.
-    pub fn shield(&self, ui: &mut View, tab: &Tab, height: f32) {
+    pub fn shield(&self, ui: &mut View, tab: &Tab, height: f32, count: bool) {
         let c = self.c;
         let fill = ui.tint(SHIELD, Color::CLEAR, c.hover, c.press);
         let note = self.shield_note(tab);
@@ -55,7 +55,7 @@ impl Shell {
             })
             .children(|ui| {
                 ui.icon(Icon::Shield, 15.0, ink).done();
-                if on && tab.blocked > 0 {
+                if on && count && tab.blocked > 0 {
                     ui.text(&tab.blocked.to_string(), SMALL, c.soft).done();
                 }
             });

@@ -97,7 +97,7 @@ pub struct Finder {
 }
 
 /// Room the toolbar keeps beside the sidebar.
-const TOOLBAR: f32 = 440.0;
+const TOOLBAR: f32 = 520.0;
 
 /// Where the parts of the window are, in device-independent pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -253,9 +253,11 @@ impl Shell {
         self.view.settings.layout != Layout::Horizontal
     }
 
-    /// A small window narrows the sidebar, so all of the toolbar stays usable.
+    /// A small window narrows the sidebar, so all of the toolbar stays usable. Without
+    /// room for titles and its buttons only icons are left.
     fn side_target(&self) -> f32 {
         let s = &self.view.settings;
+        let least = crate::tabs::WIDTHS.0;
         let most = (self.wide - TOOLBAR).max(RAIL);
         let width = if s.layout == Layout::Horizontal {
             0.0
@@ -264,9 +266,13 @@ impl Shell {
         } else if s.sidebar_collapsed {
             RAIL
         } else {
-            f32::from(s.sidebar_width)
+            f32::from(s.sidebar_width).max(least)
         };
-        width.min(most)
+        if width > most && most < least {
+            RAIL
+        } else {
+            width.min(most)
+        }
     }
 
     /// Recomputes the frame and tells the host when the page has to move.
@@ -431,10 +437,13 @@ impl Shell {
     }
 
     /// The pointer is above the page, so the page knows whether it opened the menu.
-    pub fn open_menu_from_page(&mut self, menu: Menu, keyboard: bool, cx: &mut Cx<Msg>) {
+    pub fn open_menu_from_page(&mut self, mut menu: Menu, keyboard: bool, cx: &mut Cx<Msg>) {
         self.address.close();
         self.lent = !cx.active();
         let first = menu.first();
+        if cx.focus_visible() {
+            menu.origin = cx.focused();
+        }
         self.menu = Some(menu);
         if let Some(first) = first {
             if keyboard {
@@ -461,7 +470,7 @@ impl Shell {
         if std::mem::take(&mut self.lent) && self.page() == Page::Web {
             self.send(Command::FocusContent);
         } else if origin != Id::NONE {
-            cx.focus(origin);
+            cx.focus_visibly(origin);
         } else {
             cx.blur();
         }

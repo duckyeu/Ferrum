@@ -174,6 +174,9 @@ impl Shell {
         };
         // A page of Ferrum shows its name, which is all important.
         let host = readable(self.address.editor.text()).1;
+        // The name of the site comes before everything else in a small window.
+        let tight = self.vertical() && !large && self.frame.toolbar.w - self.side < 640.0;
+        let http = tab.page == Page::Web && tab.security == Security::Http;
         let fill = if focused || large { c.page } else { c.field };
         let fill = if large { c.group } else { fill };
         ui.row()
@@ -195,7 +198,7 @@ impl Shell {
             .children(|ui| {
                 let size = if large { 18.0 } else { 15.0 };
                 ui.icon(lead.0, size, lead.1).done();
-                if !focused && !large && tab.page == Page::Web && tab.security == Security::Http {
+                if !focused && !large && !tight && http {
                     ui.text("Not secure", SMALL, c.warn).done();
                     ui.row().size(1.0, 14.0).fill(c.line).done();
                 }
@@ -206,6 +209,7 @@ impl Shell {
                         a.role = Role::SearchInput;
                         a.label = Some("Address and search".into());
                         a.automation = Some("address");
+                        a.description = http.then(|| "Not secure".into());
                         a.expanded = Some(self.address.open);
                         a.controls = self.address.open.then_some(LIST);
                         a.active = self
@@ -217,13 +221,16 @@ impl Shell {
                 if large || tab.page != Page::Web || (focused && self.address.changed) {
                     return;
                 }
-                self.shield(ui, &tab, height - 6.0);
+                self.shield(ui, &tab, height - 6.0, !tight);
                 if tab.zoom_percent != 100 && tab.zoom_percent != 0 {
                     let id = Id::new("zoom");
                     ui.row()
                         .id(id)
                         .on_click(Msg::Do(Command::ZoomReset))
                         .hint("Reset zoom  (Ctrl+0)")
+                        .radius(radius::CONTROL)
+                        .stop(true)
+                        .ring(1.0)
                         .a11y(|a| {
                             a.role = Role::Button;
                             a.label =
@@ -232,6 +239,9 @@ impl Shell {
                         .children(|ui| {
                             chip(ui, &c, &format!("{} %", tab.zoom_percent), c.soft);
                         });
+                }
+                if tight {
+                    return;
                 }
                 let (icon, label) = if tab.bookmarked {
                     (Icon::StarFilled, "Remove bookmark")

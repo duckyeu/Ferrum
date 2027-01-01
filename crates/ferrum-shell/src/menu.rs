@@ -452,7 +452,7 @@ impl Shell {
         ui.layer(DIALOG, place, |ui| {
             ui.column()
                 .w(width)
-                .radius(12.0)
+                .radius(radius::SURFACE)
                 .fill(c.raised)
                 .border(1.0, c.line)
                 .shadow(c.popup_shadow())

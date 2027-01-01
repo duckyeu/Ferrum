@@ -54,6 +54,6 @@ Release build on the development machine with 20,000 entries (`cargo test --rele
 - Deeper folders of an imported file become one folder.
 - Closed tabs are forgotten when the window closes.
 - Chromium's own history is off, because removed pages would survive there. So visited links have no colour of their own on any website.
-- A group is moved with its menu. Its name cannot be dragged, and there is no keyboard shortcut for groups. If a group is the last thing in the strip, a tab leaves it with the menu of the tab.
+- A group is moved with its menu. Its name cannot be dragged, and there is no keyboard shortcut for groups. Arrow keys reach the name between the tabs, Return hides or shows them and the menu key opens the menu. If a group is the last thing in the strip, a tab leaves it with the menu of the tab.
 - A name in the narrow sidebar shows only the number of its tabs, the name itself is in the hint and for screen readers.
 - The search words `!…` are a small list written by hand, not the thousands that DuckDuckGo knows.

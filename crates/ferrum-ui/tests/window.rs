@@ -1,5 +1,5 @@
 //! Drives a real window through Win32 messages and reads it back through UI Automation.
-//! It stays off screen and never takes the focus from whoever runs the tests.
+//! It lives on a desktop of its own, so it never gets keys of whoever runs the tests.
 #![cfg(windows)]
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
@@ -12,14 +12,15 @@ use ferrum_ui::runtime::{App, Cx, Event};
 use ferrum_ui::scene::Side;
 use ferrum_ui::text::{Family, TextStyle};
 use ferrum_ui::win::{Appearance, Options, Window};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 const TEXT: TextStyle = TextStyle::new(Family::Text, 13.0, 400, 18.0);
 const FIELD: Id = Id::new("field");
@@ -154,7 +155,23 @@ fn pump(mut done: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// Moves this thread, which has no window yet, to a desktop that nobody sees.
+fn leave_the_screen() {
+    static DESKTOP: OnceLock<isize> = OnceLock::new();
+    let desktop = *DESKTOP.get_or_init(|| {
+        const ALL: u32 = 0x1ff;
+        let name = w!("FerrumTest-toolkit");
+        let none = DESKTOP_CONTROL_FLAGS(0);
+        // SAFETY: Plain call. The desktop stays open until the process ends.
+        let desktop = unsafe { CreateDesktopW(name, PCWSTR::null(), None, none, ALL, None) };
+        desktop.unwrap().0 as isize
+    });
+    // SAFETY: The handle is never closed.
+    unsafe { SetThreadDesktop(HDESK(desktop as _)) }.unwrap();
+}
+
 fn window() -> Window<Demo> {
+    leave_the_screen();
     let window = Window::create(
         Demo::default(),
         Options {
@@ -333,6 +350,7 @@ fn assistive_technology_can_read_and_operate_the_window() {
     let hwnd = window.hwnd();
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
+        leave_the_screen();
         let _ = tx.send(read_like_a_screen_reader(hwnd));
     });
     let mut result = None;

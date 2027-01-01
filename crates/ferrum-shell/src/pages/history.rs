@@ -6,7 +6,7 @@ use crate::filter::{Group, day_name, time_of};
 use crate::menu::Dialog;
 use crate::omnibox::{host, readable};
 use crate::tabs::monogram;
-use crate::theme::{BODY, SMALL, STRONG};
+use crate::theme::{BODY, SMALL, STRONG, radius};
 use crate::widgets::{IconButton, View, button, search};
 use ferrum_contract::{Command, Page, PageVisit};
 use ferrum_ui::Id;
@@ -139,7 +139,7 @@ impl Shell {
         ui.row()
             .id(id)
             .h(ROW)
-            .radius(5.0)
+            .radius(radius::CONTROL)
             .pad(Edges::new(10.0, 0.0, 6.0, 0.0))
             .gap(12.0)
             .fill(fill)
