@@ -4,6 +4,7 @@ pub mod bangs;
 pub mod bookmarks;
 pub mod files;
 pub mod find;
+pub mod groups;
 pub mod history;
 pub mod navigation;
 pub mod privacy;

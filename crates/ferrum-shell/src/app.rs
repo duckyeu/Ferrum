@@ -8,8 +8,8 @@ use crate::tabs::Strip;
 use crate::tabsearch::{self, Found, TabSearch};
 use crate::theme::{Metrics, Palette, System};
 use ferrum_contract::{
-    Bookmark, Command, CommandSink, Icon as Favicon, Layout, Motion, Page, PageVisit, Panel,
-    Settings, Snapshot, Tab, TabId, shortcut,
+    Bookmark, Command, CommandSink, GroupColor, GroupId, Icon as Favicon, Layout, Motion, Page,
+    PageVisit, Panel, Settings, Snapshot, Tab, TabId, shortcut,
 };
 use ferrum_ui::Id;
 use ferrum_ui::editor::Editor;
@@ -53,6 +53,9 @@ pub enum Msg {
     Hue(f64),
     AppMenu,
     TabMenu(TabId),
+    GroupMenu(GroupId),
+    /// Chosen in the form of a group.
+    GroupColor(GroupColor),
     /// Something was chosen in a menu.
     Chosen(Rc<Msg>),
     Suggest(usize),
@@ -633,6 +636,16 @@ impl App for Shell {
             Msg::TabMenu(id) => {
                 if let Some(menu) = self.tab_menu(id, cx) {
                     self.open_menu(menu, cx);
+                }
+            }
+            Msg::GroupMenu(id) => {
+                if let Some(menu) = self.group_menu(id, cx) {
+                    self.open_menu(menu, cx);
+                }
+            }
+            Msg::GroupColor(color) => {
+                if let Some(form) = &mut self.form {
+                    form.paint(color);
                 }
             }
             Msg::Chosen(message) => {

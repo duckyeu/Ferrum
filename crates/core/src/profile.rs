@@ -2,11 +2,14 @@
 //! This store never accepts credentials, cookies, POST data, or HTML.
 use crate::bangs;
 use crate::bookmarks;
+use crate::groups::{MAX_GROUPS, clean_name};
 use crate::history::{self, Log};
 use crate::navigation::{WebUrl, clean_title, internal_page};
 use crate::privacy;
 use crate::sites::MAX_PINS;
-use ferrum_contract::{Accent, Bookmark, History, Link, MemoryProfile, SearchEngine, Settings};
+use ferrum_contract::{
+    Accent, Bookmark, Group, GroupId, History, Link, MemoryProfile, SearchEngine, Settings,
+};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -68,6 +71,8 @@ pub struct SavedTab {
     /// Recoverable GET navigation only, nearest entry last.
     pub back: Vec<String>,
     pub forward: Vec<String>,
+    #[serde(default)]
+    pub group: Option<GroupId>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -93,6 +98,8 @@ pub struct ProfileData {
     /// Shortcuts on the new tab page.
     #[serde(default)]
     pub pins: Vec<Link>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
 }
 
 impl Default for ProfileData {
@@ -107,6 +114,7 @@ impl Default for ProfileData {
             active: 0,
             search_template: String::new(),
             pins: vec![],
+            groups: vec![],
             dns_template: String::new(),
             unprotected: vec![],
         }
@@ -159,6 +167,12 @@ impl ProfileData {
         if self.search_template.is_empty() && self.settings.search == SearchEngine::Custom {
             self.settings.search = SearchEngine::default();
         }
+        self.groups.truncate(MAX_GROUPS);
+        for group in &mut self.groups {
+            group.name = clean_name(&group.name);
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.groups.retain(|g| seen.insert(g.id));
         self.pins.truncate(MAX_PINS);
         self.pins.retain_mut(|pin| {
             pin.title = clean_title(&pin.title);

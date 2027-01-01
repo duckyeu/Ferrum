@@ -1,6 +1,7 @@
 //! Tabs along the top edge or in a sidebar. Both layouts share the elements, the order
 //! and the way tabs move while they are dragged.
 use crate::app::{Msg, SIDEBAR, Shell};
+use crate::groups::{Cell, Head, cells};
 use crate::omnibox::host;
 use crate::theme::{BODY, SMALL, radius};
 use crate::widgets::{IconButton, View};
@@ -16,6 +17,7 @@ use ferrum_ui::runtime::Cx;
 use ferrum_ui::shape::Icon;
 use ferrum_ui::text::{Family, TextStyle};
 use std::ops::Range;
+use std::rc::Rc;
 
 const SCROLL: Id = Id::new("tabs");
 const MARK: Id = Id::new("tabs.mark");
@@ -86,10 +88,15 @@ impl Strip {
     pub fn hold(&mut self) {
         self.keep = Some(self.width);
     }
+
+    /// Free space above a tab, and its height.
+    pub fn line(&self) -> (f32, f32) {
+        (self.slots.inset, self.slots.size.y - self.slots.inset)
+    }
 }
 
 /// Places of tabs relative to the first one.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Slots {
     pinned: usize,
     count: usize,
@@ -102,6 +109,8 @@ pub struct Slots {
     /// Free space above the tabs of a strip, which belongs to them for the pointer.
     inset: f32,
     vertical: bool,
+    /// Places of the tabs that are not pinned, if groups have names between them.
+    cells: Rc<[Cell]>,
 }
 
 impl Slots {
@@ -115,6 +124,7 @@ impl Slots {
             lead: point(pinned as f32 * (PINNED + SEAM), 0.0),
             inset,
             vertical: false,
+            cells: Rc::default(),
         }
     }
 
@@ -136,7 +146,22 @@ impl Slots {
             lead: point(0.0, if pinned > 0 { head + 5.0 } else { 0.0 }),
             inset: 0.0,
             vertical: true,
+            cells: Rc::default(),
         }
+    }
+
+    fn with_groups(mut self, heads: &mut [Head]) -> Self {
+        let size = if self.vertical {
+            self.size.y
+        } else {
+            self.size.x
+        };
+        self.cells = cells(heads, self.pinned, self.count, size, SEAM);
+        self
+    }
+
+    fn cell(&self, i: usize) -> Option<&Cell> {
+        self.cells.get(i.checked_sub(self.pinned)?)
     }
 
     fn rect(&self, i: usize) -> Rect {
@@ -149,6 +174,13 @@ impl Slots {
                 self.tile.x,
                 self.tile.y,
             );
+        }
+        if let Some(cell) = self.cell(i) {
+            return if self.vertical {
+                rect(0.0, self.lead.y + cell.start, self.size.x, cell.size)
+            } else {
+                rect(self.lead.x + cell.start, 0.0, cell.size, self.size.y)
+            };
         }
         let n = (i - self.pinned) as f32;
         if self.vertical {
@@ -165,14 +197,20 @@ impl Slots {
         if self.vertical { last.y } else { last.x }
     }
 
-    /// The slot nearest to a point, among those the dragged tab may take.
-    fn nearest(&self, at: Point, pinned: bool) -> usize {
+    /// The slot nearest to a point, among those the dragged tab may take. A collapsed
+    /// group is passed as a whole, in the direction away from the present slot.
+    fn nearest(&self, at: Point, pinned: bool, now: usize) -> usize {
         let range: Range<usize> = if pinned {
             0..self.pinned
         } else {
             self.pinned..self.count
         };
+        let free = |i: &usize| match self.cell(*i) {
+            Some(cell) if cell.hidden => (cell.first && *i < now) || (cell.last && *i > now),
+            _ => true,
+        };
         range
+            .filter(free)
             .min_by(|&a, &b| {
                 let far = |i: usize| {
                     let c = self.rect(i).center();
@@ -231,16 +269,16 @@ impl Shell {
                 });
             }
             Phase::Move => {
-                let (slots, origin) = (self.strip.slots, self.strip.origin);
+                let (slots, origin) = (self.strip.slots.clone(), self.strip.origin);
                 let pinned = self.view.tabs[index].pinned;
                 if let Some(moving) = &mut self.strip.drag {
                     moving.at = drag.at;
-                    let size = slots.rect(index);
+                    let size = if pinned { slots.tile } else { slots.size };
                     let center = point(
-                        drag.at.x - moving.grab.x + size.w / 2.0 - origin.x,
-                        drag.at.y - moving.grab.y + size.h / 2.0 - origin.y,
+                        drag.at.x - moving.grab.x + size.x / 2.0 - origin.x,
+                        drag.at.y - moving.grab.y + size.y / 2.0 - origin.y,
                     );
-                    moving.to = slots.nearest(center, pinned);
+                    moving.to = slots.nearest(center, pinned, moving.to);
                 }
                 self.scroll_at_edge(drag.at, cx);
             }
@@ -249,7 +287,9 @@ impl Shell {
                     && moving.to != index
                 {
                     // Shown at once, confirmed by the next snapshot.
-                    let item = self.view.tabs.remove(index);
+                    let group = self.lands_in(&self.view.tabs[index], moving.to);
+                    let mut item = self.view.tabs.remove(index);
+                    item.group = group;
                     let to = moving.to.min(self.view.tabs.len());
                     self.view.tabs.insert(to, item);
                     self.send(Command::Move(tab, to));
@@ -308,8 +348,13 @@ impl Shell {
         let pinned = self.view.tabs.iter().filter(|t| t.pinned).count();
         let badge = if self.view.private { 84.0 } else { 0.0 };
         let room = (area.w - START - 34.0 - 48.0 - badge - captions).max(NARROW);
-        let others = (count - pinned).max(1) as f32;
-        let fair = (room - pinned as f32 * (PINNED + SEAM)) / others - SEAM;
+        let dragged = self.strip.drag.map(|d| d.id);
+        let mut heads = self.heads(ui, &self.order(), dragged);
+        let names: f32 = heads.iter().map(|h| h.length + SEAM).sum();
+        let shut = heads.iter().filter(|h| h.group.collapsed);
+        let shut: usize = shut.map(|h| h.count).sum();
+        let others = (count - pinned - shut).max(1) as f32;
+        let fair = (room - names - pinned as f32 * (PINNED + SEAM)) / others - SEAM;
         let fair = fair.clamp(NARROW, WIDE);
         if ui.pointer().is_none_or(|p| !area.contains(p)) {
             self.strip.keep = None;
@@ -317,7 +362,8 @@ impl Shell {
         let width = self.strip.keep.map_or(fair, |keep| keep.min(fair));
         self.strip.width = width;
         let slots = Slots::horizontal(pinned, count, width, m.tab, area.h - m.tab);
-        self.strip.slots = slots;
+        let slots = slots.with_groups(&mut heads);
+        self.strip.slots = slots.clone();
         self.strip.origin = point(START - ui.scroll_position(SCROLL), area.y);
         // The button follows the last tab. The list itself always has all the room, so
         // its size does not change while tabs move.
@@ -346,7 +392,7 @@ impl Shell {
                     .children(|ui| {
                         ui.stack()
                             .size(slots.total(), area.h)
-                            .children(|ui| self.tabs(ui, Shape::Strip, room));
+                            .children(|ui| self.tabs(ui, Shape::Strip, room, &heads));
                     });
                 ui.spacer().h(FILL).done();
                 if self.view.private {
@@ -385,17 +431,21 @@ impl Shell {
     }
 
     /// Builds the visible tabs into their slots.
-    fn tabs(&mut self, ui: &mut View, shape: Shape, view: f32) {
+    fn tabs(&mut self, ui: &mut View, shape: Shape, view: f32, heads: &[Head]) {
         self.ghosts(ui, shape);
         let placed = self.arrange(ui, shape, view);
         self.mark(ui, &placed);
-        for p in placed {
+        for &p in &placed {
             self.tab(ui, &self.view.tabs[p.index], p);
+        }
+        if !heads.is_empty() {
+            let seen: Vec<(usize, Rect)> = placed.iter().map(|p| (p.place, p.seen)).collect();
+            self.group_heads(ui, heads, self.strip.slots.lead, &seen);
         }
     }
 
     fn arrange(&self, ui: &mut View, shape: Shape, view: f32) -> Vec<Placed> {
-        let slots = self.strip.slots;
+        let slots = &self.strip.slots;
         let scroll = ui.scroll_position(SCROLL);
         let order = self.order();
         let ready = self.strip.ready;
@@ -412,6 +462,9 @@ impl Shell {
             let moving = self.strip.drag.filter(|d| d.id == tab.id);
             // Long lists only build what can be seen, plus what must keep its state.
             let near = end > scroll - view * 0.5 && start < scroll + view * 1.5;
+            if slots.cell(place).is_some_and(|c| c.hidden) && moving.is_none() {
+                continue;
+            }
             if !near && !active && moving.is_none() && !ui.focused(id(tab.id)) {
                 continue;
             }
@@ -800,11 +853,13 @@ impl Shell {
         let inner = (width - 12.0).max(0.0);
         let count = self.view.tabs.len();
         let pinned = self.view.tabs.iter().filter(|t| t.pinned).count();
-        let slots = Slots::sidebar(pinned, count, inner, m.row);
+        let dragged = self.strip.drag.map(|d| d.id);
+        let mut heads = self.heads(ui, &self.order(), dragged);
+        let slots = Slots::sidebar(pinned, count, inner, m.row).with_groups(&mut heads);
         let head = m.row + 8.0;
         let foot = crate::sidebar::foot(&m, rail, self.frame.side.h);
         let view = (height - head - foot).max(0.0);
-        self.strip.slots = slots;
+        self.strip.slots = slots.clone();
         self.strip.origin = point(x + 6.0, area.bottom() + head - ui.scroll_position(SCROLL));
         ui.column()
             .id(SIDEBAR)
@@ -840,7 +895,7 @@ impl Shell {
                                     .fill(c.line)
                                     .done();
                             }
-                            self.tabs(ui, Shape::Row, view);
+                            self.tabs(ui, Shape::Row, view, &heads);
                         });
                     });
                 self.foot(ui, rail, slots.total() > view);
@@ -928,9 +983,9 @@ mod tests {
         assert_eq!(s.rect(2), rect(76.0, 0.0, 100.0, 32.0));
         assert_eq!(s.total(), 382.0);
         // A tab never leaves its own part of the strip.
-        assert_eq!(s.nearest(point(0.0, 16.0), false), 2);
-        assert_eq!(s.nearest(point(1000.0, 16.0), true), 1);
-        assert_eq!(s.nearest(point(230.0, 16.0), false), 3);
+        assert_eq!(s.nearest(point(0.0, 16.0), false, 2), 2);
+        assert_eq!(s.nearest(point(1000.0, 16.0), true, 0), 1);
+        assert_eq!(s.nearest(point(230.0, 16.0), false, 2), 3);
     }
 
     #[test]

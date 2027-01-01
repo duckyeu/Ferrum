@@ -258,6 +258,7 @@ impl Shell {
                 ));
             }
         }
+        self.group_items(tab, &mut items);
         items.push(Item::Line);
         let others: Rc<[TabId]> = self
             .view

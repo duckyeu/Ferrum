@@ -5,9 +5,9 @@ use crate::menu::Dialog;
 use crate::tabs;
 use crate::theme::System;
 use ferrum_contract::{
-    Accent, Bookmark, ClearData, ClosedTab, Command, DAY, FindState, History, Icon, Layout,
-    Lifecycle, Metrics, Motion, Page, PageAction, PageMenu, PageVisit, Reading, Sample, Security,
-    Settings, Site, Snapshot, Tab, TabId, Theme,
+    Accent, Bookmark, ClearData, ClosedTab, Command, DAY, FindState, Group, GroupColor, GroupId,
+    History, Icon, Layout, Lifecycle, Metrics, Motion, Page, PageAction, PageMenu, PageVisit,
+    Reading, Sample, Security, Settings, Site, Snapshot, Tab, TabId, Theme,
 };
 use ferrum_ui::Id;
 use ferrum_ui::color::Color;
@@ -488,13 +488,14 @@ fn a_tab_menu_offers_what_the_tab_can_do() {
             "Duplicate tab",
             "Mute tab",
             "Put tab to sleep…",
+            "Add to new group…",
             "Close tab",
             "Close other tabs",
             "Close tabs to the right"
         ]
     );
     // "Close other tabs" spares the pinned one.
-    let index = 6;
+    let index = 7;
     b.click(MENU.with(index + 1));
     assert_eq!(
         b.take(),
@@ -629,6 +630,129 @@ fn the_shield_counts_and_protection_has_an_exception_per_site() {
     assert_eq!(count, "2 tracker requests blocked");
     b.key(Key::plain(vk::RETURN));
     assert_eq!(b.take(), [Command::ToggleProtection]);
+}
+
+fn grouped(layout: Layout, collapsed: bool) -> Snapshot {
+    let mut view = four();
+    let id = GroupId(1);
+    view.active = TabId(4);
+    view.settings.layout = layout;
+    view.tabs[1].group = Some(id);
+    view.tabs[2].group = Some(id);
+    view.groups = vec![Group {
+        id,
+        name: "Work".into(),
+        color: GroupColor::Green,
+        collapsed,
+    }]
+    .into();
+    view
+}
+
+#[test]
+fn a_group_has_a_name_among_its_tabs_and_can_hide_them() {
+    let head = crate::groups::id(GroupId(1));
+    for layout in [Layout::Horizontal, Layout::Left, Layout::Right] {
+        let mut b = Bench::new(grouped(layout, false));
+        b.activate();
+        let along = |r: Rect| {
+            if layout == Layout::Horizontal {
+                r.x
+            } else {
+                r.y
+            }
+        };
+        let tab = |b: &Bench, id| along(b.rect(tabs::id(TabId(id))));
+        assert!(tab(&b, 1) < along(b.rect(head)) && along(b.rect(head)) < tab(&b, 2));
+        let before = tab(&b, 4);
+        b.click(head);
+        let sent = b.take();
+        let [Command::EditGroup(group)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert!(group.collapsed);
+        let next = grouped(layout, true);
+        b.show(|v| *v = next);
+        assert!(!b.has(tabs::id(TabId(2))) && !b.has(tabs::id(TabId(3))));
+        if layout != Layout::Horizontal {
+            assert!(tab(&b, 4) < before);
+        }
+    }
+}
+
+#[test]
+fn a_tab_is_dragged_into_a_group_and_past_a_collapsed_one() {
+    let mut b = Bench::new(grouped(Layout::Left, false));
+    b.activate();
+    let drag = |b: &mut Bench, from: TabId, to: f32| {
+        let at = b.rect(tabs::id(from)).center();
+        b.rt.pointer_down(at, Button::Left, 1, false);
+        b.rt.pointer_moved(point(at.x, (at.y + to) / 2.0));
+        b.settle();
+        b.rt.pointer_moved(point(at.x, to));
+        b.settle();
+        b.rt.pointer_up(point(at.x, to), Button::Left);
+        b.settle();
+        b.take()
+    };
+    let second = b.rect(tabs::id(TabId(3))).center().y;
+    let sent = drag(&mut b, TabId(4), second);
+    assert!(sent.contains(&Command::Move(TabId(4), 2)), "{sent:?}");
+    assert_eq!(b.rt.app.view.tabs[2].group, Some(GroupId(1)));
+
+    let mut b = Bench::new(grouped(Layout::Left, true));
+    b.activate();
+    let first = b.rect(tabs::id(TabId(1))).center().y;
+    let sent = drag(&mut b, TabId(4), first + 20.0);
+    assert!(sent.contains(&Command::Move(TabId(4), 1)), "{sent:?}");
+    assert_eq!(b.rt.app.view.tabs[1].group, None);
+}
+
+#[test]
+fn groups_are_made_and_changed_from_menus() {
+    let mut b = Bench::new(grouped(Layout::Horizontal, false));
+    b.activate();
+    let labels = |b: &Bench| -> Vec<String> {
+        let items = &b.rt.app.menu.as_ref().unwrap().items;
+        let name = |i: &crate::menu::Item| match i {
+            crate::menu::Item::Entry { label, .. } => Some(label.clone()),
+            _ => None,
+        };
+        items.iter().filter_map(name).collect()
+    };
+    let open = |b: &mut Bench, id| {
+        let at = b.rect(id).center();
+        b.press(at, Button::Right);
+    };
+    open(&mut b, tabs::id(TabId(1)));
+    assert!(labels(&b).contains(&"Add to “Work”".to_owned()));
+    b.key(Key::plain(vk::ESCAPE));
+    open(&mut b, tabs::id(TabId(2)));
+    assert!(labels(&b).contains(&"Remove from group".to_owned()));
+    b.key(Key::plain(vk::ESCAPE));
+    open(&mut b, crate::groups::id(GroupId(1)));
+    assert_eq!(
+        labels(&b),
+        [
+            "Hide tabs",
+            "Name and colour…",
+            "Move group left",
+            "Move group right",
+            "Ungroup tabs",
+            "Close 2 tabs"
+        ]
+    );
+    b.key(Key::plain(u32::from(b'N')));
+    b.key(Key::plain(vk::RETURN));
+    b.take();
+    b.write("Work more");
+    b.click(Id::new("swatch").with(4));
+    b.click(crate::form::FORM.with(2));
+    let sent = b.take();
+    let [Command::EditGroup(group)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!((&*group.name, group.color), ("Work more", GroupColor::Red));
 }
 
 #[test]

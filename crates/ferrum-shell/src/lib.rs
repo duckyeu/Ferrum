@@ -6,6 +6,7 @@
 mod app;
 mod filter;
 mod form;
+mod groups;
 mod menu;
 mod omnibox;
 mod overlay;

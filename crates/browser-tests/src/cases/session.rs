@@ -1,6 +1,6 @@
 //! Tab layouts, what a profile keeps, and what must not be kept.
 use crate::Test;
-use crate::browser::{Browser, CTRL_SHIFT, Mouse, wait};
+use crate::browser::{Browser, CTRL, CTRL_SHIFT, Mouse, wait};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[track_caller]
@@ -162,4 +162,46 @@ pub fn storage(test: &Test) {
         .filter(|name| name.to_string_lossy().starts_with("ferrum-private-"))
         .collect();
     assert!(left.is_empty(), "a private window left {left:?}");
+}
+
+/// Groups are made from the menu of a tab, hide their tabs and survive a restart.
+pub fn groups(test: &Test) {
+    let b = test.browser(&["--profile", "test"]);
+    b.open(&test.site.url("/one"), "First rendered");
+    for (path, title) in [("/two", "Second rendered"), ("/words", "Words")] {
+        b.key(VK_T, CTRL);
+        b.wait_page("New tab");
+        b.open(&test.site.url(path), title);
+    }
+    b.click_tab("First rendered", Mouse::Right);
+    b.click_named("Add to new group…");
+    b.write("form.name", "Work");
+    b.click_named("Green");
+    test.picture(&b, "form");
+    b.click_named("Save");
+    b.need_named("Group Work, 1 tab");
+    b.click_tab("Second rendered", Mouse::Right);
+    b.click_named("Add to “Work”");
+    b.need_named("Group Work, 2 tabs");
+    test.picture(&b, "open");
+    b.click("tab-group");
+    b.wait_tabs(1);
+    test.picture(&b, "hidden");
+    b.key(VK_TAB, CTRL);
+    b.wait_page("Words");
+    b.stop();
+
+    let b = test.browser(&["--profile", "test"]);
+    b.wait_page("Words");
+    b.need_named("Group Work, 2 tabs");
+    b.wait_tabs(1);
+    b.key(VK_OEM_COMMA, CTRL_SHIFT);
+    b.need_named("Collapse sidebar");
+    test.picture(&b, "sidebar hidden");
+    b.click("tab-group");
+    b.wait_tabs(3);
+    b.click_tab("Second rendered", Mouse::Left);
+    b.wait_page("Second rendered");
+    test.picture(&b, "sidebar");
+    b.stop();
 }

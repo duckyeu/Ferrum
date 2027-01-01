@@ -24,6 +24,7 @@ pub const ALL: &[Case] = &[
     ("session-layouts", session::layouts),
     ("session-restore", session::restore),
     ("session-settings", session::settings),
+    ("session-groups", session::groups),
     ("session-storage", session::storage),
     ("library-files", library::files),
     ("library-clear", library::clear),

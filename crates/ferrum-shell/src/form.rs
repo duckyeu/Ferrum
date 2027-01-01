@@ -3,7 +3,7 @@
 use crate::app::{Msg, Shell};
 use crate::theme::{BODY, HEADING, SMALL};
 use crate::widgets::{View, button, field_style, switch};
-use ferrum_contract::{Bookmark, ClearData, Command, Link};
+use ferrum_contract::{Bookmark, ClearData, Command, Group, GroupColor, Link, TabId};
 use ferrum_core::bangs;
 use ferrum_core::navigation::{Intent, understand};
 use ferrum_core::privacy::dns_server;
@@ -40,6 +40,8 @@ pub enum Subject {
     Search(String),
     /// A shortcut on the new tab page that is changed, or a new one.
     Shortcut(Option<Link>),
+    /// A group, or a new one that starts with a tab.
+    Group(Option<TabId>, Group),
 }
 
 pub struct Choice {
@@ -79,6 +81,7 @@ impl Form {
                 add("Folder", "form.folder", &b.folder);
             }
             Subject::Dns(server) => add("Address", "form.address", server),
+            Subject::Group(_, group) => add("Name", "form.name", &group.name),
             Subject::Search(template) => add("Address", "form.address", template),
             Subject::Shortcut(link) => {
                 let link = link.clone().unwrap_or_default();
@@ -116,9 +119,17 @@ impl Form {
             Subject::Bookmark(_) => "Edit bookmark",
             Subject::ClearData => "Clear browsing data",
             Subject::Search(_) => "Your search engine",
+            Subject::Group(None, _) => "Name and colour",
+            Subject::Group(Some(_), _) => "New group",
             Subject::Shortcut(None) => "Add shortcut",
             Subject::Shortcut(Some(_)) => "Edit shortcut",
             Subject::Dns(_) => "Your DNS server",
+        }
+    }
+
+    pub fn paint(&mut self, color: GroupColor) {
+        if let Subject::Group(_, group) = &mut self.subject {
+            group.color = color;
         }
     }
 
@@ -156,6 +167,15 @@ impl Form {
             Subject::Dns(_) => dns_server(self.text(0))
                 .map(Command::SetDns)
                 .ok_or("Enter an address that starts with https."),
+            Subject::Group(Some(tab), group) => Ok(Command::NewGroup {
+                tab: *tab,
+                name: self.text(0).into(),
+                color: group.color,
+            }),
+            Subject::Group(None, group) => Ok(Command::EditGroup(Group {
+                name: self.text(0).into(),
+                ..group.clone()
+            })),
             Subject::Search(_) => bangs::custom(self.text(0))
                 .map(Command::SetSearch)
                 .ok_or("Enter a web address with %s behind the name of the server."),
@@ -298,6 +318,9 @@ impl Shell {
                                         .done();
                                 });
                         });
+                    }
+                    if let Subject::Group(_, group) = &form.subject {
+                        self.swatches(ui, group.color);
                     }
                     for (i, item) in form.choices.iter().enumerate() {
                         ui.row().min_h(40.0).gap(14.0).children(|ui| {

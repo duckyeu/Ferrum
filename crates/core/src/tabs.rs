@@ -3,7 +3,7 @@
 use crate::{
     bangs,
     bookmarks::{self, MAX_BOOKMARKS},
-    history,
+    groups, history,
     navigation::{
         Destination, WebUrl, bare_host, clean_title, host, internal_page, internal_url, origin,
         resolve,
@@ -15,8 +15,8 @@ use crate::{
 };
 use ferrum_contract::{
     Bookmark, ClearData, ClosedTab, Command, DAY, Download, DownloadAction, DownloadId, FindState,
-    History, Icon, Layout, Lifecycle, Link, Page, PageAction, PageVisit, Panel, SearchEngine,
-    SecureDns, Security, Settings, Snapshot, Tab, TabId,
+    Group, History, Icon, Layout, Lifecycle, Link, Page, PageAction, PageVisit, Panel,
+    SearchEngine, SecureDns, Security, Settings, Snapshot, Tab, TabId,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -292,12 +292,14 @@ impl Tabs {
         };
         let mut selected = None;
         if !private && tabs.view.settings.restore_session {
+            tabs.view.groups = data.groups.into();
             for (index, item) in data.tabs.into_iter().take(MAX_TABS).enumerate() {
                 let id = tabs.insert(item);
                 if index == data.active {
                     selected = Some(id);
                 }
             }
+            groups::repair(&mut tabs.view);
         }
         if tabs.view.tabs.is_empty() {
             tabs.insert(SavedTab::default());
@@ -364,6 +366,14 @@ impl Tabs {
         self.view.tabs.iter().position(|t| t.id == id)
     }
 
+    /// Tabs outside of collapsed groups. The selected one is always among them.
+    fn shown(&self) -> Vec<TabId> {
+        let tabs = self.view.tabs.iter();
+        tabs.filter(|t| !groups::hidden(&self.view, t))
+            .map(|t| t.id)
+            .collect()
+    }
+
     /// Adds a tab at the end.
     fn insert(&mut self, item: SavedTab) -> TabId {
         self.insert_at(item, usize::MAX)
@@ -404,6 +414,7 @@ impl Tabs {
             local
         };
         tab.pinned = item.pinned;
+        tab.group = item.group;
         tab.muted = item.muted;
         let pinned = self.view.tabs.partition_point(|t| t.pinned);
         let index = if tab.pinned {
@@ -416,10 +427,29 @@ impl Tabs {
         id
     }
 
+    /// A tab next to another one belongs to its group, unless it comes back to its own.
+    fn insert_next(&mut self, mut item: SavedTab, index: usize) -> TabId {
+        let own = item.group.take();
+        let own = own.filter(|id| self.view.groups.iter().any(|g| g.id == *id));
+        let before = index.checked_sub(1).and_then(|i| self.view.tabs.get(i));
+        let beside = before.and_then(|t| t.group);
+        let id = self.insert_at(item, index);
+        if let Some(i) = self.index(id)
+            && !self.view.tabs[i].pinned
+        {
+            self.view.tabs[i].group = beside;
+            if own.is_some() {
+                groups::assign(&mut self.view, id, own);
+            }
+        }
+        id
+    }
+
     fn saved(&self, tab: &Tab) -> Option<SavedTab> {
         let mut saved = SavedTab {
             pinned: tab.pinned,
             muted: tab.muted,
+            group: tab.group,
             ..Default::default()
         };
         if let Some(url) = internal_url(tab.page) {
@@ -455,6 +485,7 @@ impl Tabs {
         data.unprotected = self.unprotected.iter().cloned().collect();
         data.unprotected.sort_unstable();
         if data.settings.restore_session {
+            data.groups = self.view.groups.to_vec();
             for tab in &self.view.tabs {
                 if tab.id == self.active() {
                     data.active = data.tabs.len();
@@ -477,6 +508,11 @@ impl Tabs {
             }
         }
         self.view.active = id;
+        if groups::hidden(&self.view, &self.view.tabs[index])
+            && let Some(group) = self.view.tabs[index].group
+        {
+            groups::edit(&mut self.view, group, |g| g.collapsed = false);
+        }
         let tab = &mut self.view.tabs[index];
         tab.lifecycle = match tab.lifecycle {
             Lifecycle::Discarded | Lifecycle::Restoring => Lifecycle::Restoring,
@@ -541,7 +577,7 @@ impl Tabs {
             return Effect::None;
         }
         let next = self.index(self.active()).map_or(usize::MAX, |i| i + 1);
-        let id = self.insert_at(item, next);
+        let id = self.insert_next(item, next);
         self.select(id);
         if self.tab(id).is_some_and(|t| t.page == Page::NewTab) {
             Effect::FocusAddress
@@ -565,6 +601,7 @@ impl Tabs {
             let tab = &mut self.view.tabs[index];
             let mut replacement = native(tab.id, page);
             replacement.pinned = tab.pinned;
+            replacement.group = tab.group;
             *tab = replacement;
             self.dirty = true;
         } else {
@@ -584,7 +621,7 @@ impl Tabs {
         if background {
             if self.view.tabs.len() < MAX_TABS {
                 // A link opened in the background is lazy until selected.
-                let id = self.insert_at(item, self.next_place());
+                let id = self.insert_next(item, self.next_place());
                 self.last_child = Some(id);
             }
             Effect::None
@@ -714,7 +751,32 @@ impl Tabs {
         } else {
             to.clamp(boundary, self.view.tabs.len())
         };
+        tab.group = if tab.pinned {
+            None
+        } else {
+            groups::landing(self.view.tabs.iter(), target, tab.group)
+        };
         self.view.tabs.insert(target, tab);
+        groups::repair(&mut self.view);
+        self.dirty = true;
+    }
+
+    fn edit_group(&mut self, to: Group) {
+        let inside = |t: &Tab| t.group == Some(to.id);
+        if to.collapsed && self.view.selected().is_some_and(inside) {
+            let index = self.view.tabs.iter().position(inside).unwrap_or(0);
+            let Some(next) = groups::nearest(&self.view, index, Some(to.id)) else {
+                self.set_status("There is no other tab to show.");
+                return;
+            };
+            self.select(next);
+        }
+        groups::edit(&mut self.view, to.id, |group| {
+            *group = Group {
+                name: groups::clean_name(&to.name),
+                ..to
+            };
+        });
         self.dirty = true;
     }
 
@@ -735,8 +797,10 @@ impl Tabs {
             self.insert(SavedTab::default());
         }
         if self.view.active == id {
-            self.select(self.view.tabs[index.min(self.view.tabs.len() - 1)].id);
+            let next = groups::nearest(&self.view, index, None);
+            self.select(next.unwrap_or(self.view.tabs[0].id));
         }
+        groups::repair(&mut self.view);
         self.dirty = true;
     }
 
@@ -804,6 +868,7 @@ impl Tabs {
         *tab = Tab {
             id,
             pinned: tab.pinned,
+            group: tab.group,
             lifecycle: if id == self.view.active {
                 Lifecycle::Active
             } else {
@@ -1011,15 +1076,17 @@ impl Tabs {
             Open(page) => return self.open_native(page),
             Select(id) => { self.select(id); return Effect::FocusContent; }
             Cycle(step) => {
-                let len = self.view.tabs.len() as i64;
-                let index = (self.index(active).unwrap_or(0) as i64 + i64::from(step)).rem_euclid(len);
-                self.select(self.view.tabs[index as usize].id);
+                let shown = self.shown();
+                let index = shown.iter().position(|id| *id == active).unwrap_or(0) as i64;
+                let index = (index + i64::from(step)).rem_euclid(shown.len() as i64);
+                self.select(shown[index as usize]);
                 return Effect::FocusContent;
             }
             SelectIndex(index) => {
-                let idx = if index == usize::MAX { self.view.tabs.len() - 1 } else { index };
-                if let Some(tab) = self.view.tabs.get(idx) {
-                    self.select(tab.id);
+                let shown = self.shown();
+                let idx = if index == usize::MAX { shown.len() - 1 } else { index };
+                if let Some(id) = shown.get(idx) {
+                    self.select(*id);
                     return Effect::FocusContent;
                 }
             }
@@ -1043,6 +1110,30 @@ impl Tabs {
                 } else {
                     self.set_status("A search address needs %s behind the name of the server.");
                 }
+            }
+            NewGroup { tab, name, color } => {
+                if !groups::create(&mut self.view, tab, &name, color) {
+                    self.set_status("There are too many groups already.");
+                }
+                self.dirty = true;
+            }
+            SetGroup(tab, group) => {
+                groups::assign(&mut self.view, tab, group);
+                // The selected tab is always visible.
+                self.select(active);
+                return Effect::None;
+            }
+            EditGroup(group) => self.edit_group(group),
+            MoveGroup { id, forward } => {
+                groups::shift(&mut self.view, id, forward);
+                self.dirty = true;
+            }
+            Ungroup(id) => {
+                for tab in &mut self.view.tabs {
+                    tab.group = tab.group.filter(|g| *g != id);
+                }
+                groups::repair(&mut self.view);
+                self.dirty = true;
             }
             PinSite { old, site } => self.pin_site(old, site),
             UnpinSite(url) => {

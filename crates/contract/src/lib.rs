@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod downloads;
+mod groups;
 mod library;
 mod page;
 mod privacy;
 mod shortcuts;
 pub use downloads::{Download, DownloadAction, DownloadId, DownloadState};
+pub use groups::*;
 pub use library::*;
 pub use page::{Media, PageAction, PageMenu};
 pub use privacy::*;
@@ -209,6 +211,7 @@ pub struct Tab {
     pub blocked: u32,
     /// The user turned the protection off for this site.
     pub unprotected: bool,
+    pub group: Option<GroupId>,
     /// Downloads that this page started and that still run.
     pub transfers: u32,
     /// The page fills the screen, for example with a video.
@@ -260,6 +263,7 @@ pub struct Snapshot {
     pub profile: String,
     pub private: bool,
     pub can_reopen: bool,
+    pub groups: Arc<[Group]>,
     /// Closed tabs that can be opened again, newest first.
     pub closed: Arc<[ClosedTab]>,
     /// Address of the user's own search engine with `%s` for the words, or nothing.
@@ -386,4 +390,21 @@ pub enum Command {
         site: Link,
     },
     UnpinSite(String),
+    /// Starts a group with this tab.
+    NewGroup {
+        tab: TabId,
+        name: String,
+        color: GroupColor,
+    },
+    /// Puts a tab into a group, or takes it out of its own.
+    SetGroup(TabId, Option<GroupId>),
+    /// Changes name, colour or whether it is collapsed.
+    EditGroup(Group),
+    /// Moves a whole group past its neighbour.
+    MoveGroup {
+        id: GroupId,
+        forward: bool,
+    },
+    /// The tabs stay.
+    Ungroup(GroupId),
 }

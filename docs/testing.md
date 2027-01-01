@@ -17,7 +17,9 @@ cargo run -p browser-tests -- --keep             keeps pictures of every step
 | engine | The offline probe renders, finds text and exits. Every renderer has a restricted token at low or untrusted integrity, and no child process gets a switch that weakens Chromium |
 | pages | Mouse input, back and forward, reload, bookmarks, redirects, links and popups as tabs, failed loads, websites that cannot open Ferrum's own pages |
 | keyboard | Shortcuts from inside a page, the way back into the page, menus, find with counts and options, suggestions and switching to open tabs |
-| session | Every tab layout with a live page, window resizing, lazy session restore, settings, separate profiles, private windows that leave nothing behind |
+| library | Import and export of bookmarks through the dialogs of Windows, clearing data and on exit with a search through every file of the profile, an own search engine, tab search and sites of a new tab |
+| privacy | Refused tracker requests and exceptions, cookies of a framed site, Global Privacy Control, HTTPS first with the way back, an own DNS server, clearing one site |
+| session | Tab groups, every tab layout with a live page, window resizing, lazy session restore, settings, separate profiles, private windows that leave nothing behind |
 | lifecycle | Sleep and waking with measured memory, forms that are never sent twice, pages that keep the window open |
 
 `cargo test --workspace` covers the parts without a browser. Each test of the shell also reads the whole interface through the accessibility consumer, which refuses broken references and controls without a name.

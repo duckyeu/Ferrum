@@ -1,5 +1,6 @@
 use ferrum_contract::{
-    ClearData, Command::*, Layout, Lifecycle::*, Link, Page, SearchEngine, Settings, TabId, Theme,
+    ClearData, Command::*, Group, GroupColor, GroupId, Layout, Lifecycle::*, Link, Page,
+    SearchEngine, Settings, TabId, Theme,
 };
 use ferrum_core::{
     navigation::WebUrl,
@@ -760,4 +761,83 @@ fn shortcuts_of_the_user_come_first_on_a_new_tab() {
     assert_eq!(t.take_save().unwrap().pins.len(), 1);
     t.dispatch(UnpinSite("https://new.test/".into()));
     assert_eq!(shown(&t).len(), 1);
+}
+
+#[test]
+fn groups_survive_a_restart_and_never_hide_the_selected_tab() {
+    let mut t = profile();
+    for name in ["a", "b", "c", "d"] {
+        let url = WebUrl::parse(&format!("https://{name}.test/")).unwrap();
+        t.open_web(url, false);
+    }
+    t.close_confirmed(t.snapshot().tabs[0].id);
+    let ids: Vec<TabId> = t.snapshot().tabs.iter().map(|t| t.id).collect();
+    t.dispatch(NewGroup {
+        tab: ids[1],
+        name: "Work".into(),
+        color: GroupColor::Red,
+    });
+    let id = t.snapshot().groups[0].id;
+    t.dispatch(SetGroup(ids[2], Some(id)));
+    t.dispatch(Select(ids[2]));
+    // A tab opened from a member belongs to the group.
+    t.open_web(WebUrl::parse("https://child.test/").unwrap(), true);
+    let inside = |t: &Tabs| -> Vec<bool> {
+        let tabs = t.snapshot().tabs.iter();
+        tabs.map(|t| t.group.is_some()).collect()
+    };
+    assert_eq!(inside(&t), [false, true, true, true, false]);
+    let shut = Group {
+        collapsed: true,
+        ..t.snapshot().groups[0].clone()
+    };
+    t.dispatch(EditGroup(shut.clone()));
+    assert_eq!(t.active(), ids[0], "the nearest tab outside");
+    t.dispatch(Cycle(1));
+    assert_eq!(t.active(), ids[3], "hidden tabs are skipped");
+    t.dispatch(SelectIndex(1));
+    assert_eq!(t.active(), ids[3]);
+
+    let bytes = serde_json::to_vec(&t.take_save().unwrap()).unwrap();
+    let data = serde_json::from_slice(&bytes).unwrap();
+    let mut t = Tabs::new("primary".into(), false, data);
+    assert_eq!(t.snapshot().groups.to_vec(), vec![shut.clone()]);
+    assert_eq!(inside(&t), [false, true, true, true, false]);
+    // Selecting a hidden tab shows its group.
+    let hidden = t.snapshot().tabs[1].id;
+    t.dispatch(Select(hidden));
+    assert!(!t.snapshot().groups[0].collapsed);
+    // A closed member comes back to its group.
+    t.close_confirmed(hidden);
+    t.dispatch(SelectIndex(0));
+    t.dispatch(Reopen);
+    assert_eq!(inside(&t), [false, true, true, true, false]);
+    for _ in 0..3 {
+        let id = t.snapshot().tabs[1].id;
+        t.close_confirmed(id);
+    }
+    assert!(t.snapshot().groups.is_empty());
+    let none = GroupId(99);
+    t.dispatch(SetGroup(t.active(), Some(none)));
+    assert!(t.snapshot().selected().unwrap().group.is_none());
+}
+
+#[test]
+fn a_group_stays_open_when_nothing_else_could_be_shown() {
+    let mut t = profile();
+    t.dispatch(NewGroup {
+        tab: t.active(),
+        name: String::new(),
+        color: GroupColor::Blue,
+    });
+    let shut = Group {
+        collapsed: true,
+        ..t.snapshot().groups[0].clone()
+    };
+    t.dispatch(EditGroup(shut));
+    assert!(!t.snapshot().groups[0].collapsed);
+    assert!(t.snapshot().status.is_some());
+    // A pinned tab leaves its group.
+    t.dispatch(TogglePin(t.active()));
+    assert!(t.snapshot().groups.is_empty());
 }
