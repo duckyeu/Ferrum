@@ -211,6 +211,15 @@ fn a_real_window_reports_its_parts_and_survives_resizing() {
     let (client, scale) = window.client();
     assert!(client.w > 300.0 && client.h > 200.0);
 
+    // Before any resize, Windows must not have a title bar of its own above ours.
+    let (mut outer, mut origin) = (RECT::default(), [POINT::default()]);
+    // SAFETY: The outputs are live locals.
+    unsafe {
+        GetWindowRect(hwnd, &mut outer).unwrap();
+        windows::Win32::Graphics::Gdi::MapWindowPoints(Some(hwnd), None, &mut origin);
+    }
+    assert_eq!(origin[0].y, outer.top, "Windows draws a second title bar");
+
     // Snap Layouts need Windows to see real caption buttons.
     let hit = |x: f32, y: f32| {
         let mut p = POINT {

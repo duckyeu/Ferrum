@@ -302,6 +302,13 @@ impl<A: App> Host<A> {
             .replace(Some(Adapter::new(hwnd, false, actions)));
         self.rt.borrow_mut().set_clipboard_window(hwnd.0 as isize);
         self.decorate();
+        // Windows sizes a new window with its own title bar, and asks for the frame that
+        // replaces it only when told that the frame changed.
+        // SAFETY: Changes this thread's own window.
+        unsafe {
+            let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(hwnd, None, 0, 0, 0, 0, keep | SWP_FRAMECHANGED)?;
+        }
         self.stage.replace(Some(self.build_stage()?));
         self.measure();
         self.render();
