@@ -24,7 +24,7 @@ function Write-RustNotices($Metadata, [string]$Stage) {
                 if (!$revision) { continue }
                 $vcs = Get-Content -Raw -LiteralPath "$dir\.cargo_vcs_info.json" | ConvertFrom-Json
                 if ($revision.Value -cne $vcs.git.sha1 -or $pkg.repository -cne $source.repository -or
-                    $pkg.license -notin 'MIT OR Apache-2.0','Apache-2.0 OR MIT' -or
+                    $pkg.license -notin 'MIT OR Apache-2.0','Apache-2.0 OR MIT','MIT/Apache-2.0' -or
                     $source.file -notmatch '^[A-Za-z0-9_-]+-MIT\.txt$') {
                     throw "Review license provenance for $label."
                 }

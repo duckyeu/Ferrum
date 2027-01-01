@@ -21,8 +21,9 @@ pub enum Tools {
 
 struct Open {
     key: Key,
-    window: isize,
+    window: Option<isize>,
     browser: Option<Browser>,
+    closing: bool,
 }
 
 thread_local! {
@@ -33,14 +34,14 @@ thread_local! {
 fn browser_in(window: HWND) -> Option<Browser> {
     OPEN.with_borrow(|all| {
         all.iter()
-            .find(|o| o.window == window as isize)?
+            .find(|o| o.window == Some(window as isize))?
             .browser
             .clone()
     })
 }
 
 fn window_for(key: Key) -> Option<HWND> {
-    OPEN.with_borrow(|all| Some(all.iter().find(|o| o.key == key)?.window as HWND))
+    OPEN.with_borrow(|all| Some(all.iter().find(|o| o.key == key && !o.closing)?.window? as HWND))
 }
 
 /// Shows the tools for a page or for a place on it. Chromium itself would open a window
@@ -57,12 +58,18 @@ pub fn show(host: &BrowserHost, target: Target, at: Option<Point>) {
         }
         return;
     }
+    // The old instance can still be waiting for OnBeforeClose. Do not let
+    // its callback destroy a new window for the same tab generation.
+    if OPEN.with_borrow(|all| all.iter().any(|o| o.key == target.key)) {
+        return;
+    }
     let Some(window) = create() else { return };
     OPEN.with_borrow_mut(|all| {
         all.push(Open {
             key: target.key,
-            window: window as isize,
+            window: Some(window as isize),
             browser: None,
+            closing: false,
         });
     });
     let mut area = Default::default();
@@ -91,8 +98,14 @@ pub fn show(host: &BrowserHost, target: Target, at: Option<Point>) {
 
 /// Starts to close every window. Returns true if there is none.
 pub fn close_all() -> bool {
-    let all: Vec<Option<Browser>> =
-        OPEN.with_borrow(|all| all.iter().map(|o| o.browser.clone()).collect());
+    let all: Vec<Option<Browser>> = OPEN.with_borrow_mut(|all| {
+        all.iter_mut()
+            .map(|o| {
+                o.closing = true;
+                o.browser.clone()
+            })
+            .collect()
+    });
     for host in all.iter().flatten().filter_map(|b| b.host()) {
         host.close_browser(1);
     }
@@ -102,14 +115,19 @@ pub fn close_all() -> bool {
 /// Removes a window. Chromium has let go of it, or does so when its parent is gone.
 pub fn finish(event: Tools) {
     let window = match event {
-        Tools::Ready(key) => window_for(key),
+        Tools::Ready(key) => OPEN.with_borrow_mut(|all| {
+            let open = all.iter_mut().find(|o| o.key == key)?;
+            open.closing = true;
+            open.window.take().map(|handle| handle as HWND)
+        }),
         Tools::Closed(key) => OPEN.with_borrow_mut(|all| {
             let index = all.iter().position(|o| o.key == key)?;
-            Some(all.swap_remove(index).window as HWND)
+            all.swap_remove(index).window.map(|handle| handle as HWND)
         }),
     };
     if let Some(window) = window {
-        // SAFETY: Destroys a window of this thread. A second call fails without effect.
+        // SAFETY: The first close notification consumed this thread's HWND.
+        // Windows may reuse its numerical value before the next notification.
         unsafe { DestroyWindow(window) };
     }
 }
@@ -180,8 +198,24 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wp: WPARAM, lp: 
         WM_CLOSE => {
             if let Some(host) = host() {
                 host.close_browser(0);
+            } else {
+                OPEN.with_borrow_mut(|all| {
+                    if let Some(open) = all.iter_mut().find(|o| o.window == Some(window as isize)) {
+                        open.closing = true;
+                    }
+                });
             }
             0
+        }
+        WM_NCDESTROY => {
+            OPEN.with_borrow_mut(|all| {
+                if let Some(open) = all.iter_mut().find(|o| o.window == Some(window as isize)) {
+                    open.closing = true;
+                    open.window = None;
+                }
+            });
+            // SAFETY: Forward the original Windows message after invalidation.
+            unsafe { DefWindowProcW(window, message, wp, lp) }
         }
         // SAFETY: Forwards the arguments that Windows supplied.
         _ => unsafe { DefWindowProcW(window, message, wp, lp) },
@@ -213,21 +247,25 @@ wrap_life_span_handler! {
         fn on_before_popup(
             &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: i32,
             url: Option<&CefString>, _target_name: Option<&CefString>, _disposition: WindowOpenDisposition,
-            _gesture: i32, _features: Option<&PopupFeatures>, _info: Option<&mut WindowInfo>,
+            gesture: i32, _features: Option<&PopupFeatures>, _info: Option<&mut WindowInfo>,
             _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>,
             _extra: Option<&mut Option<DictionaryValue>>, _no_js_access: Option<&mut i32>,
         ) -> i32 {
-            self.target.open_from_tools(url);
+            if gesture != 0 { self.target.open_from_tools(url); }
             1
         }
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             let Some(browser) = browser else { return };
-            OPEN.with_borrow_mut(|all| {
+            let closing = OPEN.with_borrow_mut(|all| {
                 if let Some(open) = all.iter_mut().find(|o| o.key == self.target.key) {
                     open.browser = Some(browser.clone());
+                    return open.closing;
                 }
+                true
             });
-            if let Some(host) = browser.host() { host.set_focus(1); }
+            if let Some(host) = browser.host() {
+                if closing { host.close_browser(1); } else { host.set_focus(1); }
+            }
         }
         fn do_close(&self, _browser: Option<&mut Browser>) -> i32 {
             self.target.bus.send(Event::Tools(Tools::Ready(self.target.key)));
@@ -278,11 +316,11 @@ wrap_request_handler! {
             _user_gesture: i32, _is_redirect: i32) -> i32 {
             // The window never shows anything but the tools.
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
-            i32::from(!url.starts_with("devtools://") && url != "about:blank")
+            i32::from(!url.starts_with("devtools://devtools/bundled/") && url != "about:blank")
         }
         fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
-            url: Option<&CefString>, _disposition: WindowOpenDisposition, _gesture: i32) -> i32 {
-            self.target.open_from_tools(url);
+            url: Option<&CefString>, _disposition: WindowOpenDisposition, gesture: i32) -> i32 {
+            if gesture != 0 { self.target.open_from_tools(url); }
             1
         }
     }

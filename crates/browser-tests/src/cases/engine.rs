@@ -3,13 +3,19 @@ use crate::browser::wait;
 use crate::{Test, process};
 
 /// Switches that would weaken the browser. None may ever reach a child process.
-const UNSAFE: [&str; 6] = [
+const UNSAFE: &[&str] = &[
     "--no-sandbox",
     "--disable-web-security",
     "--disable-site-isolation-trials",
     "--single-process",
     "--ignore-certificate-errors",
     "--remote-debugging-port",
+    "--remote-debugging-pipe",
+    "--disable-gpu-sandbox",
+    "--ignore-certificate-errors-spki-list",
+    "--allow-running-insecure-content",
+    "--allow-insecure-localhost",
+    "--disable-site-isolation",
 ];
 
 #[track_caller]
@@ -69,7 +75,8 @@ pub fn probe(test: &Test) {
 
 pub fn sandbox(test: &Test) {
     let b = test.browser(&["--profile", "test"]);
-    // A frame of another site gets a process of its own.
+    // Load a second site in the subframe. Token inspection alone does not
+    // attribute renderer PIDs to individual frames.
     b.open(&test.site.url("/frame"), "Subframe loaded");
     check_sandbox(test, b.id());
     b.stop();

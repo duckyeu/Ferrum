@@ -1,5 +1,13 @@
 [
   {
+    "file": "asn1-rs-MIT.txt",
+    "sha256": "a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513",
+    "repository": "https://github.com/rusticata/asn1-rs.git",
+    "revisions": {
+      "asn1-rs-impl-0.2.0": "a20e5f7319c896737ad0f2557037817b91ad854f"
+    }
+  },
+  {
     "file": "accesskit-MIT.txt",
     "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
     "repository": "https://github.com/AccessKit/accesskit",

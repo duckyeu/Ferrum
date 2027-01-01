@@ -234,7 +234,8 @@ wrap_load_handler! {
                     if let Failure::Show { retry } = decision {
                         self.target.send(Notice::Failed(retry, describe_failure(code)));
                         // Without a name or a connection nothing would change.
-                        if !matches!(code, Errorcode::NAME_NOT_RESOLVED | Errorcode::INTERNET_DISCONNECTED) {
+                        if !(-299..=-200).contains(&code.get_raw())
+                            && !matches!(code, Errorcode::NAME_NOT_RESOLVED | Errorcode::INTERNET_DISCONNECTED) {
                             self.target.send(Notice::OfferHttp);
                         }
                     }
@@ -260,6 +261,12 @@ wrap_request_handler! {
             let main = frame.is_main() != 0;
             if main && self.target.retired.load(Ordering::Acquire) {
                 return i32::from(raw != "about:blank");
+            }
+            if !crate::prefs::ready() && raw != "about:blank" {
+                if main {
+                    self.target.send(Notice::Status("Chromium could not apply the privacy settings. Check cookies and secure DNS before browsing."));
+                }
+                return 1;
             }
             if !main && (matches!(raw.as_str(), "about:blank" | "about:srcdoc")
                 || raw.starts_with("blob:") || raw.starts_with("data:")) {
