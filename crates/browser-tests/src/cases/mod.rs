@@ -1,9 +1,12 @@
 //! What a person does with the browser, topic by topic.
+mod downloads;
 mod engine;
 mod keyboard;
+mod library;
 mod lifecycle;
 mod pages;
 mod session;
+mod web;
 
 use crate::Case;
 
@@ -22,7 +25,16 @@ pub const ALL: &[Case] = &[
     ("session-settings", session::settings),
     ("session-storage", session::storage),
     ("lifecycle-hidden", lifecycle::hidden),
+    ("library-files", library::files),
     ("lifecycle-sleep", lifecycle::sleep),
     ("lifecycle-forms", lifecycle::forms),
     ("lifecycle-unload", lifecycle::unload),
+    ("downloads-names", downloads::names),
+    ("downloads-control", downloads::control),
+    ("downloads-danger", downloads::danger),
+    ("downloads-place", downloads::place),
+    ("downloads-leave", downloads::leave),
+    ("web-menus", web::menus),
+    ("web-fullscreen", web::fullscreen),
+    ("web-tools", web::tools),
 ];

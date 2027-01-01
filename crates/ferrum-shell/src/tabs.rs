@@ -2,7 +2,7 @@
 //! and the way tabs move while they are dragged.
 use crate::app::{Msg, SIDEBAR, Shell};
 use crate::omnibox::host;
-use crate::theme::{BODY, SMALL, TINY};
+use crate::theme::{BODY, SMALL, radius};
 use crate::widgets::{IconButton, View};
 use ferrum_contract::{Command, Layout, Lifecycle, Page, Tab, TabId};
 use ferrum_ui::Id;
@@ -13,17 +13,21 @@ use ferrum_ui::geom::{Edges, Point, Rect, point, rect};
 use ferrum_ui::layout::{Align, FILL, X, Y};
 use ferrum_ui::motion::{QUICK, SMOOTH};
 use ferrum_ui::runtime::Cx;
-use ferrum_ui::scene::Side;
 use ferrum_ui::shape::Icon;
 use ferrum_ui::text::{Family, TextStyle};
 use std::ops::Range;
 
 const SCROLL: Id = Id::new("tabs");
+const MARK: Id = Id::new("tabs.mark");
 const PINNED: f32 = 36.0;
-const NARROW: f32 = 72.0;
-const WIDE: f32 = 224.0;
+const NARROW: f32 = 64.0;
+const WIDE: f32 = 220.0;
 const TILE: f32 = 40.0;
+/// Between pinned tiles, and between tabs that follow each other.
 const GAP: f32 = 4.0;
+const SEAM: f32 = 2.0;
+/// Left of the first tab, in line with the page below.
+const START: f32 = 6.0;
 /// Smallest and largest sidebar.
 pub const WIDTHS: (f32, f32) = (160.0, 480.0);
 const LETTER: TextStyle = TextStyle::new(Family::Text, 10.0, 600, 16.0);
@@ -43,6 +47,31 @@ pub struct Strip {
     /// Where the first slot is in the window, for dragging.
     origin: Point,
     slots: Slots,
+    /// The selected tab and where its highlight was drawn last.
+    mark: Option<(TabId, Rect)>,
+    /// Closed tabs that still give their space away.
+    ghosts: Vec<Ghost>,
+    /// Tabs that were just opened. Others only come into view, which is no event.
+    fresh: Vec<TabId>,
+}
+
+struct Ghost {
+    tab: Tab,
+    at: Rect,
+}
+
+/// One tab of a frame: its place in the order, its rectangle and how it is drawn.
+#[derive(Clone, Copy)]
+struct Placed {
+    index: usize,
+    place: usize,
+    shape: Shape,
+    /// Its slot, which it owns for the pointer from the first moment.
+    at: Rect,
+    /// The part that is drawn while it opens.
+    seen: Rect,
+    line: bool,
+    dragged: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -70,18 +99,21 @@ pub struct Slots {
     size: Point,
     /// Where the other tabs begin.
     lead: Point,
+    /// Free space above the tabs of a strip, which belongs to them for the pointer.
+    inset: f32,
     vertical: bool,
 }
 
 impl Slots {
-    fn horizontal(pinned: usize, count: usize, width: f32, height: f32) -> Self {
+    fn horizontal(pinned: usize, count: usize, width: f32, height: f32, inset: f32) -> Self {
         Self {
             pinned,
             count,
             columns: pinned.max(1),
-            tile: point(PINNED, height),
-            size: point(width, height),
-            lead: point(pinned as f32 * PINNED, 0.0),
+            tile: point(PINNED, height + inset),
+            size: point(width, height + inset),
+            lead: point(pinned as f32 * (PINNED + SEAM), 0.0),
+            inset,
             vertical: false,
         }
     }
@@ -102,13 +134,14 @@ impl Slots {
             tile: point(tile.min(width), row),
             size: point(width, row),
             lead: point(0.0, if pinned > 0 { head + 5.0 } else { 0.0 }),
+            inset: 0.0,
             vertical: true,
         }
     }
 
     fn rect(&self, i: usize) -> Rect {
         if i < self.pinned {
-            let gap = if self.vertical { GAP } else { 0.0 };
+            let gap = if self.vertical { GAP } else { SEAM };
             let (column, row) = (i % self.columns, i / self.columns);
             return rect(
                 column as f32 * (self.tile.x + gap),
@@ -119,9 +152,11 @@ impl Slots {
         }
         let n = (i - self.pinned) as f32;
         if self.vertical {
-            rect(0.0, self.lead.y + n * self.size.y, self.size.x, self.size.y)
+            let y = self.lead.y + n * (self.size.y + SEAM);
+            rect(0.0, y, self.size.x, self.size.y)
         } else {
-            rect(self.lead.x + n * self.size.x, 0.0, self.size.x, self.size.y)
+            let x = self.lead.x + n * (self.size.x + SEAM);
+            rect(x, 0.0, self.size.x, self.size.y)
         }
     }
 
@@ -239,6 +274,32 @@ impl Shell {
         }
     }
 
+    /// Tabs that were just closed stay for a moment as pictures that make room.
+    pub fn leave_ghosts(&mut self, old: &ferrum_contract::Snapshot, cx: &Cx<Msg>) {
+        let now = &self.view.tabs;
+        if self.strip.ready {
+            let new = now.iter().map(|t| t.id);
+            let new = new.filter(|id| old.tabs.iter().all(|t| t.id != *id));
+            self.strip.fresh = new
+                .chain(self.strip.fresh.iter().copied())
+                .take(8)
+                .collect();
+        }
+        let gone = |t: &&Tab| now.iter().all(|n| n.id != t.id);
+        if !self.strip.ready || old.tabs.iter().filter(gone).count() > 4 {
+            return;
+        }
+        let origin = self.strip.origin;
+        let ghosts = old.tabs.iter().filter(gone).filter_map(|tab| {
+            let at = cx.rect(id(tab.id))?;
+            Some(Ghost {
+                tab: tab.clone(),
+                at: at.offset(-origin.x, -origin.y),
+            })
+        });
+        self.strip.ghosts.extend(ghosts);
+    }
+
     /// The row of tabs in the title bar.
     pub fn strip(&mut self, ui: &mut View) {
         let (c, m, area) = (self.c, self.m, self.frame.strip);
@@ -246,35 +307,34 @@ impl Shell {
         let count = self.view.tabs.len();
         let pinned = self.view.tabs.iter().filter(|t| t.pinned).count();
         let badge = if self.view.private { 84.0 } else { 0.0 };
-        let room = (area.w - 8.0 - 34.0 - 56.0 - badge - captions).max(NARROW);
-        let fair = (room - pinned as f32 * PINNED) / (count - pinned).max(1) as f32;
+        let room = (area.w - START - 34.0 - 48.0 - badge - captions).max(NARROW);
+        let others = (count - pinned).max(1) as f32;
+        let fair = (room - pinned as f32 * (PINNED + SEAM)) / others - SEAM;
         let fair = fair.clamp(NARROW, WIDE);
         if ui.pointer().is_none_or(|p| !area.contains(p)) {
             self.strip.keep = None;
         }
         let width = self.strip.keep.map_or(fair, |keep| keep.min(fair));
         self.strip.width = width;
-        let slots = Slots::horizontal(pinned, count, width, m.tab);
-        let view = slots.total().min(room);
+        let slots = Slots::horizontal(pinned, count, width, m.tab, area.h - m.tab);
         self.strip.slots = slots;
-        self.strip.origin = point(8.0 - ui.scroll_position(SCROLL), area.bottom() - m.tab);
+        self.strip.origin = point(START - ui.scroll_position(SCROLL), area.y);
+        // The button follows the last tab. The list itself always has all the room, so
+        // its size does not change while tabs move.
+        let end = slots.total().min(room);
+        let end = if self.strip.ready {
+            ui.animate(SCROLL, 1, end, SMOOTH)
+        } else {
+            ui.place(SCROLL, 1, end)
+        };
         ui.row()
             .size(FILL, area.h)
-            .fill(c.window)
-            .align(Align::End)
             .region(Region::Caption)
             .children(|ui| {
-                // The seam below the strip, interrupted by the selected tab.
-                let pixel = ui.pixel();
-                ui.row()
-                    .pin(point(0.0, 1.0), Point::default())
-                    .size(area.w, pixel)
-                    .fill(c.line)
-                    .done();
-                ui.row().size(8.0, m.tab).done();
+                ui.row().size(START, area.h).done();
                 ui.row()
                     .id(SCROLL)
-                    .size(view, m.tab)
+                    .size(room, area.h)
                     .scroll_x()
                     .arrows(X)
                     .a11y(|a| {
@@ -285,24 +345,30 @@ impl Shell {
                     })
                     .children(|ui| {
                         ui.stack()
-                            .size(slots.total(), m.tab)
-                            .children(|ui| self.tabs(ui, Shape::Strip, view));
+                            .size(slots.total(), area.h)
+                            .children(|ui| self.tabs(ui, Shape::Strip, room));
                     });
-                ui.stack().size(34.0, m.tab).children(|ui| {
-                    let plus = IconButton {
-                        keys: "Ctrl+T",
-                        width: 28.0,
-                        height: m.tab - 6.0,
-                        glyph: 14.0,
-                        ..IconButton::new(Icon::Plus, "New tab", "new-tab")
-                    };
-                    plus.show(ui, &c, Id::new("plus"), Msg::Do(Command::NewTab));
-                });
                 ui.spacer().h(FILL).done();
                 if self.view.private {
                     self.private_badge(ui);
                 }
                 self.captions(ui, area.h);
+                let plus = IconButton {
+                    keys: "Ctrl+T",
+                    width: 30.0,
+                    height: m.tab - 4.0,
+                    glyph: 15.0,
+                    ..IconButton::new(Icon::Plus, "New tab", "new-tab")
+                };
+                ui.stack()
+                    .pin(
+                        Point::default(),
+                        point(START + end + 1.0, area.h - m.tab + 2.0),
+                    )
+                    .size(30.0, m.tab - 4.0)
+                    .children(|ui| {
+                        plus.show(ui, &c, Id::new("plus"), Msg::Do(Command::NewTab));
+                    });
             });
     }
 
@@ -320,10 +386,20 @@ impl Shell {
 
     /// Builds the visible tabs into their slots.
     fn tabs(&mut self, ui: &mut View, shape: Shape, view: f32) {
+        self.ghosts(ui, shape);
+        let placed = self.arrange(ui, shape, view);
+        self.mark(ui, &placed);
+        for p in placed {
+            self.tab(ui, &self.view.tabs[p.index], p);
+        }
+    }
+
+    fn arrange(&self, ui: &mut View, shape: Shape, view: f32) -> Vec<Placed> {
         let slots = self.strip.slots;
         let scroll = ui.scroll_position(SCROLL);
         let order = self.order();
         let ready = self.strip.ready;
+        let mut placed = Vec::new();
         for (place, &index) in order.iter().enumerate() {
             let tab = &self.view.tabs[index];
             let active = tab.id == self.view.active;
@@ -368,7 +444,8 @@ impl Shell {
             let x = place_at(ui, 0, goal.x);
             let y = place_at(ui, 1, goal.y);
             let w = place_at(ui, 2, at.w);
-            let shown = if ready {
+            // A new tab opens at the speed its neighbours make room.
+            let grown = if ready && self.strip.fresh.contains(&tab.id) {
                 ui.animate_from(id, 3, 0.0, 1.0, SMOOTH)
             } else {
                 ui.place(id, 3, 1.0)
@@ -384,65 +461,140 @@ impl Shell {
                 Shape::Row if tile => Shape::Tile,
                 other => other,
             };
-            self.tab(
-                ui,
-                tab,
+            let slot = rect(x, y, w, at.h);
+            let seen = match shape {
+                Shape::Strip => rect(x, y, w * grown, at.h),
+                Shape::Row => rect(x, y, w, at.h * grown),
+                Shape::Tile => {
+                    let (dx, dy) = (w * (1.0 - grown) / 2.0, at.h * (1.0 - grown) / 2.0);
+                    rect(x + dx, y + dy, w * grown, at.h * grown)
+                }
+            };
+            placed.push(Placed {
+                index,
                 place,
                 shape,
-                rect(x, y, w, at.h),
-                shown,
+                at: slot,
+                seen,
                 line,
-                moving.is_some(),
-            );
+                dragged: moving.is_some(),
+            });
         }
+        placed
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn tab(
-        &self,
-        ui: &mut View,
-        tab: &Tab,
-        place: usize,
-        shape: Shape,
-        at: Rect,
-        shown: f32,
-        line: bool,
-        dragged: bool,
-    ) {
+    /// The highlight behind the selected tab. It slides to the next one and from then on
+    /// moves with it, so it also follows a tab that is dragged or makes room.
+    fn mark(&mut self, ui: &mut View, placed: &[Placed]) {
         let c = self.c;
+        let active = self.view.active;
+        let Some(tab) = placed.iter().find(|p| self.view.tabs[p.index].id == active) else {
+            self.strip.mark = None;
+            return;
+        };
+        let inset = self.strip.slots.inset;
+        let to = tab.seen;
+        let to = rect(to.x, to.y + inset, to.w, to.h - inset);
+        let ends = |r: Rect| [r.x, r.y, r.right(), r.bottom()];
+        let mut now = ends(to);
+        let from = self.strip.mark.filter(|m| m.0 != active).map(|m| ends(m.1));
+        for (side, value) in now.iter_mut().enumerate() {
+            let channel = side as u8;
+            if !self.strip.ready {
+                ui.place(MARK, channel, 0.0);
+                continue;
+            }
+            if let Some(from) = from {
+                ui.place(MARK, channel, from[side] - *value);
+            }
+            *value += ui.animate(MARK, channel, 0.0, SMOOTH);
+        }
+        let at = rect(
+            now[0],
+            now[1],
+            (now[2] - now[0]).max(0.0),
+            (now[3] - now[1]).max(0.0),
+        );
+        self.strip.mark = Some((active, at));
+        let lift = ui.animate(MARK, 4, f32::from(u8::from(tab.dragged)), QUICK);
+        let mut mark = ui
+            .row()
+            .pin(Point::default(), point(at.x, at.y))
+            .size(at.w, at.h)
+            .radius(radius::ROW)
+            .fill(c.tab)
+            .border(1.0, c.line)
+            .raise(tab.dragged);
+        if lift > 0.0 {
+            mark = mark.shadow(c.lift(lift));
+        }
+        mark.done();
+    }
+
+    /// Closed tabs shrink at the speed their neighbours close the gap.
+    fn ghosts(&mut self, ui: &mut View, shape: Shape) {
+        let c = self.c;
+        let inset = self.strip.slots.inset;
+        let ready = self.strip.ready;
+        let mut ghosts = std::mem::take(&mut self.strip.ghosts);
+        ghosts.retain(|ghost| {
+            let key = Id::new("ghost").with(ghost.tab.id.0);
+            let left = ui.animate_from(key, 0, 1.0, 0.0, SMOOTH);
+            let ink = ui.animate_from(key, 1, 1.0, 0.0, QUICK);
+            // A tab can come back, and a new layout has other places.
+            if left <= 0.02 || !ready || self.view.tabs.iter().any(|t| t.id == ghost.tab.id) {
+                return false;
+            }
+            let at = ghost.at;
+            let (w, h) = if shape == Shape::Strip {
+                (at.w * left, at.h)
+            } else {
+                (at.w, at.h * left)
+            };
+            ui.row()
+                .pin(Point::default(), point(at.x, at.y + inset))
+                .size(w, h - inset)
+                .pad(Edges::new(10.0, 0.0, 4.0, 0.0))
+                .gap(9.0)
+                .clip()
+                .children(|ui| {
+                    if let Some((_, image)) = self.icons.get(&ghost.tab.id) {
+                        ui.image(image, 16.0).dim(ink, false).done();
+                    } else {
+                        ui.row().size(16.0, 16.0).done();
+                    }
+                    ui.text(&ghost.tab.title, BODY, c.soft.fade(ink))
+                        .w(FILL)
+                        .done();
+                });
+            true
+        });
+        self.strip.ghosts = ghosts;
+    }
+
+    fn tab(&self, ui: &mut View, tab: &Tab, p: Placed) {
+        let (c, at) = (self.c, p.at);
         let id = id(tab.id);
         let active = tab.id == self.view.active;
-        let hot = ui.hot(id) || ui.held(id.with(1)) || dragged;
+        let hot = ui.hot(id) || ui.held(id.with(1)) || p.dragged;
         let asleep = matches!(tab.lifecycle, Lifecycle::Discarded | Lifecycle::Frozen);
-        let strip = shape == Shape::Strip;
-        let narrow = tab.pinned || shape == Shape::Tile || at.w < 56.0;
-        let fill = if active && strip {
-            c.chrome
+        let narrow = tab.pinned || p.shape == Shape::Tile || p.seen.w < 56.0;
+        let tile = p.shape == Shape::Tile && tab.pinned && at.w > PINNED;
+        let rest = if tile && !active {
+            c.hover
         } else {
-            let tile = shape == Shape::Tile && tab.pinned && at.w > PINNED;
-            let rest = if active {
-                c.chosen
-            } else if tile {
-                c.hover
-            } else {
-                Color::CLEAR
-            };
-            let hover = if active || tile { c.chosen } else { c.hover };
-            ui.tint(id, rest, hover, if strip { c.press } else { c.chosen })
-        };
-        let ink = if active || hot {
-            c.text
-        } else if asleep {
-            c.faint
-        } else {
-            c.soft
-        };
-        let border = if !strip || (!active && !dragged) {
             Color::CLEAR
-        } else {
-            c.line
         };
-        let radius = if strip { 6.0 } else { 5.0 };
+        let fill = if active {
+            Color::CLEAR
+        } else if p.dragged {
+            c.press.over(c.window)
+        } else {
+            ui.tint(id, rest, if tile { c.chosen } else { c.hover }, c.press)
+        };
+        let quiet = if asleep { c.faint } else { c.soft };
+        let on = ui.animate(id, 4, f32::from(u8::from(active || hot)), QUICK);
+        let ink = quiet.mix(c.text, on);
         let close = !narrow && (active || hot || ui.focused(id)) && (active || at.w >= 96.0);
         let hint = {
             let mut text = tab.title.clone();
@@ -454,20 +606,24 @@ impl Shell {
             }
             text
         };
-        let mut element = ui
-            .row()
+        let ring = if ui.focus_visible(id) {
+            (2.0, c.accent)
+        } else {
+            (0.0, Color::CLEAR)
+        };
+        let inset = self.strip.slots.inset;
+        let part = rect(
+            p.seen.x - at.x,
+            p.seen.y - at.y + inset,
+            p.seen.w,
+            p.seen.h - inset,
+        );
+        // The element reaches to the top edge of the window, its picture does not.
+        ui.stack()
             .id(id)
             .pin(Point::default(), point(at.x, at.y))
             .size(at.w, at.h)
-            .radius(radius)
-            .fill(if dragged && !active {
-                c.press.over(c.window)
-            } else {
-                fill
-            })
-            .border(1.0, border)
-            .opacity(shown)
-            .raise(active || dragged)
+            .raise(active || p.dragged)
             .on_press(Msg::Do(Command::Select(tab.id)))
             .on_middle(Msg::Close(tab.id))
             .on_menu(Msg::TabMenu(tab.id))
@@ -477,12 +633,11 @@ impl Shell {
             })
             .hint(&hint)
             .stop(active)
-            .ring(if strip { -3.0 } else { -1.0 })
             .a11y(|a| {
                 a.role = Role::Tab;
                 a.label = Some(tab.title.as_str().into());
                 a.selected = Some(active);
-                a.index = Some(place);
+                a.index = Some(p.place);
                 let mut notes = Vec::new();
                 notes.extend(tab.pinned.then_some("Pinned"));
                 notes.extend(tab.muted.then_some("Muted"));
@@ -490,51 +645,64 @@ impl Shell {
                 notes.extend(state(tab));
                 a.description = (!notes.is_empty()).then(|| notes.join(", ").into());
             })
-            .clip();
-        if strip {
-            element = element.flat(Side::Bottom);
-        }
-        element.children(|ui| {
-            if line {
-                ui.row()
-                    .pin(point(0.0, 0.5), Point::default())
-                    .size(1.0, 14.0)
-                    .fill(c.line)
-                    .done();
-            }
-            if narrow {
-                ui.stack().size(FILL, FILL).children(|ui| {
-                    ui.stack()
-                        .size(16.0, 16.0)
-                        .children(|ui| self.emblem(ui, tab));
-                    self.badge(ui, tab, true);
-                });
-                return;
-            }
-            let lead = if strip { 11.0 } else { 10.0 };
-            ui.row()
-                .size(FILL, FILL)
-                .pad(Edges::new(lead, 0.0, 5.0, 0.0))
-                .gap(8.0)
-                .children(|ui| {
-                    ui.stack()
-                        .size(16.0, 16.0)
-                        .children(|ui| self.emblem(ui, tab));
-                    ui.text(&tab.title, BODY, ink).w(FILL).done();
-                    self.badge(ui, tab, false);
-                    if close {
-                        let button = IconButton {
-                            width: 20.0,
-                            height: 20.0,
-                            glyph: 12.0,
-                            keys: if active { "Ctrl+W" } else { "" },
-                            stop: false,
-                            ..IconButton::new(Icon::Close, "Close tab", "close-tab")
-                        };
-                        button.show(ui, &c, id.with(1), Msg::Close(tab.id));
+            .children(|ui| {
+                let mut picture = ui
+                    .row()
+                    .pin(Point::default(), point(part.x, part.y))
+                    .size(part.w, part.h)
+                    .radius(radius::ROW)
+                    .fill(fill)
+                    .border(ring.0, ring.1);
+                if p.seen != at {
+                    picture = picture.clip();
+                }
+                picture.children(|ui| {
+                    if p.line {
+                        ui.row()
+                            .pin(point(0.0, 0.5), Point::default())
+                            .size(1.0, 14.0)
+                            .fill(c.line)
+                            .done();
                     }
+                    self.label(ui, tab, narrow, ink, close);
                 });
-        });
+            });
+    }
+
+    fn label(&self, ui: &mut View, tab: &Tab, narrow: bool, ink: Color, close: bool) {
+        let c = self.c;
+        if narrow {
+            ui.stack().size(FILL, FILL).children(|ui| {
+                ui.stack()
+                    .size(16.0, 16.0)
+                    .children(|ui| self.emblem(ui, tab));
+                self.badge(ui, tab, true);
+            });
+            return;
+        }
+        ui.row()
+            .size(FILL, FILL)
+            .pad(Edges::new(10.0, 0.0, 6.0, 0.0))
+            .gap(9.0)
+            .children(|ui| {
+                ui.stack()
+                    .size(16.0, 16.0)
+                    .children(|ui| self.emblem(ui, tab));
+                ui.text(&tab.title, BODY, ink).w(FILL).done();
+                self.badge(ui, tab, false);
+                if close {
+                    let active = tab.id == self.view.active;
+                    let button = IconButton {
+                        width: 20.0,
+                        height: 20.0,
+                        glyph: 12.0,
+                        keys: if active { "Ctrl+W" } else { "" },
+                        stop: false,
+                        ..IconButton::new(Icon::Close, "Close tab", "close-tab")
+                    };
+                    button.show(ui, &c, id(tab.id).with(1), Msg::Close(tab.id));
+                }
+            });
     }
 
     /// Mute and lifecycle marks. Shapes tell them apart, never colour alone.
@@ -609,6 +777,7 @@ impl Shell {
             Page::Performance => Icon::Gauge,
             Page::History => Icon::History,
             Page::Bookmarks => Icon::Bookmark,
+            Page::Downloads => Icon::Download,
             Page::Error => Icon::Warning,
             Page::Web => {
                 monogram(ui, &c, host(&tab.url), 16.0, ink);
@@ -619,8 +788,9 @@ impl Shell {
     }
 
     /// The tab list beside the page.
-    pub fn sidebar(&mut self, ui: &mut View, width: f32) {
+    pub fn sidebar(&mut self, ui: &mut View) {
         let (c, m) = (self.c, self.m);
+        let width = self.side;
         let area = self.frame.toolbar;
         let window = ui.window();
         let left = self.view.settings.layout == Layout::Left;
@@ -631,8 +801,8 @@ impl Shell {
         let count = self.view.tabs.len();
         let pinned = self.view.tabs.iter().filter(|t| t.pinned).count();
         let slots = Slots::sidebar(pinned, count, inner, m.row);
-        let head = m.row + 10.0;
-        let foot = m.row + 9.0;
+        let head = m.row + 8.0;
+        let foot = crate::sidebar::foot(&m, rail, self.frame.side.h);
         let view = (height - head - foot).max(0.0);
         self.strip.slots = slots;
         self.strip.origin = point(x + 6.0, area.bottom() + head - ui.scroll_position(SCROLL));
@@ -640,23 +810,12 @@ impl Shell {
             .id(SIDEBAR)
             .pin(Point::default(), point(x, area.bottom()))
             .size(width, height)
-            .fill(c.window)
-            .edge(if left { Side::Right } else { Side::Left }, c.line)
+            .clip()
             .children(|ui| {
                 ui.row()
                     .h(head)
-                    .pad(Edges::new(6.0, 6.0, 6.0, 4.0))
-                    .children(|ui| {
-                        self.side_button(
-                            ui,
-                            Id::new("plus"),
-                            Icon::Plus,
-                            "New tab",
-                            "Ctrl+T",
-                            rail,
-                            Msg::Do(Command::NewTab),
-                        );
-                    });
+                    .pad(Edges::new(6.0, 0.0, 6.0, 8.0))
+                    .children(|ui| self.new_tab_row(ui, rail));
                 ui.column()
                     .id(SCROLL)
                     .size(width, view)
@@ -676,31 +835,15 @@ impl Shell {
                             if pinned > 0 && pinned < count {
                                 let pixel = ui.pixel();
                                 ui.row()
-                                    .pin(Point::default(), point(0.0, slots.lead.y - 5.0))
-                                    .size(inner, pixel)
+                                    .pin(Point::default(), point(4.0, slots.lead.y - 5.0))
+                                    .size(inner - 8.0, pixel)
                                     .fill(c.line)
                                     .done();
                             }
                             self.tabs(ui, Shape::Row, view);
                         });
                     });
-                let (icon, label) = match (left, self.view.settings.sidebar_collapsed) {
-                    (true, false) | (false, true) => (Icon::ChevronLeft, "Collapse sidebar"),
-                    (true, true) | (false, false) => (Icon::ChevronRight, "Collapse sidebar"),
-                };
-                let label = if self.view.settings.sidebar_collapsed {
-                    "Expand sidebar"
-                } else {
-                    label
-                };
-                ui.row()
-                    .h(foot)
-                    .pad(Edges::new(6.0, 4.0, 6.0, 5.0))
-                    .edge(Side::Top, c.line)
-                    .children(|ui| {
-                        let message = self.with_settings(|s| s.sidebar_collapsed ^= true);
-                        self.side_button(ui, Id::new("collapse"), icon, label, "", rail, message);
-                    });
+                self.foot(ui, rail, slots.total() > view);
             });
         // The handle lies on the edge and reaches a little over the page.
         let edge = if left { width - 3.0 } else { x - 2.0 };
@@ -750,54 +893,6 @@ impl Shell {
                     .done();
             });
     }
-
-    #[allow(clippy::too_many_arguments)]
-    fn side_button(
-        &self,
-        ui: &mut View,
-        id: Id,
-        icon: Icon,
-        label: &str,
-        keys: &'static str,
-        rail: bool,
-        message: Msg,
-    ) {
-        let c = self.c;
-        let fill = ui.tint(id, Color::CLEAR, c.hover, c.press);
-        let ink = if ui.hot(id) { c.text } else { c.soft };
-        let mut row = ui
-            .row()
-            .id(id)
-            .size(FILL, self.m.row)
-            .radius(5.0)
-            .pad(Edges::xy(10.0, 0.0))
-            .gap(8.0)
-            .fill(fill)
-            .clip()
-            .on_click(message)
-            .stop(true)
-            .ring(-1.0)
-            .a11y(|a| {
-                a.role = Role::Button;
-                a.label = Some(label.into());
-                a.shortcut = (!keys.is_empty()).then_some(keys);
-            });
-        if rail {
-            let keys = if keys.is_empty() {
-                String::new()
-            } else {
-                format!("  ({keys})")
-            };
-            row = row.hint(&format!("{label}{keys}"));
-        }
-        row.children(|ui| {
-            ui.icon(icon, 16.0, ink).done();
-            if !rail {
-                ui.text(label, BODY, ink).w(FILL).done();
-                ui.text(keys, TINY, c.faint).done();
-            }
-        });
-    }
 }
 
 /// The first letter of a site for pages without an icon.
@@ -828,10 +923,10 @@ mod tests {
 
     #[test]
     fn slots_of_a_strip_follow_each_other() {
-        let s = Slots::horizontal(2, 5, 100.0, 32.0);
-        assert_eq!(s.rect(1), rect(36.0, 0.0, 36.0, 32.0));
-        assert_eq!(s.rect(2), rect(72.0, 0.0, 100.0, 32.0));
-        assert_eq!(s.total(), 372.0);
+        let s = Slots::horizontal(2, 5, 100.0, 32.0, 0.0);
+        assert_eq!(s.rect(1), rect(38.0, 0.0, 36.0, 32.0));
+        assert_eq!(s.rect(2), rect(76.0, 0.0, 100.0, 32.0));
+        assert_eq!(s.total(), 382.0);
         // A tab never leaves its own part of the strip.
         assert_eq!(s.nearest(point(0.0, 16.0), false), 2);
         assert_eq!(s.nearest(point(1000.0, 16.0), true), 1);

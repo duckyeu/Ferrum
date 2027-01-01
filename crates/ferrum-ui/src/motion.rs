@@ -19,6 +19,8 @@ struct Track {
     value: f32,
     speed: f32,
     target: f32,
+    /// Distance at the start, which decides when the rest is too small to see.
+    span: f32,
     frame: u64,
     stepped: u64,
 }
@@ -31,7 +33,8 @@ impl Track {
         let decay = (-w * dt).exp();
         self.value = self.target + (offset + c * dt) * decay;
         self.speed = (self.speed - c * w * dt) * decay;
-        let rest = 0.001 * self.target.abs().max(1.0);
+        // Never more than a fifth of a pixel, and invisible for opacities.
+        let rest = (0.002 * self.span).clamp(0.002, 0.2);
         if (self.value - self.target).abs() < rest && self.speed.abs() < rest * w {
             self.value = self.target;
             self.speed = 0.0;
@@ -82,11 +85,15 @@ impl Animator {
             value: start,
             speed: 0.0,
             target,
+            span: (target - start).abs(),
             frame,
             stepped: frame,
         });
         track.frame = frame;
-        track.target = target;
+        if track.target != target {
+            track.target = target;
+            track.span = (target - track.value).abs();
+        }
         if self.reduced {
             track.value = target;
             track.speed = 0.0;
@@ -109,6 +116,7 @@ impl Animator {
                 value,
                 speed: 0.0,
                 target: value,
+                span: 0.0,
                 frame,
                 stepped: frame,
             },

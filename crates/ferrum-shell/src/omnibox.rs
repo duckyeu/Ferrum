@@ -1,7 +1,8 @@
 //! What the address bar offers while the user types. Everything comes from this profile:
 //! open tabs, bookmarks, history and Ferrum's own pages. Nothing is sent anywhere
 //! before Enter.
-use ferrum_contract::{Command, Page, Snapshot};
+use crate::filter;
+use ferrum_contract::{Bookmark, Command, Page, PageVisit, Snapshot, Tab};
 use ferrum_core::navigation::{Intent, internal_url, search_name, understand};
 use ferrum_ui::editor::Editor;
 use ferrum_ui::geom::Rect;
@@ -55,10 +56,11 @@ fn bare(url: &str) -> &str {
     text.strip_prefix("www.").unwrap_or(text)
 }
 
-pub const PAGES: [(Page, &str); 4] = [
+pub const PAGES: [(Page, &str); 5] = [
     (Page::Settings, "Settings"),
     (Page::History, "History"),
     (Page::Bookmarks, "Bookmarks"),
+    (Page::Downloads, "Downloads"),
     (Page::Performance, "Performance"),
 ];
 
@@ -121,72 +123,74 @@ pub fn suggest(typed: &str, view: &Snapshot) -> Vec<Suggestion> {
         None => None,
     };
     list.extend(first);
-    let words: Vec<String> = typed.split_whitespace().map(str::to_lowercase).collect();
+    let words = filter::words(typed);
     if words.is_empty() {
         return list;
     }
-    let mut found: Vec<(u32, usize, Suggestion)> = Vec::new();
-    let mut add = |score: Option<u32>, bonus: u32, suggestion: &dyn Fn() -> Suggestion| {
-        if let Some(score) = score {
-            let order = found.len();
-            found.push((score + bonus, order, suggestion()));
+    /// Suggestions are only built for the best matches of a long history.
+    enum Source<'a> {
+        Tab(&'a Tab),
+        Bookmark(&'a Bookmark),
+        History(&'a PageVisit),
+        Page(Page, &'static str),
+    }
+    let mut found: Vec<(u32, Source)> = Vec::new();
+    let mut add = |title: &str, url: &str, bonus: u32, source| {
+        if filter::all(&words, &[title, url])
+            && let Some(score) = rate(&words, title, url)
+        {
+            found.push((score + bonus, source));
         }
     };
     for tab in view.tabs.iter().filter(|t| t.id != view.active) {
         if tab.page == Page::Web {
-            add(rate(&words, &tab.title, bare(&tab.url)), 14, &|| {
-                Suggestion {
-                    kind: Kind::Tab,
-                    title: tab.title.clone(),
-                    detail: readable(&tab.url).0.to_owned(),
-                    action: Command::Select(tab.id),
-                    text: tab.url.clone(),
-                }
-            });
+            add(&tab.title, bare(&tab.url), 14, Source::Tab(tab));
         }
     }
     for link in view.bookmarks.iter() {
-        add(rate(&words, &link.title, bare(&link.url)), 12, &|| {
-            Suggestion {
-                kind: Kind::Bookmark,
-                title: link.title.clone(),
-                detail: readable(&link.url).0.to_owned(),
-                action: Command::Submit(link.url.clone()),
-                text: link.url.clone(),
-            }
-        });
+        add(&link.title, bare(&link.url), 12, Source::Bookmark(link));
     }
-    for (age, link) in view.history.iter().enumerate() {
+    for (age, visit) in view.history.iter().enumerate() {
         let recent = 10_u32.saturating_sub(age as u32 / 8);
-        add(rate(&words, &link.title, bare(&link.url)), recent, &|| {
-            Suggestion {
-                kind: Kind::History,
-                title: link.title.clone(),
-                detail: readable(&link.url).0.to_owned(),
-                action: Command::Submit(link.url.clone()),
-                text: link.url.clone(),
-            }
-        });
+        add(
+            &visit.title,
+            bare(&visit.url),
+            recent,
+            Source::History(visit),
+        );
     }
     for (page, name) in PAGES {
         let url = internal_url(page).unwrap_or_default();
-        add(rate(&words, name, url), 4, &|| Suggestion {
-            kind: Kind::Page,
-            title: name.to_owned(),
-            detail: url.to_owned(),
-            action: Command::Open(page),
-            text: url.to_owned(),
-        });
+        add(name, url, 4, Source::Page(page, name));
     }
-    found.sort_by_key(|f| (std::cmp::Reverse(f.0), f.1));
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
     let mut seen: HashSet<String> = list.iter().map(|s| s.title.to_lowercase()).collect();
-    for (_, _, suggestion) in found {
+    for (_, source) in found {
         if list.len() == ROWS {
             break;
         }
+        let submit = |url: &str| Command::Submit(url.to_owned());
+        let (kind, title, url, action) = match source {
+            Source::Tab(t) => (Kind::Tab, &*t.title, &*t.url, Command::Select(t.id)),
+            Source::Bookmark(l) => (Kind::Bookmark, &*l.title, &*l.url, submit(&l.url)),
+            Source::History(v) => (Kind::History, &*v.title, &*v.url, submit(&v.url)),
+            Source::Page(page, name) => (
+                Kind::Page,
+                name,
+                internal_url(page).unwrap_or_default(),
+                Command::Open(page),
+            ),
+        };
+        let detail = readable(url).0;
         // The same page can be open, bookmarked and in the history.
-        if seen.insert(suggestion.detail.to_lowercase()) {
-            list.push(suggestion);
+        if seen.insert(detail.to_lowercase()) {
+            list.push(Suggestion {
+                kind,
+                title: title.to_owned(),
+                detail: detail.to_owned(),
+                action,
+                text: url.to_owned(),
+            });
         }
     }
     list
@@ -198,18 +202,17 @@ pub fn complete(typed: &str, view: &Snapshot) -> Option<(String, String)> {
     if typed.is_empty() || typed.contains(char::is_whitespace) || typed.contains("://") {
         return None;
     }
-    let lower = typed.to_lowercase();
     let known = view
         .bookmarks
         .iter()
-        .chain(view.history.iter())
-        .map(|l| l.url.as_str());
+        .map(|l| l.url.as_str())
+        .chain(view.history.iter().map(|v| &*v.url));
     for url in known {
         let full = readable(url).0;
         for text in [full, bare(url)] {
             if text.len() <= typed.len()
                 || !text.is_char_boundary(typed.len())
-                || text[..typed.len()].to_lowercase() != lower
+                || !text[..typed.len()].eq_ignore_ascii_case(typed)
             {
                 continue;
             }
@@ -250,9 +253,10 @@ pub struct Omnibox {
 }
 
 impl Omnibox {
-    /// Shows a page address without the focus.
+    /// Shows a page address without the focus, and the name of a page of our own.
     pub fn rest(&mut self, url: &str) {
-        self.reset(readable(url).0);
+        let own = PAGES.iter().find(|p| internal_url(p.0) == Some(url));
+        self.reset(own.map_or(readable(url).0, |p| p.1));
     }
 
     /// Shows the whole address, selected and ready to be replaced or copied.
@@ -330,12 +334,21 @@ impl Omnibox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrum_contract::{Link, Tab, TabId};
+    use ferrum_contract::TabId;
+    use std::sync::Arc;
 
     fn view() -> Snapshot {
-        let link = |title: &str, url: &str| Link {
+        let link = |title: &str, url: &str| Bookmark {
             title: title.into(),
             url: url.into(),
+            folder: String::new(),
+        };
+        let visit = |title: &str, url: &str| {
+            Arc::new(PageVisit {
+                title: title.into(),
+                url: url.into(),
+                ..Default::default()
+            })
         };
         Snapshot {
             tabs: vec![
@@ -355,9 +368,9 @@ mod tests {
             active: TabId(1),
             bookmarks: vec![link("The Rust Book", "https://doc.rust-lang.org/book/")].into(),
             history: vec![
-                link("Iron - Wikipedia", "https://en.wikipedia.org/wiki/Iron"),
-                link("Rust Programming Language", "https://www.rust-lang.org/"),
-                link("Router", "http://router.test/status?tab=1"),
+                visit("Iron - Wikipedia", "https://en.wikipedia.org/wiki/Iron"),
+                visit("Rust Programming Language", "https://www.rust-lang.org/"),
+                visit("Router", "http://router.test/status?tab=1"),
             ]
             .into(),
             ..Snapshot::default()
@@ -454,6 +467,38 @@ mod tests {
         assert_eq!(field.editor.text(), "iron");
         field.close();
         assert!(!field.step(true));
+    }
+
+    /// `cargo test --release -p ferrum-shell measure_typing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement"]
+    fn measure_typing() {
+        let mut view = view();
+        view.history = (0..20_000)
+            .map(|i| {
+                Arc::new(PageVisit {
+                    title: format!("Article number {i} about iron, steel and rust - Example")
+                        .into(),
+                    url: format!(
+                        "https://site{}.example.org/articles/2026/{i}?ref=list",
+                        i % 700
+                    )
+                    .into(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        for text in ["a", "iron", "steel 19999", "zzz"] {
+            let mut times: Vec<_> = (0..9)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    let _ = (suggest(text, &view), complete(text, &view));
+                    start.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!("typing '{text}': {:.2} ms", times[4]);
+        }
     }
 
     #[test]

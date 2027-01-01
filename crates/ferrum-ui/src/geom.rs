@@ -71,6 +71,11 @@ impl Rect {
         )
     }
 
+    /// Grows only up and down.
+    pub fn grow_y(self, d: f32) -> Self {
+        rect(self.x, self.y - d, self.w, (self.h + d * 2.0).max(0.0))
+    }
+
     pub fn offset(self, dx: f32, dy: f32) -> Self {
         rect(self.x + dx, self.y + dy, self.w, self.h)
     }

@@ -4,7 +4,13 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod downloads;
+mod library;
+mod page;
 mod shortcuts;
+pub use downloads::{Download, DownloadAction, DownloadId, DownloadState};
+pub use library::*;
+pub use page::{Media, PageAction, PageMenu};
 pub use shortcuts::shortcut;
 
 pub type CommandSink = Arc<dyn Fn(Command) + Send + Sync>;
@@ -92,6 +98,8 @@ pub struct Settings {
     pub restore_session: bool,
     pub memory: MemoryProfile,
     pub hardware_acceleration: bool,
+    /// Asks for a folder and a name before each download.
+    pub ask_download: bool,
 }
 
 impl Default for Settings {
@@ -108,6 +116,7 @@ impl Default for Settings {
             restore_session: true,
             memory: MemoryProfile::default(),
             hardware_acceleration: true,
+            ask_download: false,
         }
     }
 }
@@ -121,6 +130,7 @@ pub enum Page {
     Performance,
     History,
     Bookmarks,
+    Downloads,
     Error,
 }
 
@@ -242,6 +252,10 @@ pub struct Tab {
     pub cost: Cost,
     /// The first known reason why this background page does not rest.
     pub kept: Option<Reason>,
+    /// Downloads that this page started and that still run.
+    pub transfers: u32,
+    /// The page fills the screen, for example with a video.
+    pub fullscreen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -289,8 +303,10 @@ pub struct Snapshot {
     pub profile: String,
     pub private: bool,
     pub can_reopen: bool,
-    pub bookmarks: Arc<[Link]>,
-    pub history: Arc<[Link]>,
+    pub bookmarks: Arc<[Bookmark]>,
+    pub history: History,
+    /// Number of the current day at this place, for names such as "Today".
+    pub today: i64,
     pub metrics: Metrics,
     pub status: Option<String>,
     /// Temporary link preview for the active page. Must not change viewport bounds.
@@ -302,11 +318,20 @@ pub struct Snapshot {
     pub freed: Option<Freed>,
     /// A "free memory" command is still at work.
     pub freeing: bool,
+    /// Newest first. Kept in memory only.
+    pub downloads: Arc<[Download]>,
+    /// The window fills the screen because the user wants that for every page.
+    pub fullscreen: bool,
 }
 
 impl Snapshot {
     pub fn selected(&self) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == self.active)
+    }
+
+    /// Only the page is visible.
+    pub fn fills_screen(&self) -> bool {
+        self.fullscreen || self.selected().is_some_and(|t| t.fullscreen)
     }
 }
 
@@ -364,6 +389,29 @@ pub enum Command {
         site: String,
         on: bool,
     },
+    Download(DownloadId, DownloadAction),
+    /// Removes everything that has ended from the list. Files stay.
+    ClearDownloads,
+    /// Something from the menu of the page, for the place where it was opened.
+    InPage(PageAction),
+    /// Leaves the full screen of a page, or changes that of the window.
+    ToggleFullscreen,
+    /// Opens or closes the developer tools of the selected page.
+    ToggleTools,
     LayoutChanged,
     CloseWindow,
+    /// Forgets one page on one day.
+    RemoveVisit {
+        url: String,
+        day: i64,
+    },
+    RemoveDay(i64),
+    /// Replaces the bookmark with this address.
+    EditBookmark {
+        url: String,
+        to: Bookmark,
+    },
+    /// Both ask for a file first.
+    ImportBookmarks,
+    ExportBookmarks,
 }

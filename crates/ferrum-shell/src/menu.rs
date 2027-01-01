@@ -1,19 +1,22 @@
 //! Menus and confirmations. They are windows of their own, so they can leave the browser
 //! window and never move the page.
 use crate::app::{DIALOG, MENU, Msg, Shell};
-use crate::theme::{BODY, HEADING, SMALL};
+use crate::theme::{BODY, HEADING, SMALL, radius};
 use crate::widgets::{View, button};
 use ferrum_contract::{Command, Lifecycle, Page, TabId};
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
 use ferrum_ui::color::Color;
 use ferrum_ui::element::Place;
-use ferrum_ui::geom::{Edges, Rect, rect};
+use ferrum_ui::geom::{Edges, Rect, point, rect};
 use ferrum_ui::layout::{Align, FILL, Justify, Y};
 use ferrum_ui::runtime::{Cx, Key, vk};
 use ferrum_ui::scene::Side;
 use ferrum_ui::shape::Icon;
 use std::rc::Rc;
+
+/// Menus are at least this wide.
+const WIDTH: f32 = 252.0;
 
 pub enum Item {
     Entry {
@@ -44,6 +47,16 @@ impl Item {
             icon: None,
             label: label.into(),
             keys: "",
+            message,
+            enabled: true,
+        }
+    }
+
+    pub fn keyed(label: impl Into<String>, keys: &'static str, message: Msg) -> Self {
+        Self::Entry {
+            icon: None,
+            label: label.into(),
+            keys,
             message,
             enabled: true,
         }
@@ -82,12 +95,14 @@ fn entry(i: usize) -> Id {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     ClearHistory,
+    RemoveDay(i64),
 }
 
 impl Dialog {
     pub fn command(self) -> Command {
         match self {
             Self::ClearHistory => Command::ClearHistory,
+            Self::RemoveDay(day) => Command::RemoveDay(day),
         }
     }
 
@@ -97,6 +112,11 @@ impl Dialog {
                 "Clear history?",
                 "This clears the Ferrum history list and recently closed tabs. Cookies and open tabs stay in place.",
                 "Clear",
+            ),
+            Self::RemoveDay(_) => (
+                "Remove this day?",
+                "This removes every page of that day from the history. Cookies and open tabs stay in place.",
+                "Remove",
             ),
         }
     }
@@ -135,6 +155,12 @@ impl Shell {
                 send(Command::Open(Page::Bookmarks)),
             ),
             Item::new(
+                Icon::Download,
+                "Downloads",
+                "Ctrl+J",
+                send(Command::Open(Page::Downloads)),
+            ),
+            Item::new(
                 Icon::Gauge,
                 "Performance",
                 "",
@@ -152,6 +178,7 @@ impl Shell {
                     send(Command::ShowFind),
                 ),
                 Item::new(Icon::Print, "Print…", "Ctrl+P", send(Command::Print)),
+                Item::keyed("Developer tools", "F12", send(Command::ToggleTools)),
                 Item::Line,
             ]);
         }
@@ -160,7 +187,18 @@ impl Shell {
         } else {
             (Icon::TabsLeft, "Vertical tabs")
         };
+        let label_full = if self.view.fullscreen {
+            "Leave full screen"
+        } else {
+            "Full screen"
+        };
         items.extend([
+            Item::new(
+                Icon::Window,
+                label_full,
+                "F11",
+                send(Command::ToggleFullscreen),
+            ),
             Item::new(icon, label, "Ctrl+Shift+A", send(Command::ToggleLayout)),
             Item::new(
                 Icon::Settings,
@@ -169,11 +207,16 @@ impl Shell {
                 send(Command::Open(Page::Settings)),
             ),
         ]);
-        let button = Id::new("more");
+        // Ends below the button instead of reaching over the edge of the window.
+        // Without a toolbar it opens in the corner where the button was.
+        let button = cx
+            .rect(Id::new("more"))
+            .unwrap_or(rect(cx.window().w - 8.0, 0.0, 0.0, 0.0));
+        let anchor = rect(button.right() - WIDTH, button.y, WIDTH, button.h + 3.0);
         Menu {
             label: "Ferrum menu",
             items,
-            anchor: cx.rect(button).unwrap_or_default(),
+            anchor,
             side: Side::Bottom,
             origin: Id::NONE,
         }
@@ -305,8 +348,8 @@ impl Shell {
         ui.layer(MENU, place, |ui| {
             ui.column()
                 .arrows(Y)
-                .min_w(248.0)
-                .radius(8.0)
+                .min_w(WIDTH)
+                .radius(radius::SURFACE)
                 .fill(c.raised)
                 .border(1.0, c.line)
                 .shadow(c.popup_shadow())
@@ -343,7 +386,7 @@ impl Shell {
                                 ui.row()
                                     .id(id)
                                     .h(m.menu)
-                                    .radius(5.0)
+                                    .radius(radius::CONTROL)
                                     .pad(Edges::new(9.0, 0.0, 10.0, 0.0))
                                     .gap(10.0)
                                     .fill(if on { c.press } else { Color::CLEAR })
@@ -372,6 +415,7 @@ impl Shell {
                     }
                 });
         });
+        ui.ease_layer(point(0.0, -8.0));
     }
 
     pub fn dialog_layer(&mut self, ui: &mut View) {
@@ -388,7 +432,7 @@ impl Shell {
         ui.layer(DIALOG, place, |ui| {
             ui.column()
                 .w(width)
-                .radius(10.0)
+                .radius(12.0)
                 .fill(c.raised)
                 .border(1.0, c.line)
                 .shadow(c.popup_shadow())
@@ -413,6 +457,7 @@ impl Shell {
                         });
                 });
         });
+        ui.ease_layer(point(0.0, 10.0));
     }
 }
 
@@ -444,7 +489,7 @@ fn zoom_row(ui: &mut View, c: &crate::theme::Palette, height: f32, percent: u16)
             ui.stack()
                 .id(id.with(2))
                 .size(52.0, height - 4.0)
-                .radius(5.0)
+                .radius(radius::CONTROL)
                 .fill(fill)
                 .on_click(Msg::Do(Command::ZoomReset))
                 .hint("Reset zoom  (Ctrl+0)")

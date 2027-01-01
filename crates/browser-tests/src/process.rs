@@ -2,6 +2,8 @@
 //! never printed, because they can hold private details.
 use std::collections::HashMap;
 use windows::Win32::Foundation::*;
+use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::Security::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::ProcessStatus::*;
@@ -137,4 +139,41 @@ pub fn sandbox(id: u32) -> Result<Option<u32>> {
         let level = *GetSidSubAuthority(label.Label.Sid, 0);
         Ok(IsTokenRestricted(*token).is_ok().then_some(level))
     }
+}
+
+/// Ports on which the process or one of its children waits for connections.
+pub fn listening(root: u32) -> Vec<u16> {
+    let tree = tree(root);
+    let mut ports = Vec::new();
+    for (family, words, port, owner) in [(AF_INET, 6, 2, 5), (AF_INET6, 14, 5, 13)] {
+        let mut size = 0;
+        let mut table: Vec<u32> = Vec::new();
+        for _ in 0..4 {
+            let room = (!table.is_empty()).then(|| table.as_mut_ptr().cast());
+            // SAFETY: The buffer has at least the size that the call is told.
+            let status = unsafe {
+                GetExtendedTcpTable(
+                    room,
+                    &mut size,
+                    false,
+                    family.0.into(),
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                )
+            };
+            if status == 0 && room.is_some() {
+                break;
+            }
+            table = vec![0; size as usize / 4 + 64];
+            size = table.len() as u32 * 4;
+        }
+        // A count, then rows of 32-bit values. Ports are in network byte order.
+        let count = table.first().copied().unwrap_or(0) as usize;
+        for row in table[1..].chunks_exact(words).take(count) {
+            if tree.contains(&row[owner]) {
+                ports.push(u16::from_be(row[port] as u16));
+            }
+        }
+    }
+    ports
 }

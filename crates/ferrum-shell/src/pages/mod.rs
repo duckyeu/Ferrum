@@ -1,10 +1,14 @@
 //! Ferrum's own pages. They are drawn by the shell, so there is no privileged HTML and
 //! nothing a web page could reach.
+mod downloads;
 mod error;
+mod history;
 mod library;
 mod newtab;
 mod performance;
 pub mod settings;
+
+pub use performance::bytes;
 
 use crate::app::{PAGE, Shell};
 use crate::theme::{BODY, TITLE};
@@ -23,7 +27,9 @@ impl Shell {
             Page::Web => {}
             Page::NewTab => self.new_tab_page(ui),
             Page::Settings => self.settings_page(ui),
-            Page::History | Page::Bookmarks => self.library_page(ui),
+            Page::History => self.history_page(ui),
+            Page::Bookmarks => self.library_page(ui),
+            Page::Downloads => self.downloads_page(ui),
             Page::Performance => self.performance_page(ui),
             Page::Error => self.error_page(ui),
         }
@@ -47,6 +53,11 @@ impl Shell {
                     .pad(Edges::new(0.0, TOP, 0.0, 40.0))
                     .children(|ui| build(self, ui));
             });
+    }
+
+    /// Width of a group of settings, which the column gives all it has.
+    fn group_width(&self) -> f32 {
+        720.0_f32.min((self.frame.content.w - 48.0).max(200.0))
     }
 
     fn page_title(&self, ui: &mut View, title: &str, note: &str) {

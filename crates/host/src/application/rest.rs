@@ -176,7 +176,7 @@ impl Application {
 
     /// Notes which pages went to the background or came back. Runs after every change
     /// of the window.
-    pub(super) fn follow(&mut self) {
+    pub(super) fn attend(&mut self) {
         let now = self.now();
         let active = self.tabs.active();
         let mut left = false;

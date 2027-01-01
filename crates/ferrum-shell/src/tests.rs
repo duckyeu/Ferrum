@@ -5,15 +5,16 @@ use crate::menu::Dialog;
 use crate::tabs;
 use crate::theme::System;
 use ferrum_contract::{
-    Accent, Command, FindState, Icon, Layout, Lifecycle, Link, Metrics, Motion, Page, Reading,
-    Sample, Security, Settings, Snapshot, Tab, TabId, Theme,
+    Accent, Bookmark, Command, DAY, FindState, History, Icon, Layout, Lifecycle, Metrics, Motion,
+    Page, PageAction, PageMenu, PageVisit, Reading, Sample, Security, Settings, Snapshot, Tab,
+    TabId, Theme,
 };
 use ferrum_ui::Id;
 use ferrum_ui::color::Color;
 use ferrum_ui::geom::{Point, Rect, point, rect, size};
 use ferrum_ui::runtime::{Button, Clipboard, Effect, Event, Key, Runtime, vk};
 use ferrum_ui::text::TextSystem;
-use ferrum_ui::win::shot::{Camera, Picture};
+use ferrum_ui::win::shot::{Camera, Meter, Picture};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -231,11 +232,25 @@ fn four() -> Snapshot {
     }
 }
 
-fn links(list: &[(&str, &str)]) -> Arc<[Link]> {
+fn links(list: &[(&str, &str)]) -> Arc<[Bookmark]> {
     list.iter()
-        .map(|(title, url)| Link {
+        .map(|(title, url)| Bookmark {
             title: (*title).into(),
             url: (*url).into(),
+            folder: String::new(),
+        })
+        .collect()
+}
+
+fn visits(list: &[(&str, &str)]) -> History {
+    list.iter()
+        .map(|(title, url)| {
+            Arc::new(PageVisit {
+                title: (*title).into(),
+                url: (*url).into(),
+                time: 20_818 * DAY + 60,
+                visits: 1,
+            })
         })
         .collect()
 }
@@ -335,7 +350,7 @@ fn many_tabs_scroll_and_the_selected_one_stays_visible() {
 #[test]
 fn the_address_field_selects_edits_completes_and_submits() {
     let mut view = four();
-    view.history = links(&[("Router", "http://router.test/status")]);
+    view.history = visits(&[("Router", "http://router.test/status")]);
     let mut b = Bench::new(view);
     assert_eq!(b.address(), "www.rust-lang.org/learn");
     b.click(ADDRESS);
@@ -404,6 +419,11 @@ fn suggestions_work_with_keys_and_pointer() {
         b.take(),
         [Command::NewTab, Command::Submit("example.org".into())]
     );
+    // Shift still held from the last character does not swallow the key.
+    b.rt.with(|app, cx| app.focus_address(cx));
+    b.write("Who?");
+    b.key(Key::plain(vk::RETURN).shift());
+    assert_eq!(b.take(), [Command::Submit("Who?".into())]);
 }
 
 #[test]
@@ -488,7 +508,7 @@ fn a_tab_menu_offers_what_the_tab_can_do() {
 fn clearing_history_asks_first_and_defaults_to_no() {
     let mut view = four();
     view.tabs[1] = own(2, Page::History, "History");
-    view.history = links(&[("A", "https://a.test/"), ("B", "https://b.test/")]);
+    view.history = visits(&[("A", "https://a.test/"), ("B", "https://b.test/")]);
     let mut b = Bench::new(view);
     b.activate();
     b.click(Id::new("history.clear"));
@@ -501,6 +521,68 @@ fn clearing_history_asks_first_and_defaults_to_no() {
     b.key(Key::plain(vk::RETURN));
     assert_eq!(b.take(), [Command::ClearHistory]);
     assert!(!b.rt.is_modal());
+}
+
+#[test]
+fn history_entries_and_days_can_be_removed() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::History, "History");
+    view.history = visits(&[("A", "https://a.test/"), ("B", "https://b.test/")]);
+    let mut b = Bench::new(view);
+    b.activate();
+    let row = |i: u64| Id::new("link.row").with(i);
+    let gone = |url: &str| Command::RemoveVisit {
+        url: url.into(),
+        day: 20_818,
+    };
+    b.hover(row(2));
+    b.click(row(2).with(1));
+    assert_eq!(b.take(), [gone("https://b.test/")]);
+    b.rt.with(|_, cx| cx.focus(row(1)));
+    b.key(Key::plain(vk::DELETE));
+    assert_eq!(b.take(), [gone("https://a.test/")]);
+    b.click(row(0).with(1));
+    assert_eq!(b.take(), [], "a whole day needs a second answer");
+    b.key(Key::plain(vk::TAB));
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::RemoveDay(20_818)]);
+}
+
+#[test]
+fn a_bookmark_is_edited_in_a_form() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::Bookmarks, "Bookmarks");
+    view.bookmarks = links(&[("Iron", "https://iron.test/")]);
+    let mut b = Bench::new(view);
+    b.activate();
+    b.rt.with(|_, cx| cx.focus(Id::new("link.row").with(0)));
+    b.key(Key::plain(crate::form::F2));
+    assert!(b.rt.is_modal());
+    b.write("Rust");
+    b.key(Key::plain(vk::TAB));
+    b.write("no address");
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [], "a wrong address keeps the form open");
+    assert!(b.rt.is_modal());
+    b.key(Key::plain(0x41).ctrl());
+    b.write("rust.test/x");
+    b.key(Key::plain(vk::TAB));
+    b.write("Work");
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(
+        b.take(),
+        [Command::EditBookmark {
+            url: "https://iron.test/".into(),
+            to: Bookmark {
+                title: "Rust".into(),
+                url: "https://rust.test/x".into(),
+                folder: "Work".into(),
+            },
+        }]
+    );
+    assert!(!b.rt.is_modal());
+    b.click(Id::new("import"));
+    assert_eq!(b.take(), [Command::ImportBookmarks]);
 }
 
 #[test]
@@ -553,14 +635,15 @@ fn find_follows_typing_and_returns_to_the_page() {
 fn the_layout_switches_live_and_moves_the_page_once() {
     let mut b = Bench::new(four());
     let before = b.rt.app.pixels(b.rt.app.frame.content);
-    assert_eq!((before.x, before.width), (0, 1200));
+    assert_eq!((before.x, before.width), (6, 1188));
     b.show(|v| v.settings.layout = Layout::Left);
     let left = b.rt.app.pixels(b.rt.app.frame.content);
-    assert_eq!((left.x, left.width), (232, 968));
+    assert_eq!((left.x, left.width), (232, 962));
+    assert_eq!(left.y + left.height, 794, "the gap below the page");
     assert_eq!(b.take(), [Command::LayoutChanged]);
     b.show(|v| v.settings.layout = Layout::Right);
     let right = b.rt.app.pixels(b.rt.app.frame.content);
-    assert_eq!((right.x, right.width), (0, 968));
+    assert_eq!((right.x, right.width), (6, 962));
     b.take();
     // Collapsing gives the space back at once, expanding takes it at the end.
     b.show(|v| v.settings.sidebar_collapsed = true);
@@ -722,17 +805,21 @@ fn long_lists_only_build_visible_rows() {
     let mut view = four();
     view.tabs[1] = own(2, Page::History, "History");
     view.history = (0..500)
-        .map(|i| Link {
-            title: format!("Entry {i}"),
-            url: format!("https://site{i}.test/"),
+        .map(|i| {
+            Arc::new(PageVisit {
+                title: format!("Entry {i}").into(),
+                url: format!("https://site{i}.test/").into(),
+                ..Default::default()
+            })
         })
         .collect();
     let mut b = Bench::new(view);
     let row = |i: u64| Id::new("link.row").with(i);
-    assert!(b.has(row(0)) && !b.has(row(200)));
+    // The first line names the day.
+    assert!(b.has(row(1)) && !b.has(row(200)));
     b.rt.with(|_, cx| cx.scroll_to(PAGE, 200.0 * 38.0));
     b.settle();
-    assert!(!b.has(row(0)) && b.has(row(205)));
+    assert!(!b.has(row(1)) && b.has(row(205)));
 }
 
 #[test]
@@ -857,12 +944,213 @@ fn reduced_motion_shows_the_result_at_once() {
 }
 
 #[test]
+fn any_hue_can_be_the_accent() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::Settings, "Settings");
+    let mut b = Bench::new(view);
+    let hue = Id::new("setting").with(Id::new("Custom accent").0).with(1);
+    let bar = b.rect(hue);
+    let accents = |sent: Vec<Command>| -> Vec<Accent> {
+        let accent = |c| match c {
+            Command::SetSettings(s) => Some(s.accent),
+            _ => None,
+        };
+        sent.into_iter().filter_map(accent).collect()
+    };
+    let at = |part: f32| point(bar.x + bar.w * part, bar.center().y);
+    let before = b.rt.app.c.accent;
+    b.rt.pointer_down(at(0.25), Button::Left, 1, false);
+    b.settle();
+    let green = crate::theme::accent_of_hue(90.0);
+    assert_eq!(accents(b.take()), [green]);
+    b.rt.pointer_moved(at(0.5));
+    b.settle();
+    assert_ne!(b.rt.app.c.accent, before, "seen while it is dragged");
+    assert_eq!(b.take(), [], "and saved at the end");
+    b.rt.pointer_up(at(0.5), Button::Left);
+    b.settle();
+    assert_eq!(
+        accents(b.take()),
+        [crate::theme::accent_of_hue(180.0)],
+        "once"
+    );
+    b.activate();
+    b.rt.with(|_, cx| cx.focus_visibly(hue));
+    b.settle();
+    b.key(Key::plain(vk::RIGHT));
+    assert_eq!(accents(b.take()).len(), 1);
+}
+
+#[test]
+fn a_section_name_scrolls_to_its_settings() {
+    let mut view = four();
+    view.tabs[1] = own(2, Page::Settings, "Settings");
+    let mut b = Bench::new(view);
+    let heading = Id::new("Privacy");
+    let before = b.rect(heading).y;
+    let link = Id::new("section").with(heading.0);
+    let place = b.rect(link);
+    b.click(link);
+    let page = b.rt.app.frame.content;
+    assert!(b.rect(heading).y < before && b.rect(heading).y >= page.y);
+    assert_eq!(b.rect(link), place, "the names stay in place");
+}
+
+#[test]
+fn a_small_window_narrows_the_sidebar_and_a_maximized_one_has_no_frame() {
+    let mut view = four();
+    view.settings.layout = Layout::Left;
+    view.settings.sidebar_width = 480;
+    let mut b = Bench::new(view);
+    assert_eq!(b.rect(SIDEBAR).w, 480.0);
+    b.rt.set_window(size(640.0, 430.0), 1.0, rect(0.0, 0.0, 1200.0, 800.0));
+    b.settle();
+    assert_eq!(b.rect(SIDEBAR).w, 200.0);
+    assert!(b.rect(ADDRESS_BOX).w > 100.0);
+    b.rt.set_window(size(1200.0, 800.0), 1.0, rect(0.0, 0.0, 1200.0, 800.0));
+    b.rt.set_maximized(true);
+    b.settle();
+    let page = b.rt.app.frame.content;
+    assert_eq!(
+        (page.x, page.right(), page.bottom()),
+        (480.0, 1200.0, 800.0)
+    );
+}
+
+#[test]
+fn the_highlight_slides_and_neighbours_follow() {
+    let mut b = Bench::new(four());
+    let last = b.rect(tabs::id(TabId(4)));
+    let step = |b: &mut Bench| {
+        b.now += Duration::from_millis(16);
+        b.rt.frame(b.now);
+    };
+    b.rt.with(|app, cx| {
+        let mut view = app.view.clone();
+        view.active = TabId(4);
+        app.show(&view, cx);
+    });
+    step(&mut b);
+    step(&mut b);
+    assert!(b.rt.is_moving(), "the highlight is on its way");
+    b.settle();
+    b.rt.with(|app, cx| {
+        let mut view = app.view.clone();
+        view.tabs.remove(0);
+        app.show(&view, cx);
+    });
+    step(&mut b);
+    step(&mut b);
+    let between = b.rect(tabs::id(TabId(4))).x;
+    b.settle();
+    let end = b.rect(tabs::id(TabId(4))).x;
+    assert!(
+        end < between && between < last.x,
+        "{end} {between} {last:?}"
+    );
+    // At rest nothing asks for another frame.
+    assert!(!b.rt.is_moving() && !b.rt.needs_frame());
+}
+
+#[test]
+fn the_sidebar_tells_only_known_memory_and_collapses() {
+    let mut view = four();
+    view.settings.layout = Layout::Left;
+    let mut b = Bench::new(view);
+    assert!(!b.has(Id::new("tally")));
+    b.show(|v| v.metrics.private_bytes = Reading::Measured(300 << 20));
+    assert!(b.has(Id::new("tally")));
+    b.click(Id::new("collapse"));
+    assert!(matches!(
+        b.take()[..],
+        [Command::SetSettings(Settings {
+            sidebar_collapsed: true,
+            ..
+        })]
+    ));
+}
+
+#[test]
 fn closing_the_window_and_system_changes_reach_the_shell() {
     let mut b = Bench::new(four());
     b.rt.event(Event::CloseRequested);
     assert_eq!(b.take(), [Command::CloseWindow]);
     b.rt.event(Event::SystemChanged);
     b.settle();
+}
+
+// Time from an event to the finished picture, only of what changed:
+// cargo test --release -p ferrum-shell frame_times -- --ignored --nocapture
+#[test]
+#[ignore = "measures time"]
+fn frame_times() {
+    type Act = fn(&mut Bench, usize);
+    let select: Act = |b, i| {
+        let mut view = b.rt.app.view.clone();
+        view.active = TabId([4, 5, 7][i % 3]);
+        b.rt.with(|app, cx| app.show(&view, cx));
+    };
+    let toggle: Act = |b, _| {
+        let mut view = b.rt.app.view.clone();
+        view.settings.sidebar_collapsed ^= true;
+        b.rt.with(|app, cx| app.show(&view, cx));
+    };
+    let page: Act = |b, i| {
+        let mut view = b.rt.app.view.clone();
+        let (page, name) = [(Page::Settings, "Settings"), (Page::History, "History")][i % 2];
+        open(&mut view, page, name);
+        b.rt.with(|app, cx| app.show(&view, cx));
+    };
+    let hover: Act = |b, i| {
+        let at = b.rect(tabs::id(TabId([3, 6, 8][i % 3]))).center();
+        b.rt.pointer_moved(at);
+    };
+    let menu: Act = |b, _| {
+        b.rt.key(Key::plain(vk::F10));
+    };
+    for (name, layout, act) in [
+        ("hover a tab", Layout::Horizontal, hover),
+        ("select a tab", Layout::Horizontal, select),
+        ("select a tab", Layout::Left, select),
+        ("slide the sidebar", Layout::Left, toggle),
+        ("open a page", Layout::Left, page),
+        ("open a menu", Layout::Left, menu),
+    ] {
+        let mut view = rich();
+        view.settings.layout = layout;
+        let mut b = Bench::with(view, DARK, 1600.0, 1000.0, 1.5);
+        let mut meter = Meter::new(2400, 1500).unwrap();
+        b.activate();
+        meter.paint(&mut b.rt).unwrap();
+        let (mut times, mut pixels, mut most) = (Vec::new(), 0.0, 0);
+        for i in 0..40 {
+            act(&mut b, i);
+            let mut frames = 0;
+            loop {
+                b.now += Duration::from_millis(7);
+                let start = Instant::now();
+                b.rt.frame(b.now);
+                let painted = meter.paint(&mut b.rt).unwrap();
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+                pixels += painted;
+                frames += 1;
+                if !b.rt.is_moving() || frames > 400 {
+                    break;
+                }
+            }
+            most = most.max(frames);
+        }
+        times.sort_by(f64::total_cmp);
+        let at = |part: f64| times[(times.len() as f64 * part) as usize];
+        println!(
+            "{name:18} {layout:?}: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms, {most} frames, \
+             {:.1} % of the window per frame",
+            at(0.5),
+            at(0.95),
+            times[times.len() - 1],
+            pixels / times.len() as f32 / 36_000.0,
+        );
+    }
 }
 
 // Pictures for design review: FERRUM_GALLERY=<directory> cargo test -p ferrum-shell
@@ -912,17 +1200,15 @@ fn rich() -> Snapshot {
         ),
         ("Weather", "https://weather.example/today"),
     ]);
-    let history: Vec<(String, String)> = (0..60)
+    let history = (0..60)
         .map(|i| {
-            (
-                format!("Visited page number {i} with a descriptive title"),
-                format!("https://site{}.example/articles/{i}?ref=index", i % 9),
-            )
+            Arc::new(PageVisit {
+                title: format!("Visited page number {i} with a descriptive title").into(),
+                url: format!("https://site{}.example/articles/{i}?ref=index", i % 9).into(),
+                time: 20_818 * DAY + 60_000 - i * 4000,
+                visits: 1,
+            })
         })
-        .collect();
-    let history = history
-        .into_iter()
-        .map(|(title, url)| Link { title, url })
         .collect();
     let mb = 1024 * 1024;
     let samples = (0..90_u64)
@@ -943,6 +1229,7 @@ fn rich() -> Snapshot {
         can_reopen: true,
         bookmarks,
         history,
+        today: 20_818,
         metrics: Metrics {
             cpu_percent: Reading::Measured(3.4),
             private_bytes: Reading::Measured(412 * mb),
@@ -1011,6 +1298,54 @@ fn gallery() {
             still,
         ),
         ("web-private", 1.0, |v| v.private = true, still),
+        ("web-top-narrow", 1.0, |_| {}, still),
+        ("web-top-maximized", 1.0, |_| {}, still),
+        (
+            "web-left-maximized",
+            1.0,
+            |v| v.settings.layout = Layout::Left,
+            still,
+        ),
+        (
+            "web-left-narrow-light",
+            1.0,
+            |v| {
+                v.settings.layout = Layout::Left;
+                v.settings.theme = Theme::Light;
+            },
+            still,
+        ),
+        (
+            "settings-narrow",
+            1.0,
+            |v| open(v, Page::Settings, "Settings"),
+            still,
+        ),
+        (
+            "newtab-narrow",
+            1.0,
+            |v| open(v, Page::NewTab, "New tab"),
+            still,
+        ),
+        (
+            "web-left-compact",
+            1.0,
+            |v| {
+                v.settings.layout = Layout::Left;
+                v.settings.compact = true;
+            },
+            still,
+        ),
+        (
+            "settings-custom-light",
+            1.0,
+            |v| {
+                open(v, Page::Settings, "Settings");
+                v.settings.theme = Theme::Light;
+                v.settings.accent = Accent::Custom(0x3f_9d_87);
+            },
+            still,
+        ),
         (
             "web-left-private-150",
             1.5,
@@ -1223,7 +1558,13 @@ fn gallery() {
         }
         let mut view = rich();
         change(&mut view);
-        let mut b = Bench::with(view, DARK, 1200.0, 760.0, scale);
+        let width = if name.contains("narrow") {
+            640.0
+        } else {
+            1200.0
+        };
+        let mut b = Bench::with(view, DARK, width, 760.0, scale);
+        b.rt.set_maximized(name.contains("maximized"));
         b.rt.foreground(true);
         act(&mut b);
         b.settle();
@@ -1232,4 +1573,82 @@ fn gallery() {
             .save_png(&folder.join(format!("{name}.png")))
             .unwrap();
     }
+}
+
+#[test]
+fn the_menu_of_a_page_lists_only_what_applies() {
+    let mut b = Bench::new(four());
+    let labels = |b: &Bench, page: &PageMenu| -> Vec<String> {
+        let menu = b.rt.app.page_menu(page);
+        let entries = menu.items.iter().filter_map(|i| match i {
+            crate::menu::Item::Entry { label, .. } => Some(label.clone()),
+            _ => None,
+        });
+        entries.collect()
+    };
+    let nothing = PageMenu::default();
+    assert_eq!(
+        labels(&b, &nothing),
+        ["Back", "Reload", "Find on page", "Print…", "Inspect"]
+    );
+    // A mail address can only be copied.
+    let mail = PageMenu {
+        link: true,
+        ..nothing.clone()
+    };
+    assert_eq!(labels(&b, &mail), ["Copy link", "Inspect"]);
+    let text = PageMenu {
+        selection: Some("rust".into()),
+        copy: true,
+        select_all: true,
+        x: 40,
+        y: 50,
+        keyboard: true,
+        ..nothing
+    };
+    assert_eq!(
+        labels(&b, &text),
+        [
+            "Copy",
+            "Select all",
+            "Search DuckDuckGo for “rust”",
+            "Inspect"
+        ]
+    );
+    b.rt.with(|app, cx| {
+        let menu = app.page_menu(&text);
+        app.open_menu_from_page(menu, true, cx);
+    });
+    b.settle();
+    assert_eq!(b.focused(), MENU.with(1));
+    b.key(Key::plain(vk::RETURN));
+    // The page has the keyboard again before it copies.
+    assert_eq!(
+        b.take(),
+        [Command::FocusContent, Command::InPage(PageAction::Copy)]
+    );
+}
+
+#[test]
+fn a_page_can_be_used_while_it_comes_in() {
+    let mut view = four();
+    view.history = visits(&[("Iron", "https://en.wikipedia.org/wiki/Iron")]);
+    let mut b = Bench::new(view);
+    b.rt.with(|app, cx| {
+        let mut view = app.view.clone();
+        open(&mut view, Page::History, "History");
+        app.show(&view, cx);
+    });
+    b.now += Duration::from_millis(16);
+    b.rt.frame(b.now);
+    let button = Id::new("history.clear");
+    assert!(b.rt.is_moving() && b.has(button));
+    let at = b.rect(button).center();
+    b.rt.pointer_moved(at);
+    b.rt.pointer_down(at, Button::Left, 1, false);
+    b.now += Duration::from_millis(16);
+    b.rt.frame(b.now);
+    b.rt.pointer_up(at, Button::Left);
+    b.settle();
+    assert!(b.rt.app.dialog.is_some());
 }

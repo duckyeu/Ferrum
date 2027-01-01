@@ -4,10 +4,14 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod filter;
+mod form;
 mod menu;
 mod omnibox;
 mod overlay;
+mod page_menu;
 mod pages;
+mod sidebar;
 mod tabs;
 #[cfg(test)]
 mod tests;
