@@ -44,6 +44,12 @@ pub struct WebView {
     target: Target,
 }
 
+/// The window that Chromium draws into, inside the one that CEF made for it.
+fn page_window(host: &BrowserHost) -> windows_sys::Win32::Foundation::HWND {
+    // SAFETY: The browser is alive, so its window is. Null is fine for every caller.
+    unsafe { GetWindow(host.window_handle().0.cast(), GW_CHILD) }
+}
+
 impl WebView {
     pub fn create(
         key: Key,
@@ -177,8 +183,11 @@ impl WebView {
         if !show {
             if changed {
                 host.set_focus(0);
-                // SAFETY: The viewport is alive on its creating UI thread.
+                // SAFETY: The windows are alive on their creating UI thread.
                 unsafe {
+                    // First its own window, while it still counts as visible. Chromium
+                    // does not notice that a window around it goes away.
+                    ShowWindow(page_window(&host), SW_HIDE);
                     ShowWindow(self.viewport, SW_HIDE);
                 }
             }
@@ -208,6 +217,7 @@ impl WebView {
             // SAFETY: Positioning has completed. Focus is controlled separately.
             unsafe {
                 ShowWindow(self.viewport, SW_SHOWNOACTIVATE);
+                ShowWindow(page_window(&host), SW_SHOWNOACTIVATE);
             }
         }
     }
