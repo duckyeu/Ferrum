@@ -24,11 +24,11 @@
 
 `history.log` in the profile has one line per visit. A visit appends a line and never rewrites the file. Removing something writes it anew, so removed pages do not stay on the disk. Visits of the same page on the same day share an entry with a counter. The history is read on a thread while Chromium starts.
 
-Older profiles kept the history in `profile.json`. Its entries are taken over and shown as visits without a date. Lines that cannot be read are skipped. Before Ferrum rewrites a file with such lines, it keeps a copy named `history.damaged-1.log`. Clearing the history deletes these copies too.
+Older profiles kept the history in `state.json`. Its entries are taken over and shown as visits without a date. Lines that cannot be read are skipped. Before Ferrum rewrites a file with such lines, it keeps a copy named `history.damaged-1.log`. Clearing the history deletes these copies too.
 
 The bookmark file is untrusted. The parser takes only `http` and `https` addresses and reads at most 64 MiB, 5,000 bookmarks and 32 nested folders. It renders and requests nothing.
 
-Bookmarks, shortcuts, groups, tabs and settings are in `profile.json`, which is replaced as a whole. Private windows save none of this.
+Bookmarks, shortcuts, groups, tabs and settings are in `state.json`, which is replaced as a whole. Private windows save none of this.
 
 ### Measured
 
