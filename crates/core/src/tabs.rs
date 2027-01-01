@@ -9,14 +9,18 @@ use crate::{
         resolve,
     },
     privacy::{dns_server, downgrade, upgrade},
-    profile::{MAX_TABS, MAX_TRAIL, MAX_UNPROTECTED, ProfileData, SavedTab, validated_settings},
+    profile::{
+        MAX_AWAKE, MAX_TABS, MAX_TRAIL, MAX_UNPROTECTED, ProfileData, SavedTab, is_site,
+        validated_settings,
+    },
     sites::{MAX_PINS, sites},
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Answer, Bookmark, ClearData, ClosedTab, Command, DAY, Download, DownloadAction, DownloadId,
-    FindState, Group, History, Icon, Layout, Lifecycle, Link, Page, PageAction, PageVisit, Panel,
-    Permission, SearchEngine, SecureDns, Security, Settings, Snapshot, Tab, TabId,
+    Answer, Bookmark, ClearData, ClosedTab, Command, Cost, DAY, Download, DownloadAction,
+    DownloadId, FindState, Freed, Group, History, Icon, Layout, Lifecycle, Link, Page, PageAction,
+    PageVisit, Panel, Permission, Reason, SearchEngine, SecureDns, Security, Settings, Snapshot,
+    Tab, TabId,
 };
 mod asks;
 
@@ -64,6 +68,7 @@ pub enum Effect {
     LeaveFullscreen,
     ToggleTools,
     CloseWindow,
+    FreeMemory,
     ImportBookmarks,
     ExportBookmarks,
     Show(Panel),
@@ -273,6 +278,7 @@ impl Tabs {
                 } else {
                     data.history
                 },
+                awake: data.awake.into(),
                 dns_template: data.dns_template.into(),
                 search_template: data.search_template.into(),
                 today: history::utc_clock().div_euclid(DAY),
@@ -485,6 +491,7 @@ impl Tabs {
         data.settings = self.view.settings;
         data.history = self.view.history.clone();
         data.bookmarks = self.view.bookmarks.clone();
+        data.awake = self.view.awake.to_vec();
         data.search_template = self.view.search_template.to_string();
         data.pins = self.pins.clone();
         data.dns_template = self.view.dns_template.to_string();
@@ -520,6 +527,7 @@ impl Tabs {
             groups::edit(&mut self.view, group, |g| g.collapsed = false);
         }
         let tab = &mut self.view.tabs[index];
+        tab.kept = None;
         tab.lifecycle = match tab.lifecycle {
             Lifecycle::Discarded | Lifecycle::Restoring => Lifecycle::Restoring,
             _ => Lifecycle::Active,
@@ -845,9 +853,72 @@ impl Tabs {
                 && !tab.pinned
                 && !tab.loading
                 && tab.page == Page::Web
-                && tab.lifecycle == Lifecycle::Background
+                && matches!(tab.lifecycle, Lifecycle::Background | Lifecycle::Frozen)
                 && self.trails.get(&id).is_some_and(|t| t.recoverable)
         })
+    }
+
+    fn keep_awake(&mut self, site: String, on: bool) {
+        let mut sites = self.view.awake.to_vec();
+        sites.retain(|s| *s != site);
+        if on {
+            if !is_site(&site) || sites.len() >= MAX_AWAKE {
+                self.set_status("This site cannot be added to the list.");
+                return;
+            }
+            sites.push(site);
+            sites.sort_unstable();
+        }
+        self.view.awake = sites.into();
+        self.dirty = true;
+    }
+
+    /// Everything the browser itself knows against resting a page. The host adds what
+    /// Chromium and the page report.
+    pub fn reasons(&self, id: TabId) -> impl Iterator<Item = Reason> {
+        let tab = self.tab(id);
+        let is = |on: bool, reason| on.then_some(reason);
+        let listed = tab
+            .and_then(|t| WebUrl::parse(&t.url))
+            .is_some_and(|url| self.view.awake.iter().any(|s| s == url.host()));
+        [
+            is(tab.is_some_and(|t| t.pinned), Reason::Pinned),
+            is(listed, Reason::Excluded),
+            is(tab.is_none_or(|t| t.loading), Reason::Loading),
+            is(tab.is_some_and(|t| t.question.is_some()), Reason::Question),
+            is(tab.is_some_and(|t| t.transfers > 0), Reason::Transfer),
+            is(self.recovery_url(id).is_none(), Reason::Unrepeatable),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Chromium confirmed that a background page stopped or runs again.
+    pub fn frozen(&mut self, id: TabId, frozen: bool) {
+        let Some(index) = self.index(id) else { return };
+        let state = &mut self.view.tabs[index].lifecycle;
+        *state = match (*state, frozen) {
+            (Lifecycle::Background, true) => Lifecycle::Frozen,
+            (Lifecycle::Frozen, false) => Lifecycle::Background,
+            (other, _) => other,
+        };
+    }
+
+    pub fn set_kept(&mut self, id: TabId, kept: Option<Reason>) {
+        if let Some(index) = self.index(id) {
+            self.view.tabs[index].kept = kept;
+        }
+    }
+
+    pub fn set_costs(&mut self, mut costs: HashMap<TabId, Cost>) {
+        for tab in &mut self.view.tabs {
+            tab.cost = costs.remove(&tab.id).unwrap_or_default();
+        }
+    }
+
+    pub fn set_freeing(&mut self, busy: bool, freed: Option<Freed>) {
+        self.view.freeing = busy;
+        self.view.freed = freed;
     }
 
     /// Only confirmed GET records may be materialized after an earlier view
@@ -905,6 +976,8 @@ impl Tabs {
             return;
         }
         tab.find = None;
+        tab.kept = None;
+        tab.cost = Cost::default();
         tab.fullscreen = false;
         asks::forget_page(tab);
         tab.lifecycle = if id == self.view.active {
@@ -1100,6 +1173,8 @@ impl Tabs {
             CloseActive => return Effect::Close(active),
             CloseTab(id) => return Effect::Close(id),
             CloseWindow => return Effect::CloseWindow,
+            FreeMemory => return Effect::FreeMemory,
+            KeepAwake { site, on } => self.keep_awake(site, on),
             Discard(id) if self.can_discard(id) => return Effect::ConfirmDiscard(id),
             Discard(_) => self.set_status("Only loaded, unpinned background pages with a recoverable address can be discarded."),
             Reopen => {

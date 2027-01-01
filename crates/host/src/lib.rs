@@ -15,9 +15,11 @@ mod folders;
 mod icons;
 mod launch;
 mod monitor;
+mod page;
 mod permissions;
 mod prefs;
 mod probe;
+mod renderer;
 mod shield;
 mod sound;
 mod tools;
@@ -75,7 +77,7 @@ pub unsafe extern "C" fn RunWinMain(
     let args = MainArgs {
         instance: sys::HINSTANCE(instance.cast()),
     };
-    let code = execute_process(Some(&args), None, sandbox);
+    let code = execute_process(Some(&args), Some(&mut renderer::Child::new()), sandbox);
     if code >= 0 {
         return code;
     }
@@ -106,18 +108,6 @@ pub unsafe extern "C" fn RunWinMain(
         log_severity: LogSeverity::DISABLE,
         ..Default::default()
     };
-    let mut app = {
-        let settings = launch.tabs.snapshot().settings;
-        bootstrap::Policies::new(settings.hardware_acceleration, settings.privacy_signal)
-    };
-    if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) == 0 {
-        return 3;
-    }
-    if !prefs::start() {
-        shutdown();
-        return 7;
-    }
-    permissions::start(&launch.root);
     launch.tabs.set_clock(clock::local);
     if let Some(profile) = &mut launch.profile {
         match profile.history() {
@@ -125,27 +115,45 @@ pub unsafe extern "C" fn RunWinMain(
                 launch.tabs.dispatch(ferrum_contract::Command::ClearHistory);
             }
             Ok(history) => launch.tabs.set_history(history),
-            Err(error) => {
-                shutdown();
-                return refuse(&error);
-            }
+            Err(error) => return refuse(&error),
         }
     }
+    let mut app = {
+        let settings = launch.tabs.snapshot().settings;
+        bootstrap::Policies::new(settings.hardware_acceleration, settings.privacy_signal)
+    };
     let kept = launch.profile.is_some();
     let mut clear = clear;
-    let outcome = if launch.probe {
-        probe::run()
-    } else if let Ok(last) = application::run(
-        start,
-        launch.tabs,
-        launch.profile,
-        launch.address,
-        root.clone(),
-    ) {
-        clear = last;
-        0
+    // The window appears first, because Chromium needs longer than everything else.
+    let window = if launch.probe {
+        None
     } else {
-        6
+        match application::open(start, launch.tabs, launch.profile, root.clone()) {
+            Ok(window) => Some(window),
+            Err(_) => return 6,
+        }
+    };
+    let failed = if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) == 0 {
+        3
+    } else if !prefs::start() {
+        shutdown();
+        7
+    } else {
+        permissions::start(&root);
+        0
+    };
+    if failed != 0 {
+        if let Some(window) = window {
+            application::abandon(window);
+        }
+        return failed;
+    }
+    let outcome = match window {
+        None => probe::run(),
+        Some(window) => {
+            clear = application::run(window, launch.address);
+            0
+        }
     };
     shutdown();
     if kept {

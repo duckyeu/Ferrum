@@ -20,7 +20,7 @@ cargo run -p browser-tests -- --keep             keeps pictures of every step
 | library | Import and export of bookmarks through the dialogs of Windows, clearing data and on exit with a search through every file of the profile, an own search engine, tab search and sites of a new tab |
 | privacy | Refused tracker requests and exceptions, cookies of a framed site, Global Privacy Control, HTTPS first with the way back, an own DNS server, clearing one site |
 | session | Tab groups, every tab layout with a live page, window resizing, lazy session restore, settings, separate profiles, private windows that leave nothing behind |
-| lifecycle | Sleep and waking with measured memory, forms that are never sent twice, pages that keep the window open |
+| lifecycle | Hidden pages that stop, automatic freezing and closing, what protects a page from it, the command that frees memory, sleep and waking with measured memory, forms that are never sent twice, pages that keep the window open |
 
 `cargo test --workspace` covers the parts without a browser. Each test of the shell also reads the whole interface through the accessibility consumer, which refuses broken references and controls without a name.
 
@@ -40,6 +40,6 @@ A deliberately broken connection may cause multiple transport attempts before th
 
 ## Limits
 
-Automatic reclamation remains disabled. The host cannot yet prove absence of all unsaved work, audio, capture, active transfers and other protected operations. The manual path warns about possible data loss, excludes pinned, active, loading and unrepeatable entries and respects Chromium's unload decision. Back and Forward history can retain verified addresses. Full form state, script state and scroll restoration are unverified. A new dormant session record has no live renderer. A merely hidden live page stays Background.
+Automatic rest and its limits are described in [features/memory.md](features/memory.md). The manual path warns about possible data loss, excludes pinned, active, loading and unrepeatable entries and respects Chromium's unload decision. Back and Forward history can retain verified addresses. Form and script state do not come back. A new dormant session record has no live renderer. A merely hidden live page stays Background.
 
 Repeat on final UI integration, Windows 10, additional GPUs, shared-renderer scenarios and representative multi-tab workloads. No competitor benchmark or production battery claim follows from these runs.

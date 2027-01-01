@@ -80,9 +80,13 @@ pub enum SearchEngine {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MemoryProfile {
-    #[default]
+    /// Earlier builds had no choice and always stored `Disabled`, so that word means
+    /// nothing. Someone who turns resting off stores `Off`.
+    #[serde(rename = "Off")]
     Disabled,
     Conservative,
+    #[default]
+    #[serde(alias = "Disabled")]
     Balanced,
     Aggressive,
 }
@@ -126,7 +130,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             search: SearchEngine::DuckDuckGo,
             restore_session: true,
-            memory: MemoryProfile::Disabled,
+            memory: MemoryProfile::default(),
             hardware_acceleration: true,
             clear_on_exit: ClearData::default(),
             https_first: true,
@@ -187,6 +191,68 @@ pub struct FindState {
     pub current: i32,
 }
 
+/// Why a page in the background keeps running or stays loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Pinned,
+    /// The user listed this site.
+    Excluded,
+    Loading,
+    Audio,
+    Capture,
+    /// It waits for an answer of the user.
+    Question,
+    Transfer,
+    DevTools,
+    /// It changed its title in the background, as mail and chat do.
+    News,
+    Typed,
+    /// Its address alone does not bring it back, for example after a form was sent.
+    Unrepeatable,
+    /// It asked to stay when Ferrum wanted to close it.
+    Objected,
+}
+
+impl Reason {
+    pub const ALL: [Self; 12] = [
+        Self::Pinned,
+        Self::Excluded,
+        Self::Loading,
+        Self::Audio,
+        Self::Capture,
+        Self::Question,
+        Self::Transfer,
+        Self::DevTools,
+        Self::News,
+        Self::Typed,
+        Self::Unrepeatable,
+        Self::Objected,
+    ];
+
+    /// Only closing the page would lose something. It may be frozen.
+    pub fn survives_freeze(self) -> bool {
+        matches!(self, Self::Typed | Self::Unrepeatable | Self::Objected)
+    }
+}
+
+/// What the renderer processes of a tab use. Several tabs can share a process. The use
+/// of a shared process is divided evenly and marked as an estimate.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Cost {
+    pub private_bytes: Reading<u64>,
+    pub cpu_percent: Reading<f64>,
+    pub shared: bool,
+}
+
+/// Private memory of all browser processes around the last "free memory" command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Freed {
+    pub before: u64,
+    pub after: u64,
+    /// Tabs that were put to sleep by it.
+    pub slept: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Tab {
     pub id: TabId,
@@ -207,6 +273,10 @@ pub struct Tab {
     pub security: Security,
     pub zoom_percent: u16,
     pub error: Option<String>,
+    /// Known while something shows it. Empty for a tab without a live page.
+    pub cost: Cost,
+    /// The first known reason why this background page does not rest.
+    pub kept: Option<Reason>,
     /// The address was upgraded, and the site may still work without encryption.
     pub offer_http: bool,
     /// Requests to trackers that this page was refused.
@@ -292,6 +362,12 @@ pub struct Snapshot {
     /// Temporary link preview for the active page. Must not change viewport bounds.
     pub hovered_url: Option<String>,
     pub restart_required: bool,
+    /// Sites (host names) whose pages never rest.
+    pub awake: Arc<[String]>,
+    /// Measured by the last "free memory" command.
+    pub freed: Option<Freed>,
+    /// A "free memory" command is still at work.
+    pub freeing: bool,
     /// Newest first. Kept in memory only.
     pub downloads: Arc<[Download]>,
     /// The window fills the screen because the user wants that for every page.
@@ -356,6 +432,13 @@ pub enum Command {
     Print,
     NewPrivateWindow,
     Discard(TabId),
+    /// Collects garbage in the background and puts every page to sleep that may.
+    FreeMemory,
+    /// Adds or removes a site whose pages never rest.
+    KeepAwake {
+        site: String,
+        on: bool,
+    },
     Download(DownloadId, DownloadAction),
     /// Removes everything that has ended from the list. Files stay.
     ClearDownloads,

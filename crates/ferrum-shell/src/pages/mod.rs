@@ -8,7 +8,7 @@ mod newtab;
 mod performance;
 pub mod settings;
 
-pub use performance::bytes;
+pub use performance::{bytes, site};
 
 use crate::app::{PAGE, Shell};
 use crate::theme::{BODY, TITLE};

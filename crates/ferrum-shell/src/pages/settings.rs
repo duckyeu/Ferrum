@@ -4,7 +4,7 @@ use crate::app::{Msg, PAGE, SEARCH, Shell};
 use crate::form::Subject;
 use crate::theme::{BODY, HEADING, SMALL, accent_seed, hue_color, radius};
 use crate::widgets::{View, button, search, segments, switch};
-use ferrum_contract::{Accent, Layout, Motion, SearchEngine, SecureDns, Theme};
+use ferrum_contract::{Accent, Layout, MemoryProfile, Motion, SearchEngine, SecureDns, Theme};
 use ferrum_ui::Id;
 use ferrum_ui::access::{Numeric, Role};
 use ferrum_ui::color::Color;
@@ -325,6 +325,35 @@ impl Shell {
                 ),
             );
         }
+        let rest = |memory| {
+            (
+                s.memory == memory,
+                self.with_settings(|s| s.memory = memory),
+            )
+        };
+        row(
+            "Performance",
+            "Sleeping tabs",
+            match s.memory {
+                MemoryProfile::Disabled => "Pages in the background keep running.",
+                MemoryProfile::Conservative => {
+                    "Freezes unused pages after 10 minutes. Closes them only when memory runs out."
+                }
+                MemoryProfile::Balanced => {
+                    "Freezes unused pages after 5 minutes and closes them after 2 hours, or when memory runs out."
+                }
+                MemoryProfile::Aggressive => {
+                    "Freezes unused pages after a minute and closes them after 15 minutes."
+                }
+            },
+            "memory ram sleep discard freeze background unload saver",
+            Control::Segments(vec![
+                pick("Off", rest(MemoryProfile::Disabled)),
+                pick("Careful", rest(MemoryProfile::Conservative)),
+                pick("Balanced", rest(MemoryProfile::Balanced)),
+                pick("Strong", rest(MemoryProfile::Aggressive)),
+            ]),
+        );
         row(
             "Performance",
             "Hardware acceleration",

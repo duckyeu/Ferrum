@@ -244,6 +244,8 @@ impl<M: Clone + 'static> Builder<'_, M> {
         let mut node = Node::new(a.role);
         node.set_bounds(self.bounds(rect));
         match &a.label {
+            // The name of a text is what it says. Windows ignores a label here.
+            Some(label) if a.role == Role::Label => node.set_value(&**label),
             Some(label) => node.set_label(&**label),
             None if named_by_content(a.role) => {
                 let mut text = String::new();

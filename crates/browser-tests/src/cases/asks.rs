@@ -315,7 +315,7 @@ pub fn files(test: &Test) {
 /// The sound is far too quiet to hear, but Windows measures it.
 pub fn sound(test: &Test) {
     let b = test.browser(&["--profile", "test"]);
-    b.open(&test.site.url("/sound"), "Page with sound");
+    b.open(&test.site.url("/tone"), "Page with sound");
     let peak = || crate::sound::peak(b.id()).unwrap_or(0.0);
     assert!(b.find("mute-tab").is_none());
     if crate::sound::peak(b.id()).is_none() {

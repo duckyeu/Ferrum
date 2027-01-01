@@ -168,8 +168,7 @@ impl Asks {
             self.silent.store(true, Ordering::Release);
         }
         if matches!(found.reply, Reply::Leave(_)) && *answer != Answer::Yes {
-            self.closing.store(false, Ordering::Release);
-            self.arrived();
+            self.stays();
         }
         let login = matches!(found.reply, Reply::Login(_));
         found.reply.give(&found.question, answer);
@@ -190,6 +189,11 @@ impl Asks {
     pub fn close(&self) {
         self.closing.store(true, Ordering::Release);
         self.refuse(|r| !matches!(r, Reply::Leave(_)));
+    }
+
+    fn stays(&self) {
+        self.closing.store(false, Ordering::Release);
+        self.arrived();
     }
 
     /// The user goes somewhere else, which a page that waits for an answer would block.
@@ -358,6 +362,12 @@ wrap_jsdialog_handler! {
         fn on_before_unload_dialog(&self, browser: Option<&mut Browser>, _message: Option<&CefString>,
             _is_reload: i32, callback: Option<&mut JsdialogCallback>) -> i32 {
             let Some(reply) = callback else { return 0 };
+            if self.target.quiet.load(Ordering::Acquire) {
+                self.target.asks.stays();
+                self.target.send(Notice::CloseCancelled);
+                reply.cont(0, None);
+                return 1;
+            }
             let page = page_of(browser);
             let site = origin(&page).unwrap_or_default();
             self.target.asks.add(&self.target, site, Asked::Leave, Reply::Leave(reply.clone()));

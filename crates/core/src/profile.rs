@@ -7,9 +7,7 @@ use crate::history::{self, Log};
 use crate::navigation::{WebUrl, clean_title, internal_page};
 use crate::privacy;
 use crate::sites::MAX_PINS;
-use ferrum_contract::{
-    Accent, Bookmark, Group, GroupId, History, Link, MemoryProfile, SearchEngine, Settings,
-};
+use ferrum_contract::{Accent, Bookmark, Group, GroupId, History, Link, SearchEngine, Settings};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -22,6 +20,7 @@ const VERSION: u32 = 1;
 const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_TABS: usize = 512;
 pub const MAX_TRAIL: usize = 24;
+pub const MAX_AWAKE: usize = 200;
 pub const MAX_UNPROTECTED: usize = 1000;
 
 /// A profile name is a single directory component. Windows treats device names,
@@ -88,6 +87,9 @@ pub struct ProfileData {
     pub history: History,
     pub tabs: Vec<SavedTab>,
     pub active: usize,
+    /// Host names of sites whose pages never rest.
+    #[serde(default)]
+    pub awake: Vec<String>,
     #[serde(default)]
     pub dns_template: String,
     /// Hosts the user turned the protection off for.
@@ -112,6 +114,7 @@ impl Default for ProfileData {
             history: History::default(),
             tabs: vec![],
             active: 0,
+            awake: vec![],
             search_template: String::new(),
             pins: vec![],
             groups: vec![],
@@ -126,9 +129,17 @@ pub fn validated_settings(mut settings: Settings) -> Settings {
     if let Accent::Custom(value) = &mut settings.accent {
         *value &= 0xff_ffff;
     }
-    // The pinned CEF API cannot yet prove safety for every automatic discard.
-    settings.memory = MemoryProfile::Disabled;
     settings
+}
+
+/// A host name exactly as `WebUrl::host` returns it.
+pub fn is_site(site: &str) -> bool {
+    let url = if site.contains(':') {
+        format!("https://[{site}]/")
+    } else {
+        format!("https://{site}/")
+    };
+    WebUrl::parse(&url).is_some_and(|url| url.host() == site)
 }
 
 /// Unchanged lists are shared with the browser instead of copied for every save.
@@ -160,6 +171,8 @@ impl ProfileData {
             ));
         }
         self.settings = validated_settings(self.settings);
+        self.awake.retain(|site| is_site(site));
+        self.awake.truncate(MAX_AWAKE);
         self.bookmarks = bookmarks::sanitize(self.bookmarks.iter().cloned()).into();
         self.dns_template = privacy::dns_server(&self.dns_template).unwrap_or_default();
         self.unprotected.truncate(MAX_UNPROTECTED);
@@ -499,6 +512,7 @@ impl Drop for Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrum_contract::MemoryProfile;
     use ferrum_contract::Theme;
 
     #[test]
@@ -719,6 +733,43 @@ mod tests {
         assert!(data.tabs[1].url.is_empty());
         assert_eq!(data.active, 1);
         assert_eq!(data.settings.sidebar_width, 480);
-        assert_eq!(data.settings.memory, MemoryProfile::Disabled);
+        assert_eq!(data.settings.memory, MemoryProfile::Aggressive);
+    }
+
+    #[test]
+    fn resting_is_on_unless_someone_turned_it_off() {
+        let read = |word: &str| {
+            let text = format!("{{\"memory\":\"{word}\"}}");
+            serde_json::from_str::<Settings>(&text).unwrap().memory
+        };
+        assert_eq!(Settings::default().memory, MemoryProfile::Balanced);
+        // Written by builds that had no such setting.
+        assert_eq!(read("Disabled"), MemoryProfile::Balanced);
+        assert_eq!(read("Off"), MemoryProfile::Disabled);
+        for memory in [
+            MemoryProfile::Disabled,
+            MemoryProfile::Conservative,
+            MemoryProfile::Balanced,
+            MemoryProfile::Aggressive,
+        ] {
+            let text = serde_json::to_string(&memory).unwrap();
+            assert_eq!(read(text.trim_matches('"')), memory);
+        }
+    }
+
+    #[test]
+    fn only_host_names_are_sites() {
+        for site in ["example.test", "127.0.0.1", "::1"] {
+            assert!(is_site(site), "{site}");
+        }
+        for site in ["", "Example.test", "a.test/path", "a.test:80", "u@a.test"] {
+            assert!(!is_site(site), "{site}");
+        }
+        let mut data = ProfileData {
+            awake: vec!["a.test".into(), "a.test/secret".into()],
+            ..Default::default()
+        };
+        data.validate().unwrap();
+        assert_eq!(data.awake, ["a.test"]);
     }
 }

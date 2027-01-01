@@ -491,6 +491,7 @@ fn a_tab_menu_offers_what_the_tab_can_do() {
             "Mute tab",
             "Copy address",
             "Put tab to sleep…",
+            "Never put this site to sleep",
             "Add to new group…",
             "Close tab",
             "Close other tabs",
@@ -498,7 +499,7 @@ fn a_tab_menu_offers_what_the_tab_can_do() {
         ]
     );
     // "Close other tabs" spares the pinned one.
-    let index = 8;
+    let index = 9;
     b.click(MENU.with(index + 1));
     assert_eq!(
         b.take(),

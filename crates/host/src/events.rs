@@ -51,13 +51,26 @@ pub enum Notice {
     Asked,
     /// The script of the old page does not end, so this page cannot arrive.
     Stuck(WebUrl),
-    /// The page began to play something.
-    Audible,
-    /// The page uses a camera, a microphone or the screen.
-    Capture(bool),
     ReadyToClose,
     CloseCancelled,
     Closed,
+    /// The page started to make sound. Chromium does not say when it stops.
+    Audible,
+    /// A camera, a microphone or the screen is in use.
+    Capture(bool),
+    /// The user typed into the document.
+    Typed,
+    /// The last request that sent something has ended.
+    Sent,
+    /// A new document replaced the last one.
+    Document,
+    /// A frame loads in this renderer process.
+    Process {
+        id: u32,
+        main: bool,
+    },
+    /// Result of a DevTools method. Nothing if it failed.
+    Reply(i32, Option<Vec<u8>>),
 }
 
 pub enum Event {
@@ -65,13 +78,20 @@ pub enum Event {
     Engine(Key, Notice),
     Transfer(Transfer),
     Tools(Tools),
-    Metrics(Metrics),
+    Metrics(Metrics, Vec<ferrum_resources::Process>),
+    /// The next deadline for resting pages. Only the last timer counts.
+    Rest(u64),
+    LowMemory,
+    /// Whether Windows plays anything for this browser.
+    Sound(Option<bool>),
+    /// Private bytes before and after memory was freed.
+    Weighed(Option<u64>),
+    /// Freeing memory had time to work.
+    Settled,
     Save,
     WriteFailed,
     Files(crate::files::Outcome),
     Cleared(crate::erase::Report),
-    /// Whether Windows plays anything for this browser.
-    Sound(Option<bool>),
 }
 
 #[derive(Default)]
@@ -103,7 +123,29 @@ wrap_task! {
     }
 }
 
+wrap_task! {
+    struct Later { events: Events, event: Arc<Mutex<Option<Event>>> }
+    impl Task {
+        fn execute(&self) {
+            let event = self.event.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(event) = event {
+                self.events.send(event);
+            }
+        }
+    }
+}
+
 impl Events {
+    pub fn send_later(&self, event: Event, delay: std::time::Duration) {
+        let delay = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
+        let event = Arc::new(Mutex::new(Some(event)));
+        post_delayed_task(
+            ThreadId::UI,
+            Some(&mut Later::new(self.clone(), event)),
+            delay,
+        );
+    }
+
     pub fn send(&self, event: Event) {
         let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if queue.stopped {
@@ -157,6 +199,8 @@ impl Events {
     /// The handler owns every UI object. Drop it before calling CefShutdown.
     pub fn run(&self, handler: impl FnMut(Event) + 'static) {
         HANDLER.set(Some(Box::new(handler)));
+        // Messages from before CEF was ready could not wake anyone.
+        self.schedule();
         run_message_loop();
         {
             let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());

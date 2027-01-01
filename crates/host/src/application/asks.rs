@@ -102,10 +102,12 @@ impl Application {
         self.sound.listen(&self.bus);
     }
 
-    /// Windows is the evidence that nothing plays any more. No answer changes nothing.
-    pub(super) fn heard(&mut self, playing: Option<bool>) {
-        if playing == Some(false) {
-            self.tabs.hush();
+    /// Takes the signs away once Windows plays nothing. No answer changes nothing.
+    pub(super) fn silent(&mut self, playing: Option<bool>) {
+        match playing {
+            Some(true) => return,
+            Some(false) => self.tabs.hush(),
+            None => {}
         }
         self.sound = sound::Ears::default();
         if self.tabs.is_audible() {

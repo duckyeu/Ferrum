@@ -51,7 +51,10 @@ wrap_app! {
             if let Some(cmd) = command_line {
                 for flag in ["site-per-process", "disable-background-networking", "disable-sync", "disable-logging", "no-first-run",
                     // Otherwise Chromium shows its own sign-in, which has no place in this window.
-                    "disable-chrome-login-prompt"] {
+                    "disable-chrome-login-prompt",
+                    // Chromium's built-in extensions for Google services keep a process of
+                    // their own. Nothing in Ferrum uses them.
+                    "disable-component-extensions-with-background-pages"] {
                     cmd.append_switch(Some(&CefString::from(flag)));
                 }
                 if self.privacy_signal {

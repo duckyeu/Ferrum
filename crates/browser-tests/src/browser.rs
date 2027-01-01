@@ -82,6 +82,16 @@ fn soon(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// Like `wait`, but looks every millisecond.
+#[track_caller]
+pub fn quickly(what: &str, mut condition: impl FnMut() -> bool) {
+    let end = Instant::now() + PATIENCE;
+    while !condition() {
+        assert!(Instant::now() < end, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn text_of(read: impl FnOnce(&mut [u16]) -> i32) -> String {
     let mut buffer = [0u16; 1024];
     let length = read(&mut buffer).max(0) as usize;
@@ -309,10 +319,12 @@ fn picture(window: HWND) -> Option<Picture> {
 impl Browser {
     #[track_caller]
     pub fn start(test: &Test, arguments: &[&str]) -> Self {
-        let mut process = test
-            .command(arguments)
-            .spawn()
-            .expect("the browser did not start");
+        Self::launch(test.command(arguments))
+    }
+
+    #[track_caller]
+    pub fn launch(mut command: std::process::Command) -> Self {
+        let mut process = command.spawn().expect("the browser did not start");
         let id = process.id();
         let mut window = None;
         wait("the browser window", || {
@@ -333,6 +345,88 @@ impl Browser {
         };
         browser.resize(1120, 760);
         browser
+    }
+
+    /// Starts without any of the waiting that would hide how long it takes. Returns the
+    /// milliseconds until the window is visible, gives a painted picture of itself and shows
+    /// a page. The picture needs the thread of the window, which also starts Chromium, so
+    /// the first frame can be on the screen long before.
+    #[track_caller]
+    pub fn start_timed(test: &Test, arguments: &[&str], title: &str) -> (Self, [f64; 3]) {
+        let begin = Instant::now();
+        let process = test.command(arguments).spawn().expect("no browser");
+        let id = process.id();
+        let mut window = HWND::default();
+        let mut at = [0.0; 3];
+        let elapsed = || begin.elapsed().as_secs_f64() * 1000.0;
+        quickly("the window", || {
+            // SAFETY: A plain query.
+            let seen = window_of(id, "Ferrum.BrowserWindow")
+                .filter(|&w| unsafe { IsWindowVisible(w) }.as_bool());
+            window = seen.unwrap_or_default();
+            seen.is_some()
+        });
+        at[0] = elapsed();
+        CURRENT.set(Some(window));
+        quickly("the first paint", || {
+            picture(window).is_some_and(|p| {
+                let first = p.bgra.first_chunk::<4>();
+                let other = |c: &&[u8; 4]| Some(*c) != first;
+                p.bgra.as_chunks::<4>().0.iter().filter(other).count() > 2000
+            })
+        });
+        at[1] = elapsed();
+        quickly("the first page", || title_of(window).starts_with(title));
+        at[2] = elapsed();
+        let uia = Automation::new().expect("no UI Automation");
+        let browser = Self {
+            process,
+            window,
+            uia,
+        };
+        (browser, at)
+    }
+
+    /// Milliseconds from Ctrl and a digit until another page window is the visible one, and
+    /// until the page itself was `seen` to draw.
+    #[track_caller]
+    pub fn switch_timed(&self, digit: u16, seen: impl Fn() -> bool) -> (f64, Option<f64>) {
+        let before = self.page_window("CefBrowserWindow", true);
+        let mut took = (0.0, None);
+        let begin = Instant::now();
+        let elapsed = || begin.elapsed().as_secs_f64() * 1000.0;
+        self.key_then(VIRTUAL_KEY(VK_0.0 + digit), CTRL, || {
+            quickly("the other page", || {
+                let now = self.page_window("CefBrowserWindow", true);
+                now.is_some() && now != before
+            });
+            took.0 = elapsed();
+            while took.1.is_none() && elapsed() < 400.0 {
+                took.1 = seen().then(elapsed);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        took
+    }
+
+    /// Types an address without UI Automation, which would make Chromium build an
+    /// accessibility tree for every page and change what is measured. Returns the
+    /// milliseconds from Enter to the title.
+    #[track_caller]
+    pub fn type_address(&self, address: &str, title: &str) -> f64 {
+        self.key(VK_L, CTRL);
+        // The window ignores characters after a shortcut until another key is pressed.
+        self.key(VK_F24, PLAIN);
+        for unit in address.encode_utf16() {
+            post(self.window, WM_CHAR, unit.into(), 1);
+        }
+        let mut took = 0.0;
+        let begin = Instant::now();
+        self.key_then(VK_RETURN, PLAIN, || {
+            quickly(title, || self.title().starts_with(title));
+            took = begin.elapsed().as_secs_f64() * 1000.0;
+        });
+        took
     }
 
     pub fn id(&self) -> u32 {
@@ -689,6 +783,11 @@ impl Browser {
     /// A key goes to whatever has the keyboard, as real ones do. Modifiers are shared
     /// with the browser's thread while this thread is attached to its input.
     pub fn key(&self, code: VIRTUAL_KEY, mods: Mods) {
+        self.key_then(code, mods, || ());
+    }
+
+    /// Modifiers are held until `then` returns.
+    fn key_then(&self, code: VIRTUAL_KEY, mods: Mods, then: impl FnOnce()) {
         let focused = self.focused();
         let target = if focused.is_invalid() {
             self.window
@@ -704,6 +803,7 @@ impl Browser {
         with_modifiers(target, mods, || {
             post(target, down, code.0.into(), 1 | alt);
             post(target, up, code.0.into(), 0xc000_0001 | alt);
+            then();
         });
     }
 

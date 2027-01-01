@@ -10,7 +10,7 @@ use ferrum_core::navigation::{WebUrl, clean_title};
 use ferrum_core::visits::{Failure, HistoryPosition, Navigations, VisibleEntry};
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 #[derive(Clone)]
@@ -20,6 +20,10 @@ pub struct Target {
     pub visible: Arc<AtomicBool>,
     pub find_visible: Arc<AtomicBool>,
     pub find_requests: Arc<Mutex<FindRequests>>,
+    /// The browser closes this page on its own. It must not ask the user anything.
+    pub quiet: Arc<AtomicBool>,
+    /// Requests with a body, such as uploads, that the page has not finished.
+    pub sending: Arc<AtomicUsize>,
     pub icon_requested: Arc<AtomicU64>,
     pub navigations: Arc<Mutex<Navigations>>,
     /// Addresses of downloads that answered a form.
@@ -110,6 +114,13 @@ wrap_client! {
         fn focus_handler(&self) -> Option<FocusHandler> { Some(Focus::new(self.target.clone())) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new(self.target.clone())) }
         fn audio_handler(&self) -> Option<AudioHandler> { Some(Audio::new(self.target.clone())) }
+        fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            _source: ProcessId, message: Option<&mut ProcessMessage>) -> i32 {
+            crate::renderer::read(frame, message).map_or(0, |notice| {
+                self.target.send(notice);
+                1
+            })
+        }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(crate::context::Handler::new(self.target.clone())) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(crate::downloads::Handler::new(self.target.clone())) }
     }
@@ -229,7 +240,10 @@ wrap_load_handler! {
             self.target.send(Notice::Loading { busy: loading != 0, back: back != 0, forward: forward != 0 });
         }
         fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _kind: TransitionType) {
-            if frame.is_some_and(|f| f.is_main() != 0) { asks::page_changed(&self.target); }
+            if frame.is_some_and(|f| f.is_main() != 0) {
+                asks::page_changed(&self.target);
+                self.target.send(Notice::Document);
+            }
         }
         fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _code: i32) {
             if let Some(frame) = frame.filter(|f| f.is_main() != 0)
@@ -268,9 +282,17 @@ wrap_request_handler! {
     struct Requests { target: Target, filter: ResourceRequestHandler }
     impl RequestHandler {
         fn resource_request_handler(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>,
-            _request: Option<&mut Request>, navigation: i32, _download: i32, _initiator: Option<&CefString>,
+            request: Option<&mut Request>, navigation: i32, _download: i32, _initiator: Option<&CefString>,
             _disable: Option<&mut i32>) -> Option<ResourceRequestHandler> {
-            shield::watches(frame, navigation).then(|| self.filter.clone())
+            let filter = shield::watches(frame, navigation).then(|| self.filter.clone());
+            // Requests that send something keep their page awake. Others take the short way.
+            let sends = request.is_some_and(|r| {
+                !matches!(CefString::from(&r.method()).to_string().as_str(), "GET" | "HEAD" | "OPTIONS")
+            });
+            if sends {
+                return Some(Upload::new(filter, Arc::new(Sending::new(&self.target))));
+            }
+            filter
         }
 
         fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>,
@@ -334,6 +356,60 @@ wrap_request_handler! {
     }
 }
 
+/// A request with a body that is under way. Chromium holds its handler until the end.
+struct Sending {
+    target: Target,
+    ended: AtomicBool,
+}
+
+impl Sending {
+    fn new(target: &Target) -> Self {
+        target.sending.fetch_add(1, Ordering::AcqRel);
+        Self {
+            target: target.clone(),
+            ended: AtomicBool::new(false),
+        }
+    }
+
+    fn end(&self) {
+        if !self.ended.swap(true, Ordering::AcqRel)
+            && self.target.sending.fetch_sub(1, Ordering::AcqRel) == 1
+        {
+            self.target.send(Notice::Sent);
+        }
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+wrap_resource_request_handler! {
+    struct Upload { filter: Option<ResourceRequestHandler>, sending: Arc<Sending> }
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            request: Option<&mut Request>, callback: Option<&mut Callback>) -> ReturnValue {
+            // The default of the binding cancels.
+            self.filter.as_ref().map_or(ReturnValue::CONTINUE, |filter| {
+                filter.on_before_resource_load(browser, frame, request, callback)
+            })
+        }
+
+        fn on_resource_response(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>, response: Option<&mut Response>) -> i32 {
+            // Everything was sent. Pages often ignore a short answer, and Chromium keeps
+            // the request then. An answer without a length may still be written.
+            let name = CefString::from("Content-Length");
+            if response.is_some_and(|r| !CefString::from(&r.header_by_name(Some(&name))).to_string().is_empty()) {
+                self.sending.end();
+            }
+            0
+        }
+    }
+}
+
 wrap_focus_handler! {
     struct Focus { target: Target }
     impl FocusHandler {
@@ -385,6 +461,11 @@ wrap_keyboard_handler! {
                 has(Flag::EVENTFLAG_SHIFT_DOWN), has(Flag::EVENTFLAG_ALT_DOWN)) {
                 self.target.send(Notice::Command(cmd));
                 return 1;
+            }
+            // Every key in a field counts, except those that only move or modify.
+            if event.focus_on_editable_field != 0
+                && !matches!(event.windows_key_code, 0x09 | 0x10..=0x14 | 0x1b | 0x21..=0x28 | 0x5b..=0x5d | 0x70..=0x87) {
+                self.target.send(Notice::Typed);
             }
             0
         }

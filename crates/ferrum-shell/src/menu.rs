@@ -255,12 +255,30 @@ impl Shell {
                 "",
                 send(Command::CopyAddress(id)),
             ));
-            if tab.lifecycle == Lifecycle::Background && !tab.pinned && !tab.loading {
+            if matches!(tab.lifecycle, Lifecycle::Background | Lifecycle::Frozen)
+                && !tab.pinned
+                && !tab.loading
+            {
                 items.push(Item::new(
                     Icon::Discarded,
                     "Put tab to sleep…",
                     "",
                     send(Command::Discard(id)),
+                ));
+            }
+            let site = crate::pages::site(&tab.url);
+            if !site.is_empty() {
+                let on = !self.view.awake.iter().any(|s| s == site);
+                items.push(Item::plain(
+                    if on {
+                        "Never put this site to sleep"
+                    } else {
+                        "Let this site sleep"
+                    },
+                    send(Command::KeepAwake {
+                        site: site.into(),
+                        on,
+                    }),
                 ));
             }
         }

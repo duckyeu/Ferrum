@@ -1,4 +1,5 @@
 mod asks;
+mod rest;
 
 use crate::{
     context::{Context, Wish},
@@ -6,7 +7,7 @@ use crate::{
     erase::{self, Clearing, Part, Report},
     events::{Event, Events, Key, Notice},
     files::{self, Outcome},
-    monitor::{self, Monitor},
+    monitor::{self, Monitor, Pace},
     permissions,
     prefs::Prefs,
     shield, sound,
@@ -14,7 +15,8 @@ use crate::{
     web::{Closing, WebView},
 };
 use ferrum_contract::{
-    ClearData, Command, DownloadAction, DownloadId, Lifecycle, Page, PageAction, Reading, TabId,
+    ClearData, Command, DownloadAction, DownloadId, Layout, Lifecycle, Page, PageAction, Reading,
+    Reason, TabId,
 };
 use ferrum_core::{
     bangs,
@@ -32,7 +34,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 
-struct Application {
+pub struct Application {
     bus: Events,
     tabs: Tabs,
     views: HashMap<TabId, WebView>,
@@ -49,6 +51,7 @@ struct Application {
     shutdown: bool,
     exited: bool,
     start: Instant,
+    rest: rest::Rest,
     /// Folder of Chromium in this profile.
     root: PathBuf,
     prefs: Prefs,
@@ -61,13 +64,13 @@ struct Application {
 /// An empty page that only exists to reach the storage of Chromium.
 const CLEANER: TabId = TabId(0);
 
-pub fn run(
+/// Shows the window. Chromium need not be ready, and nothing here waits for it.
+pub fn open(
     start: Instant,
     tabs: Tabs,
     profile: Option<Profile>,
-    address: Option<String>,
     root: PathBuf,
-) -> io::Result<ClearData> {
+) -> io::Result<Application> {
     let bus = Events::default();
     let private = tabs.snapshot().private;
     let ui = bus.clone();
@@ -95,6 +98,7 @@ pub fn run(
         shutdown: false,
         exited: false,
         start,
+        rest: rest::Rest::default(),
         root,
         prefs: Prefs::default(),
         clearing: None,
@@ -102,8 +106,16 @@ pub fn run(
         sound: sound::Ears::default(),
     };
     app.window.show();
-    app.protect();
     app.tabs.metrics_mut().startup_ms = Reading::Measured(monitor::elapsed(start));
+    Ok(app)
+}
+
+/// Loads the first page and works until the window is closed.
+/// Returns what to clear once Chromium has ended.
+pub fn run(mut app: Application, address: Option<String>) -> ClearData {
+    let bus = app.bus.clone();
+    let last = app.last.clone();
+    app.protect();
     if let Some(address) = address {
         let selected = app.tabs.active();
         if app
@@ -131,7 +143,12 @@ pub fn run(
         app.sync(true);
     }
     bus.run(move |event| app.handle(event));
-    Ok(last.get())
+    last.get()
+}
+
+/// Chromium did not start.
+pub fn abandon(mut app: Application) {
+    app.window.destroy();
 }
 
 impl Application {
@@ -171,16 +188,36 @@ impl Application {
                 self.clearing = None;
                 self.tabs.set_status(text);
             }
-            Event::Metrics(metrics) => {
+            Event::Metrics(metrics, processes) => {
+                let shown = |m: &ferrum_contract::Metrics| match m.private_bytes {
+                    Reading::Measured(bytes) => Some(bytes >> 20),
+                    _ => None,
+                };
+                let before = shown(&self.tabs.snapshot().metrics);
                 monitor::merge(self.tabs.metrics_mut(), metrics, self.start);
-                if self
-                    .tabs
-                    .snapshot()
-                    .selected()
-                    .is_none_or(|t| t.page != Page::Performance)
-                {
+                self.costs(&processes);
+                if self.pace() != Pace::Fast && shown(&self.tabs.snapshot().metrics) == before {
                     return;
                 }
+            }
+            Event::Rest(timer) => {
+                self.deadline(timer);
+                return;
+            }
+            Event::LowMemory => {
+                self.low_memory();
+                return;
+            }
+            Event::Sound(playing) => {
+                self.silent(playing);
+                self.heard(playing);
+                self.sync(false);
+                return;
+            }
+            Event::Weighed(bytes) => self.weighed(bytes),
+            Event::Settled => {
+                self.settled();
+                return;
             }
             Event::Shell(Command::LayoutChanged) => {
                 self.place_views();
@@ -196,7 +233,6 @@ impl Application {
                 return;
             }
             Event::Shell(_) => return,
-            Event::Sound(playing) => self.heard(playing),
             Event::Tools(event) => {
                 let closed = matches!(event, Tools::Closed(_));
                 tools::finish(event);
@@ -244,6 +280,10 @@ impl Application {
                 match reason {
                     Closing::Remove => self.tabs.close_confirmed(id),
                     Closing::Discard => self.tabs.discard_confirmed(id),
+                    Closing::Rest => {
+                        self.tabs.discard_confirmed(id);
+                        self.went_to_sleep();
+                    }
                     Closing::Shutdown => self.tabs.shutdown_confirmed(id),
                 }
                 self.page_left(id);
@@ -258,8 +298,15 @@ impl Application {
                 let Some(view) = self.views.get_mut(&id) else {
                     return;
                 };
-                if view.closing.take().is_none() {
+                let Some(reason) = view.closing.take() else {
                     // A normal navigation was cancelled, not a tab or window close.
+                    return;
+                };
+                if reason == Closing::Rest {
+                    self.objected(id);
+                    if self.shutdown {
+                        self.close_next();
+                    }
                     return;
                 }
                 self.shutdown = false;
@@ -275,6 +322,7 @@ impl Application {
                         | Notice::Loading { .. }
                         | Notice::Failed(_, _)
                         | Notice::Asked
+                        | Notice::Reply(_, _)
                 ) =>
             {
                 return;
@@ -289,7 +337,10 @@ impl Application {
                 self.tabs.blocked(id, count.unwrap_or(0));
                 self.page_left(id);
             }
-            Notice::Title(title) => self.tabs.title(id, &title),
+            Notice::Title(title) => {
+                self.tabs.title(id, &title);
+                self.title_changed(id);
+            }
             Notice::Favicon(serial, icon) => {
                 if !self.tabs.icon(id, serial, icon) {
                     return;
@@ -327,6 +378,7 @@ impl Application {
                 if let Some(restore) = self.views.get_mut(&id).and_then(|v| v.restoring.take()) {
                     self.tabs.metrics_mut().last_restore_ms =
                         Reading::Measured(monitor::elapsed(restore));
+                    self.came_back(id);
                 }
             }
             Notice::OfferHttp => self.tabs.offer_http(id),
@@ -348,8 +400,14 @@ impl Application {
                 self.stuck(id, next);
                 return;
             }
-            Notice::Audible => self.audible(id),
-            Notice::Capture(on) => self.tabs.set_capturing(id, on),
+            Notice::Audible => {
+                self.audible(id);
+                self.hold(id, Reason::Audio, true);
+            }
+            Notice::Capture(on) => {
+                self.tabs.set_capturing(id, on);
+                self.hold(id, Reason::Capture, on);
+            }
             Notice::Fullscreen(on) => self.tabs.set_fullscreen(id, on),
             Notice::Context(context) if selected => {
                 self.window.open_page_menu(&context.menu);
@@ -357,6 +415,15 @@ impl Application {
                 return;
             }
             Notice::Failed(url, reason) => self.tabs.failed(id, url, reason),
+            Notice::Typed => return self.typed(id),
+            Notice::Sent => return self.attend(),
+            Notice::Document => return self.new_document(id),
+            Notice::Process { id: process, main } => return self.owned_by(id, process, main),
+            Notice::Reply(number, body) => {
+                if !self.reply(id, number, body) {
+                    return;
+                }
+            }
             Notice::Status(text) if selected => self.tabs.set_status(text),
             _ => return,
         }
@@ -504,11 +571,16 @@ impl Application {
                 };
                 if confirm == IDYES
                     && self.tabs.can_discard(id)
+                    && {
+                        self.note_position(id);
+                        true
+                    }
                     && let Some(view) = self.views.get_mut(&id)
                 {
                     view.request_close(Closing::Discard);
                 }
             }
+            Effect::FreeMemory => self.free_memory(),
             Effect::ToggleTools => {
                 if let Some(view) = view {
                     view.toggle_tools();
@@ -655,6 +727,19 @@ impl Application {
                 }
             }
         }
+        self.attend();
+    }
+
+    fn pace(&self) -> Pace {
+        let view = self.tabs.snapshot();
+        let settings = &view.settings;
+        if view.selected().is_some_and(|t| t.page == Page::Performance) {
+            Pace::Fast
+        } else if settings.layout != Layout::Horizontal && !settings.sidebar_collapsed {
+            Pace::Slow
+        } else {
+            Pace::Off
+        }
     }
 
     /// Hands the privacy settings to Chromium. Only changes reach it.
@@ -677,15 +762,16 @@ impl Application {
             self.materialize(active, &url, tab.lifecycle == Lifecycle::Restoring);
         }
         let page = self.tabs.tab(active).map(|t| t.page);
-        if page == Some(Page::Performance) && self.monitor.is_none() {
+        let pace = self.pace();
+        if pace != Pace::Off && self.monitor.is_none() {
             self.monitor = Monitor::start(self.bus.clone()).ok();
-            if self.monitor.is_none() {
+            if self.monitor.is_none() && pace == Pace::Fast {
                 self.tabs
                     .set_status("Windows process measurements are unavailable.");
             }
         }
         if let Some(monitor) = &mut self.monitor {
-            monitor.visibility(page == Some(Page::Performance));
+            monitor.pace(pace);
         }
         if page == Some(Page::Downloads) && self.downloads.see() {
             self.show_downloads();
@@ -775,6 +861,11 @@ impl Application {
         let Some((key, context)) = self.context.take() else {
             return false;
         };
+        use PageAction::{Cut, Paste, PastePlain, Redo, Undo};
+        if matches!(action, Cut | Paste | PastePlain | Redo | Undo) {
+            // The menu edits without a key that Chromium would report.
+            self.typed(active);
+        }
         let Some(view) = self.views.get(&active).filter(|v| v.key == key) else {
             return false;
         };
@@ -889,7 +980,7 @@ impl Application {
         };
         let selected = id == self.tabs.active();
         match view.closing {
-            Some(Closing::Discard) => self.tabs.discard_confirmed(id),
+            Some(Closing::Discard | Closing::Rest) => self.tabs.discard_confirmed(id),
             _ => self.tabs.close_confirmed(id),
         }
         view.retire();

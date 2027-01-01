@@ -20,7 +20,12 @@ pub struct Site {
 
 impl Site {
     pub fn start() -> Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
+        Self::at(1)
+    }
+
+    /// Every address of the loopback network is a website of its own for Chromium.
+    pub fn at(host: u8) -> Result<Self> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::new(127, 0, 0, host), 0))?;
         let origin = format!("http://{}", listener.local_addr()?);
         let counts = Counts::default();
         let (shared, base) = (counts.clone(), origin.clone());
@@ -41,6 +46,11 @@ impl Site {
     /// From now on `broken` files arrive whole.
     pub fn mend(&self) {
         self.counts.lock().unwrap().insert("mended".into(), 1);
+    }
+
+    /// Lets uploads to `/upload` end.
+    pub fn accept(&self) {
+        self.counts.lock().unwrap().insert("accepted".into(), 1);
     }
 
     /// Requests for a path, or for a method and a path such as `POST /form`.
@@ -129,6 +139,9 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
             );
         }
         _ => {}
+    }
+    while path == "/upload" && !counts.lock().unwrap().contains_key("accepted") {
+        std::thread::sleep(Duration::from_millis(20));
     }
     let body = page(path, method, nth, origin);
     let status = if body.is_some() {
@@ -298,7 +311,7 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
                  document.title='Chose '+files[0].name+' '+t}})\">"
             ) + &ready("Page that takes a file")
         }
-        "/sound" => {
+        "/tone" => {
             button(
                 "Play",
                 "if(window.sound){sound.close();sound=null;document.title='Silent'}else{\
@@ -414,6 +427,66 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
                  document.title='Allocated {nth}'</script>"
             )
         }
+        // Ordinary work: a long document, some retained data and short-lived objects.
+        "/work" => "<div id=list></div><script>let html='';for(let i=0;i<1500;i++)\
+                    html+=`<p>Row ${i} <a href=/one>link</a> <b>bold</b></p>`;\
+                    list.innerHTML=html;window.kept=[];for(let i=0;i<60000;i++)\
+                    kept.push({i,text:'item '+i});let n=0;for(let i=0;i<3000000;i++)\
+                    n+=[i,i+1].length;document.title='Work done';\
+                    document.onvisibilitychange=()=>{if(!document.hidden)\
+                    requestAnimationFrame(()=>requestAnimationFrame(()=>fetch('/seen')))}\
+                    </script>"
+            .into(),
+        "/start" => title(&format!("Start {nth}")),
+        // A processor-bound load: short-lived objects, arithmetic, text and layout.
+        "/speed" => "<div id=box></div><script>setTimeout(()=>{const t=performance.now();\
+                     let keep=[];for(let i=0;i<6000000;i++){const o={a:i,b:[i]};\
+                     if(i%50===0)keep.push(o);if(keep.length>40000)keep=[]}let x=0;\
+                     for(let i=1;i<60000000;i++)x+=Math.sqrt(i)%3;let words={};\
+                     for(let i=0;i<400000;i++)words['w'+i%5000]=(words['w'+i%5000]||0)+1;\
+                     for(let i=0;i<60;i++){box.innerHTML='<p>'+'<b>text</b> '.repeat(400);\
+                     x+=box.offsetHeight}document.title='Speed '+\
+                     Math.round(performance.now()-t)},300)</script>"
+            .into(),
+        "/seen" | "/hidden" | "/frozen" | "/resumed" | "/upload" => String::new(),
+        // Says when Chromium stops it, and how far down it is.
+        "/tall" => {
+            "<div style='height:5000px'></div>".to_owned()
+                + &format!(
+                    "<script>onclick=()=>scrollTo(0,1600);onscroll=()=>{{document.title=\
+                     `Tall {nth} at ${{Math.round(scrollY)}}`}};document.onfreeze=()=>\
+                     navigator.sendBeacon('/frozen','x');document.onresume=()=>fetch('/resumed');\
+                     requestAnimationFrame(()=>setTimeout(()=>{{if(!scrollY)\
+                     document.title='Tall {nth}'}},120))</script>"
+                )
+        }
+        "/typed" => {
+            format!("<textarea autofocus style='{COVER}' oninput=\"document.title='Typed'\">")
+                + "</textarea>"
+                + &ready("Empty field")
+        }
+        // Too low and too quiet for people, but Chromium counts it.
+        "/sound" => {
+            button(
+                "Play",
+                "const a=new AudioContext,o=a.createOscillator(),g=a.createGain();\
+                 o.frequency.value=30;g.gain.value=.004;o.connect(g).connect(a.destination);\
+                 o.start();window.stop=()=>o.stop();document.title='Playing'",
+            ) + &ready("Silent page")
+        }
+        "/sender" => {
+            button(
+                "Send",
+                "fetch('/upload',{method:'POST',body:'x'});document.title='Sending'",
+            ) + &ready("Page with an upload")
+        }
+        // Says how much ran while it was in the background.
+        "/busy" => "<script>let f=0,t=0,a=0,b=0,r=0;onresize=()=>r++;(function draw(){f++;\
+                    requestAnimationFrame(draw)})();setInterval(()=>t++,10);\
+                    document.onvisibilitychange=()=>{if(document.hidden){a=f;b=t;\
+                    fetch('/hidden')}else document.title=`Ran ${f-a} ${t-b} ${r}`};\
+                    document.title='Busy page'</script>"
+            .into(),
         "/frame" => {
             let other = origin.replace("127.0.0.1", "localhost");
             format!(
