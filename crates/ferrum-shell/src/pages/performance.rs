@@ -1,12 +1,14 @@
 //! What the browser costs right now. Every figure says how it was obtained.
-use crate::app::Shell;
+use crate::app::{Msg, Shell};
 use crate::theme::{BODY, FIGURE, HEADING, SMALL, TINY};
-use crate::widgets::View;
-use ferrum_contract::{Lifecycle, Page, Reading, Sample};
+use crate::widgets::{IconButton, View, button};
+use ferrum_contract::{Command, Lifecycle, Page, Reading, Reason, Sample, Tab};
+use ferrum_ui::Id;
 use ferrum_ui::access::Role;
 use ferrum_ui::geom::{Edges, Point, Rect, point, rect};
-use ferrum_ui::layout::{FILL, Justify};
+use ferrum_ui::layout::{Align, FILL, Justify};
 use ferrum_ui::scene::Side;
+use ferrum_ui::shape::Icon;
 
 const GRAPH: f32 = 132.0;
 
@@ -39,6 +41,42 @@ fn share(reading: &Reading<f64>) -> Option<f64> {
     match reading {
         Reading::Measured(v) | Reading::Estimated(v) => Some(*v),
         Reading::Unavailable => None,
+    }
+}
+
+/// The host name of a normalized web address, or nothing.
+pub fn site(url: &str) -> &str {
+    let Some((_, rest)) = url.split_once("://").filter(|_| url.starts_with("http")) else {
+        return "";
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // An IPv6 address has colons of its own, inside brackets that are not part of it.
+    if let Some(number) = host.strip_prefix('[') {
+        return number.split(']').next().unwrap_or("");
+    }
+    host.split(':').next().unwrap_or("")
+}
+
+fn state(tab: &Tab) -> &'static str {
+    match (tab.lifecycle, tab.kept) {
+        (Lifecycle::Active, _) => "In front",
+        (Lifecycle::Discarded, _) => "Asleep, uses no memory",
+        (Lifecycle::Restoring, _) => "Waking up",
+        (_, Some(reason)) => match reason {
+            Reason::Pinned => "Stays awake: pinned",
+            Reason::Excluded => "Stays awake: on your list",
+            Reason::Loading => "Loading",
+            Reason::Audio => "Stays awake: sound",
+            Reason::Capture => "Stays awake: camera, microphone or screen",
+            Reason::Transfer => "Stays awake: a transfer",
+            Reason::DevTools => "Stays awake: developer tools",
+            Reason::News => "Stays awake: new title in the background",
+            Reason::Typed => "Stays open: something was typed",
+            Reason::Unrepeatable => "Stays open: cannot be loaded again safely",
+            Reason::Objected => "Stays open: the page asked for it",
+        },
+        (Lifecycle::Frozen, None) => "Frozen",
+        _ => "In the background",
     }
 }
 
@@ -132,6 +170,7 @@ impl Shell {
                         });
                     }
                 });
+            shell.tab_costs(ui);
             shell.graph(
                 ui,
                 "Private memory",
@@ -213,6 +252,145 @@ impl Shell {
                     });
             }
         });
+    }
+
+    /// What each tab uses, with a way to do something about it.
+    fn tab_costs(&self, ui: &mut View) {
+        let c = self.c;
+        ui.row()
+            .pad(Edges::new(0.0, 20.0, 0.0, 8.0))
+            .align(Align::Center)
+            .children(|ui| {
+                ui.text("Memory by tab", HEADING, c.text)
+                    .w(FILL)
+                    .a11y(|a| {
+                        a.role = Role::Heading;
+                        a.level = Some(2);
+                    })
+                    .done();
+                let label = if self.view.freeing {
+                    "Freeing memory…"
+                } else {
+                    "Free memory"
+                };
+                let id = Id::new("memory.free");
+                button(ui, &c, id, label, false, Msg::Do(Command::FreeMemory));
+            });
+        if let Some(freed) = self.view.freed {
+            let change = if freed.after < freed.before {
+                format!("{} less than before", bytes(freed.before - freed.after))
+            } else {
+                "no less than before".into()
+            };
+            let text = format!(
+                "Last time: {} before, {} after, {change}. Measured.",
+                bytes(freed.before),
+                bytes(freed.after)
+            );
+            ui.text(&text, SMALL, c.soft)
+                .pad(Edges::new(0.0, 0.0, 0.0, 8.0))
+                .done();
+        }
+        let total = number(&self.view.metrics.private_bytes);
+        let pages = self.view.tabs.iter().filter(|t| t.page == Page::Web);
+        let mut known = Some(0.0);
+        for tab in pages {
+            let used = number(&tab.cost.private_bytes);
+            let live = tab.lifecycle != Lifecycle::Discarded;
+            if live {
+                known = known.zip(used).map(|(sum, v)| sum + v);
+            }
+            self.cost_row(ui, tab, total);
+        }
+        // Only what is left after every tab has a value belongs to nobody.
+        let rest = total.zip(known).map(|(all, tabs)| (all - tabs).max(0.0));
+        let (value, origin) = match rest {
+            Some(v) => (bytes(v as u64), "Estimated"),
+            None => ("—".into(), "Unavailable"),
+        };
+        let name = "Browser, graphics, network and spare processes";
+        self.cost_line(ui, None, name, "", rest.zip(total), &value, origin);
+    }
+
+    fn cost_row(&self, ui: &mut View, tab: &Tab, total: Option<f64>) {
+        let cost = &tab.cost;
+        let (value, origin) = if tab.lifecycle == Lifecycle::Discarded {
+            ("0 MB".into(), "Asleep")
+        } else {
+            read(&cost.private_bytes, |v| bytes(*v))
+        };
+        let mut about = state(tab).to_owned();
+        if cost.shared {
+            about.push_str(", shares a process");
+        }
+        if let Some(cpu) = share(&cost.cpu_percent).filter(|v| *v >= 0.05) {
+            about.push_str(&format!(", processor {cpu:.1} %"));
+        }
+        let part = number(&cost.private_bytes).zip(total);
+        self.cost_line(ui, Some(tab), &tab.title, &about, part, &value, origin);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cost_line(
+        &self,
+        ui: &mut View,
+        tab: Option<&Tab>,
+        name: &str,
+        about: &str,
+        part: Option<(f64, f64)>,
+        value: &str,
+        origin: &str,
+    ) {
+        let c = self.c;
+        ui.row()
+            .h(46.0)
+            .gap(12.0)
+            .edge(Side::Top, c.line)
+            .align(Align::Center)
+            .a11y(|a| {
+                a.role = Role::Label;
+                a.label = Some(format!("{name}: {value}, {origin}. {about}").into());
+            })
+            .children(|ui| {
+                ui.column().w(FILL).children(|ui| {
+                    ui.text(name, BODY, c.text).w(FILL).done();
+                    if !about.is_empty() {
+                        ui.text(about, SMALL, c.faint).w(FILL).done();
+                    }
+                });
+                let full = part.map_or(0.0, |(v, all)| (v / all.max(1.0)).clamp(0.0, 1.0));
+                ui.row()
+                    .size(120.0, 4.0)
+                    .radius(2.0)
+                    .fill(c.line)
+                    .children(|ui| {
+                        ui.row()
+                            .size(120.0 * full as f32, 4.0)
+                            .radius(2.0)
+                            .fill(c.accent)
+                            .done();
+                    });
+                ui.column().w(84.0).align(Align::End).children(|ui| {
+                    ui.text(value, BODY, c.text).done();
+                    ui.text(origin, TINY, c.faint).done();
+                });
+                ui.row().size(30.0, 30.0).children(|ui| {
+                    let Some(tab) = tab.filter(|t| {
+                        matches!(t.lifecycle, Lifecycle::Background | Lifecycle::Frozen)
+                            && !t.pinned
+                            && !t.loading
+                    }) else {
+                        return;
+                    };
+                    let label = format!("Put {} to sleep…", tab.title);
+                    let sleep = IconButton {
+                        width: 30.0,
+                        ..IconButton::new(Icon::Discarded, &label, "tab.sleep")
+                    };
+                    let id = Id::new("tab.sleep").with(tab.id.0);
+                    sleep.show(ui, &c, id, Msg::Do(Command::Discard(tab.id)));
+                });
+            });
     }
 
     fn graph(
@@ -311,6 +489,20 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1][1], point(100.0, 0.0));
         assert!(curve(&[], 1.0, Rect::default(), |_| None).is_empty());
+    }
+
+    #[test]
+    fn a_site_is_the_host_of_an_address() {
+        for (url, name) in [
+            ("https://a.test/x:1", "a.test"),
+            ("http://127.0.0.1:8080/", "127.0.0.1"),
+            ("http://[::1]:80/", "::1"),
+            ("http://[::1]/", "::1"),
+            ("ferrum://settings", ""),
+            ("", ""),
+        ] {
+            assert_eq!(site(url), name);
+        }
     }
 
     #[test]

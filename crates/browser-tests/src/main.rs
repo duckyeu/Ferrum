@@ -3,10 +3,12 @@
 //! person running them, and nothing leaves the machine.
 //!
 //! `cargo run -p browser-tests -- [--release] [--exe <path>] [--keep] [case...]`
+//! `cargo run -p browser-tests -- --measure [--release] [start|pages...]`
 #![cfg(windows)]
 mod browser;
 mod cases;
 mod desktop;
+mod measure;
 mod process;
 mod site;
 mod uia;
@@ -23,7 +25,7 @@ use std::time::{Duration, Instant};
 
 /// Browsers are heavy. More at once would make their timing unreliable.
 const PARALLEL: usize = 3;
-const LIMIT: Duration = Duration::from_secs(120);
+const LIMIT: Duration = Duration::from_secs(180);
 
 pub type Case = (&'static str, fn(&Test));
 
@@ -63,11 +65,27 @@ impl Test {
     /// Release browsers only know the Downloads folder of the user, which tests must
     /// not touch.
     pub fn can_download(&self) -> bool {
-        let debug = self.exe.parent().is_some_and(|dir| dir.ends_with("debug"));
+        let debug = self.is_debug();
         if !debug {
             self.note("not tested: only debug builds can save to a folder of the test");
         }
         debug
+    }
+
+    /// A browser that lets pages rest after so many milliseconds: freezing, closing.
+    /// Release browsers only know the deadlines that people can choose.
+    pub fn resting(&self, deadlines: &str) -> Option<Browser> {
+        if !self.is_debug() {
+            self.note("not tested: only debug builds have short deadlines");
+            return None;
+        }
+        let mut command = self.command(&["--profile", "test"]);
+        command.env("FERRUM_TEST_REST", deadlines);
+        Some(Browser::launch(command))
+    }
+
+    fn is_debug(&self) -> bool {
+        self.exe.parent().is_some_and(|dir| dir.ends_with("debug"))
     }
 
     /// The saved state of a profile.
@@ -103,7 +121,18 @@ impl Test {
 struct Options {
     exe: PathBuf,
     keep: bool,
+    measure: bool,
     wanted: Vec<String>,
+}
+
+impl Options {
+    fn cases(&self) -> &'static [Case] {
+        if self.measure {
+            measure::ALL
+        } else {
+            cases::ALL
+        }
+    }
 }
 
 fn target() -> PathBuf {
@@ -121,6 +150,7 @@ fn main() -> ExitCode {
     let mut options = Options {
         exe: PathBuf::new(),
         keep: false,
+        measure: false,
         wanted: Vec::new(),
     };
     let mut mode = "debug";
@@ -128,6 +158,7 @@ fn main() -> ExitCode {
     while let Some(argument) = rest.next() {
         match argument.as_str() {
             "--release" => mode = "release",
+            "--measure" => options.measure = true,
             "--keep" => options.keep = true,
             "--exe" => options.exe = rest.next().unwrap_or_default().into(),
             _ => options.wanted.push(argument),
@@ -151,7 +182,8 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 fn run(options: &Options) -> ExitCode {
-    let chosen: VecDeque<&Case> = cases::ALL
+    let chosen: VecDeque<&Case> = options
+        .cases()
         .iter()
         .filter(|(name, _)| {
             options.wanted.is_empty() || options.wanted.iter().any(|w| name.contains(w.as_str()))
@@ -162,10 +194,12 @@ fn run(options: &Options) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let total = chosen.len();
+    // Measurements would disturb each other.
+    let parallel = if options.measure { 1 } else { PARALLEL };
     let queue = Mutex::new(chosen);
     let failed = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
-        for _ in 0..PARALLEL.min(total) {
+        for _ in 0..parallel.min(total) {
             scope.spawn(|| {
                 loop {
                     let Some((name, _)) = queue.lock().unwrap().pop_front() else {
@@ -241,7 +275,7 @@ fn supervise(name: &str, options: &Options) -> bool {
 }
 
 fn work(name: &str, root: PathBuf, exe: PathBuf, keep: bool) -> ExitCode {
-    let Some((_, case)) = cases::ALL.iter().find(|c| c.0 == name) else {
+    let Some((_, case)) = cases::ALL.iter().chain(measure::ALL).find(|c| c.0 == name) else {
         return ExitCode::FAILURE;
     };
     if !desktop::is_private() {
