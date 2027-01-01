@@ -133,6 +133,11 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
                 body.len()
             );
         }
+        "/nothing" => {
+            return stream.write_all(
+                b"HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            );
+        }
         "/redirect" => {
             return stream.write_all(
                 b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /one\r\nContent-Length: 0\r\n\r\n",
@@ -307,10 +312,26 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
         "/endless" => {
             button("Flood", "for(let i=1;;i++)alert('Message '+i)") + &ready("Endless")
         }
+        // Goes to another site, which answers with nothing. Then shows a frame of that
+        // site, and after another click one of its own.
+        "/strays" => {
+            let other = origin.replace("127.0.0.1", "localhost");
+            let frame = format!(
+                "const i=document.createElement('iframe');\
+                 i.onload=()=>{{document.title='Frame shown'}};\
+                 i.src=(window.own?'{origin}':'{other}')+'/secret';document.body.append(i);own=1"
+            );
+            button(
+                "Go",
+                &format!(
+                    "if(!window.own)location='{other}/nothing';setTimeout(()=>{{{frame}}},1500)"
+                ),
+            ) + &ready("Page that strays")
+        }
         "/holds-secret" => {
             let other = origin.replace("127.0.0.1", "localhost");
             format!(
-                "<img src='{other}/secret' onerror=\"document.title='Picture failed'\">"
+                "<iframe src='{other}/secret' onload=\"document.title='Frame shown'\"></iframe>"
             )
         }
         "/choose" => {
@@ -325,7 +346,8 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
                 "if(window.sound){sound.close();sound=null;document.title='Silent'}else{\
                  sound=new AudioContext();const o=sound.createOscillator(),g=sound.createGain();\
                  o.frequency.value=100;g.gain.value=.002;o.connect(g).connect(sound.destination);\
-                 o.start();document.title='Playing'}",
+                 o.start();document.title='Playing';\
+                 setTimeout(()=>history.pushState(0,'','/tone-on'),900)}",
             ) + &ready("Page with sound")
         }
         "/two" => title("Second rendered"),

@@ -150,8 +150,10 @@ impl Shell {
             self.reply.first.set(preset);
             self.reply.first.select_all();
         }
-        // An address that is being typed is not interrupted.
-        if !(cx.focused() == crate::app::ADDRESS && self.address.changed) {
+        // An address that is being typed is not interrupted, and what is open gives the
+        // keyboard to the question when it closes.
+        let typing = cx.focused() == crate::app::ADDRESS && self.address.changed;
+        if !typing && !self.is_covered() {
             self.focus_question(cx);
         }
     }

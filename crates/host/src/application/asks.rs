@@ -7,9 +7,10 @@ use ferrum_core::navigation::{WebUrl, origin};
 impl Application {
     /// Shows the first question of a page, or takes it away.
     pub(super) fn asked(&mut self, id: TabId) {
-        let Some(view) = self.views.get(&id) else {
+        let Some(view) = self.views.get_mut(&id) else {
             return;
         };
+        view.go_on();
         let question = view.asks().first();
         if let Some(question) = &question {
             view.leave_fullscreen();
@@ -24,19 +25,36 @@ impl Application {
         self.place_views();
     }
 
+    /// A page that closes may have asked about unsaved changes before, in a tab that is
+    /// not in front. Nothing else goes on until that is answered.
+    pub(super) fn show_objection(&mut self, id: TabId) {
+        let asks = |v: &crate::web::WebView| v.asks().first().is_some_and(|q| q.holds_page());
+        if self.views.get(&id).is_some_and(asks) {
+            self.asked(id);
+            self.window.focus_content();
+        }
+    }
+
     /// Returns whether a page gets the keyboard back.
     pub(super) fn answer(&mut self, number: u64, answer: &Answer) -> bool {
         let id = self.tabs.active();
-        let Some(view) = self.views.get(&id) else {
+        let Some(view) = self.views.get_mut(&id) else {
             return false;
         };
-        let Some(question) = view.asks().answer(number, answer) else {
+        let first = view.asks().first();
+        if *answer == Answer::Yes
+            && first.is_some_and(|q| q.id == number && q.kind == Asked::Leave)
+            && view.leave()
+        {
             return false;
-        };
-        if question.kind == Asked::Leave && *answer != Answer::Yes {
+        }
+        // Without one the window shows a question that is gone, and has to follow.
+        let question = view.asks().answer(number, answer);
+        let kind = question.as_ref().map(|q| &q.kind);
+        if kind == Some(&Asked::Leave) && *answer != Answer::Yes {
             view.stays();
         }
-        if matches!(question.kind, Asked::Permissions { .. }) {
+        if matches!(kind, Some(Asked::Permissions { .. })) {
             self.refresh_grants();
         }
         self.asked(id);
@@ -80,7 +98,7 @@ impl Application {
         view.tear_down();
         self.retired.push(view);
         self.tabs.discard_confirmed(id);
-        self.page_left(id);
+        self.page_gone(id);
         if id == self.tabs.active() {
             self.command(Command::Submit(next.into_string()));
         } else {
@@ -88,14 +106,16 @@ impl Application {
         }
     }
 
-    /// A page was replaced or closed.
-    pub(super) fn page_left(&mut self, id: TabId) {
+    /// A page was closed or could not load.
+    pub(super) fn page_gone(&mut self, id: TabId) {
         self.tabs.set_audible(id, false);
-        let (tabs, views) = (self.tabs.snapshot(), &self.views);
-        permissions::left(|site| {
-            let mut open = tabs.tabs.iter().filter(|t| views.contains_key(&t.id));
-            open.any(|t| t.page == Page::Web && origin(&t.url) == Some(site))
-        });
+        self.page_left();
+    }
+
+    /// The address of a tab changed, perhaps within the same page.
+    pub(super) fn page_left(&mut self) {
+        let (tabs, views) = (&self.tabs, &self.views);
+        permissions::left(|site| tabs.shows(site, |id| views.contains_key(&id)));
         self.refresh_grants();
     }
 

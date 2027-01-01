@@ -21,7 +21,7 @@ Downloads, the menu of a page, full screen, developer tools, permissions, messag
 - Private windows do not offer "Always allow" and forget everything.
 - Seeing the screen is asked every time. Agreeing shares the whole screen.
 
-**About this site.** The sign before the address shows the connection, a camera, microphone or screen in use, and every decision for this site. A click on a decision makes the site ask again. Clearing the data of a site, or cookies and site data of all sites, also clears the decisions.
+**About this site.** The sign before the address shows the connection, a camera, microphone or screen in use, and every decision for this site. A click on a decision makes the site ask again. Clearing the data of a site, or cookies and site data of all sites, also clears the decisions and the sign-ins that a server asked for.
 
 **Messages** of a page name their site and wait in the tab. Everything else in the browser still works: other tabs, the address, closing. From the second message on, "No more messages" ends them until the page is loaded again. The question about unsaved changes looks the same, and staying is its default. It comes to the front if its tab is hidden. If a script never stops with its messages, the next address opens in a new browser for the same tab.
 
@@ -47,7 +47,9 @@ Downloads, the menu of a page, full screen, developer tools, permissions, messag
 
 **One list.** The decisions are Chromium's own content settings in the profile, so Chromium and Ferrum cannot disagree. Chromium has no "this time" here. Ferrum takes such a permission back itself and notes it in `once.txt` beside the Chromium profile before it takes effect. If the browser ends badly, the next start takes it back.
 
-**Sign-in** is handed to Ferrum by the fixed switch `disable-chrome-login-prompt`. Without it Chromium handles the sign-in itself and the page only fails. It is only possible for the site of the tab or a proxy. A picture from another server cannot ask for a password.
+**Sign-in** is handed to Ferrum by the fixed switch `disable-chrome-login-prompt`. Without it Chromium handles the sign-in itself and the page only fails. It is only possible for the site of the tab or a proxy. A way to another site that ends without a page, such as a download, changes nothing about that. A picture or frame from another server cannot ask for a password. Chromium keeps the names and passwords in memory. Clearing cookies and site data, also of one site, forgets them for all sites, because CEF cannot pick one.
+
+**Unsaved changes.** Chromium closes a page at once if it is told to while it asks about leaving because of a reload or another address. So Ferrum holds the closing back until that question is answered: Stay cancels both, Leave closes the page without a second question. If the tab is not in front, Ferrum selects it. Case `asks-leave`.
 
 **Sound.** Chromium offers Ferrum the sound of a page when it starts. Ferrum declines, so playback stays with Chromium, and only learns that there is sound. Chromium does not say when it ends. So while a tab has the sign, a thread asks Windows every two seconds if Ferrum still plays anything.
 
@@ -55,6 +57,7 @@ Downloads, the menu of a page, full screen, developer tools, permissions, messag
 
 ## Limits
 
+- Clearing does not cut open connections, as that would break running downloads. A server that ties a sign-in to the connection itself (NTLM) may know the user until that connection ends. This is not tested.
 - If several tabs played something, each keeps its speaker until all of them are silent. Windows only knows the sound of the whole browser.
 - The list of downloads is kept in memory and ends with the window. A download that answered a form cannot be retried.
 - A permission that is taken back does not stop a camera that is already running. Reloading the page does.

@@ -20,6 +20,7 @@ const MARK: &str = "erase.txt";
 pub enum Part {
     History,
     Cookies,
+    SignIns,
     SiteData,
     Cache,
 }
@@ -127,12 +128,30 @@ wrap_completion_callback! {
     }
 }
 
+wrap_completion_callback! {
+    struct SignInsGone { bus: Events }
+    impl CompletionCallback {
+        fn on_complete(&self) { send(&self.bus, Part::SignIns, true, 0); }
+    }
+}
+
 pub fn cookies(bus: &Events) {
     let started = cookie_manager_get_global_manager(None).is_some_and(|manager| {
         manager.delete_cookies(None, None, Some(&mut CookiesGone::new(bus.clone()))) != 0
     });
     if !started {
         send(bus, Part::Cookies, false, 0);
+    }
+}
+
+/// Names and passwords that servers asked for. Chromium keeps them in memory for all sites
+/// together. CEF crashes without a callback, although its header allows that.
+pub fn sign_ins(bus: &Events) {
+    match request_context_get_global_context() {
+        Some(context) => {
+            context.clear_http_auth_credentials(Some(&mut SignInsGone::new(bus.clone())));
+        }
+        None => send(bus, Part::SignIns, false, 0),
     }
 }
 

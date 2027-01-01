@@ -139,6 +139,18 @@ impl Once {
         fs::write(&self.file, lines.collect::<String>())
     }
 
+    /// A lasting decision replaces the one for this visit.
+    fn replace(site: &str, wants: &[Permission]) {
+        ONCE.with_borrow_mut(|once| {
+            let before = once.list.len();
+            once.list.retain(|(s, p)| s != site || !wants.contains(p));
+            if once.list.len() != before {
+                // An old file only takes back more at the next start.
+                let _ = once.save();
+            }
+        });
+    }
+
     /// Takes back what fits, in Chromium first.
     fn end(mut out: impl FnMut(&str, Permission) -> bool) {
         let ended = ONCE.with_borrow_mut(|once| {
@@ -199,7 +211,10 @@ pub fn decide(site: &str, wants: &[Permission], answer: &Answer) -> bool {
             // Without the note it could last longer than the user wants.
             noted.is_ok()
         }
-        Answer::AllowAlways => true,
+        Answer::AllowAlways | Answer::Block => {
+            Once::replace(site, wants);
+            *answer == Answer::AllowAlways
+        }
         _ => false,
     }
 }
@@ -271,6 +286,25 @@ mod tests {
             assert!(asked, "{permission:?}");
         }
         assert_eq!(lists().count(), Permission::KEPT.len());
+    }
+
+    #[test]
+    fn a_lasting_decision_ends_the_one_for_this_visit() {
+        let root = tempfile::tempdir().unwrap();
+        for answer in [Answer::Block, Answer::AllowAlways] {
+            let site = "https://a.test";
+            let once = Once {
+                list: vec![(site.into(), Camera), (site.into(), Location)],
+                file: root.path().join("once.txt"),
+            };
+            once.save().unwrap();
+            ONCE.set(once);
+            decide(site, &[Camera, Microphone], &answer);
+            assert!(!Once::has(site, Camera), "{answer:?} ends with the visit");
+            assert!(Once::has(site, Location));
+            let text = fs::read_to_string(root.path().join("once.txt")).unwrap();
+            assert_eq!(read(&text), [(site.to_owned(), Location)]);
+        }
     }
 
     #[test]

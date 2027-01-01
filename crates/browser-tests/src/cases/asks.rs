@@ -11,7 +11,7 @@ fn no_question(b: &Browser) {
 
 /// Choices of a permission only count after a moment.
 #[track_caller]
-fn decide(b: &Browser, choice: &str) {
+pub fn decide(b: &Browser, choice: &str) {
     b.need_named(choice);
     std::thread::sleep(Duration::from_millis(700));
     b.click_named(choice);
@@ -59,6 +59,12 @@ pub fn permissions(test: &Test) {
     b.key(VK_F5, PLAIN);
     b.wait_page("Now granted");
     b.open(&other, "Now default");
+    b.open(&page, "Now default");
+    // Also a way to another site that fails.
+    click(&b);
+    decide(&b, "Allow this time");
+    b.wait_page("Answer granted");
+    b.open("http://127.0.0.1:1/", "Page unavailable");
     b.open(&page, "Now default");
 
     // Also if the browser ends badly.
@@ -284,9 +290,13 @@ pub fn messages(test: &Test) {
     b.wait_page("Talked false rust");
     no_question(&b);
 
-    // One click ends a page that does not stop.
+    // The message of a page does not stay over the next one.
     click(&b);
-    b.key(VK_ESCAPE, PLAIN);
+    b.need_named("First line\nSecond line");
+    b.open(&test.site.url("/one"), "First rendered");
+    no_question(&b);
+
+    // One click ends a page that does not stop.
     b.open(&test.site.url("/flood"), "Page with many messages");
     click(&b);
     b.need_named("Message 1");
@@ -348,15 +358,121 @@ pub fn login(test: &Test) {
     b.stop();
 
     let b = test.browser(&["--profile", "test"]);
+    let sign_in = || {
+        b.go(&test.site.url("/secret"));
+        assert_eq!(b.need("question").name, asks);
+        b.write("question.name", "iron");
+        write_password(&b, "rust");
+        b.key(VK_RETURN, PLAIN);
+        b.wait_page("Secret page");
+    };
+    // Clearing forgets the sign-in: of this site, and of all.
+    sign_in();
+    b.open(&test.site.url("/secret"), "Secret page");
+    b.click("shield");
+    b.click_named("Clear cookies and data of this site");
+    b.need_named("Cleared 0 cookies and the data of 1 site.");
+    sign_in();
+    b.open("ferrum://settings", "Settings");
+    b.key(VK_DELETE, crate::browser::CTRL_SHIFT);
+    b.need_named("Cookies and site data");
+    b.click_named("Clear");
+    wait("the end of the clearing", || {
+        b.elements().iter().any(|e| e.name.starts_with("Cleared "))
+    });
     b.go(&test.site.url("/secret"));
     b.need("question");
     b.click_named("Cancel");
     b.wait_page("Refused");
     no_question(&b);
-    // A picture of another site cannot ask for a password.
-    b.open(&test.site.url("/holds-secret"), "Picture failed");
+    // A frame of another site cannot ask for a password.
+    b.open(&test.site.url("/holds-secret"), "Frame shown");
     assert!(b.find("question").is_none());
     b.stop();
+}
+
+/// The question about a sign-in goes with its page.
+pub fn stray(test: &Test) {
+    let b = test.browser(&["--profile", "test"]);
+    b.open(&test.site.url("/two"), "Second rendered");
+    b.go(&test.site.url("/secret"));
+    b.need("question");
+    b.open(&test.site.url("/one"), "First rendered");
+    no_question(&b);
+    b.go(&test.site.url("/secret"));
+    b.need("question");
+    b.click("stop");
+    no_question(&b);
+    b.stop();
+}
+
+/// A way to another site that ends without a page changes nothing about who may ask.
+pub fn origin(test: &Test) {
+    let host = test.site.origin.trim_start_matches("http://");
+    let b = test.browser(&["--profile", "test"]);
+    b.open(&test.site.url("/strays"), "Page that strays");
+    click(&b);
+    b.wait_page("Frame shown");
+    assert!(b.find("question").is_none(), "another site asked");
+    click(&b);
+    let question = b.need("question").name;
+    assert_eq!(question, format!("{host} asks you to sign in"));
+    b.stop();
+}
+
+/// Closing the window finds the question about unsaved changes in any tab.
+pub fn leave(test: &Test) {
+    let mut b = test.browser(&["--profile", "test"]);
+    b.open(&test.site.url("/dirty"), "Edit page");
+    b.click_page(80, 80, Mouse::Left);
+    b.wait_page("Edited");
+    let asks = "Changes you made may not be saved.";
+    let aside = || {
+        b.need_named(asks);
+        b.click("new-tab");
+        b.wait_page("New tab");
+        no_question(&b);
+    };
+    let stay = || {
+        b.need_named(asks);
+        b.click_named("Stay");
+        b.wait_page("Edited");
+        no_question(&b);
+    };
+    // The question waits because of a reload, and Chromium would close the page at once.
+    b.key(VK_F5, PLAIN);
+    aside();
+    b.click_tab("Edited", Mouse::Middle);
+    stay();
+    b.key(VK_F5, PLAIN);
+    aside();
+    b.close();
+    stay();
+    // It waits because its tab was closed.
+    b.click_tab("Edited", Mouse::Middle);
+    aside();
+    b.close();
+    stay();
+    assert_eq!(test.site.count("/dirty"), 1, "the page was loaded again");
+
+    // One answer is enough, for the tab and for the window.
+    let tabs = b.tabs().len();
+    b.key(VK_F5, PLAIN);
+    aside();
+    b.click_tab("Edited", Mouse::Middle);
+    b.need_named(asks);
+    b.click_named("Leave");
+    b.wait_tabs(tabs);
+    no_question(&b);
+    b.open(&test.site.url("/dirty"), "Edit page");
+    b.click_page(80, 80, Mouse::Left);
+    b.wait_page("Edited");
+    b.key(VK_F5, PLAIN);
+    aside();
+    b.close();
+    b.need_named(asks);
+    b.click_named("Leave");
+    b.wait_end();
 }
 
 pub fn files(test: &Test) {
@@ -388,6 +504,10 @@ pub fn sound(test: &Test) {
     test.note(&format!("playing with a peak of {:.5}", peak()));
     assert_eq!(b.need("mute-tab").name, "Mute tab");
     test.picture(&b, "sound");
+    // A new address of the same document changes nothing.
+    wait("the new address", || b.value("address").contains("tone-on"));
+    std::thread::sleep(Duration::from_millis(300));
+    b.need_named("Mute tab");
     std::thread::sleep(Duration::from_secs(3));
     assert!(peak() > 0.0, "the sound ended");
     b.click("mute-tab");

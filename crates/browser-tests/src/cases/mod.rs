@@ -64,6 +64,9 @@ pub const ALL: &[Case] = &[
     ("asks-awake", asks::awake),
     ("asks-messages", asks::messages),
     ("asks-login", asks::login),
+    ("asks-stray", asks::stray),
+    ("asks-origin", asks::origin),
+    ("asks-leave", asks::leave),
     ("asks-files", asks::files),
     ("asks-sound", asks::sound),
 ];

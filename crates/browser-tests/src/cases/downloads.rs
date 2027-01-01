@@ -271,13 +271,18 @@ pub fn leave(test: &Test) {
         return;
     }
     let mut b = test.browser(&["--profile", "test"]);
-    b.open(&test.site.url("/one"), "First rendered");
+    b.open(&test.site.url("/ask"), "Now default");
+    b.click_page(300, 400, Mouse::Left);
+    super::asks::decide(&b, "Allow this time");
+    b.wait_page("Answer granted");
     b.go(&test.site.url("/file/slow.bin"));
     b.need("downloads");
     b.click("new-tab");
     b.wait_page("New tab");
-    b.click_tab("First rendered", Mouse::Middle);
+    b.click_tab("Answer granted", Mouse::Middle);
     b.wait_tabs(1);
+    // The download goes on, but the visit of the site is over.
+    b.open(&test.site.url("/ask"), "Now default");
     b.key(VK_J, CTRL);
     b.wait_page("Downloads");
     let first = entry(&b, "slow.bin").expect("the download is not in the list");

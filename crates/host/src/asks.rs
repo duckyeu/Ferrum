@@ -5,7 +5,7 @@ use crate::events::Notice;
 use crate::permissions::{self, decide, remember};
 use cef::*;
 use ferrum_contract::{Access, Answer, Asked, Permission, Question};
-use ferrum_core::asks::{entitled, plain_text};
+use ferrum_core::asks::{Sites, entitled, plain_text};
 use ferrum_core::navigation::{WebUrl, origin};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -43,8 +43,7 @@ pub struct Asks {
     unseen: AtomicU32,
     /// Where the tab goes, unless that sends a form.
     next: Mutex<Option<WebUrl>>,
-    /// Site of the page that is shown or on its way.
-    site: Mutex<String>,
+    sites: Mutex<Sites>,
 }
 
 /// Messages a page may still try to show while it goes away.
@@ -153,8 +152,11 @@ impl Asks {
         any
     }
 
-    fn refuse(&self, which: impl Fn(&Reply) -> bool) -> bool {
-        self.give(|o| which(&o.reply), &Answer::No)
+    /// The window must not keep a question that nobody waits for.
+    fn refuse(&self, target: &Target, which: impl Fn(&Reply) -> bool) {
+        if self.give(|o| which(&o.reply), &Answer::No) {
+            target.send(Notice::Asked);
+        }
     }
 
     /// Returns the question if it was still open.
@@ -185,10 +187,20 @@ impl Asks {
         Some(found.question)
     }
 
+    /// The user is asked about unsaved changes.
+    pub fn is_leaving(&self) -> bool {
+        lock(&self.open).iter().any(|o| !kept(&o.reply))
+    }
+
+    /// Nothing of what asked about unsaved changes happens.
+    pub fn withdraw(&self, target: &Target) {
+        self.refuse(target, |r| matches!(r, Reply::Leave(_)));
+    }
+
     /// The browser wants to close the page. It can only ask about unsaved changes now.
-    pub fn close(&self) {
+    pub fn close(&self, target: &Target) {
         self.closing.store(true, Ordering::Release);
-        self.refuse(|r| !matches!(r, Reply::Leave(_)));
+        self.refuse(target, |r| !matches!(r, Reply::Leave(_)));
     }
 
     fn stays(&self) {
@@ -197,15 +209,16 @@ impl Asks {
     }
 
     /// The user goes somewhere else, which a page that waits for an answer would block.
-    pub fn move_on(&self) {
+    pub fn move_on(&self, target: &Target) {
         self.leaving.store(true, Ordering::Release);
-        self.refuse(|r| matches!(r, Reply::Dialog(_) | Reply::Login(_)));
+        self.refuse(target, |r| matches!(r, Reply::Dialog(_) | Reply::Login(_)));
     }
 
     /// The way ended, here or elsewhere.
     pub fn arrived(&self) {
         self.unseen.store(0, Ordering::Release);
         *lock(&self.next) = None;
+        lock(&self.sites).end();
         self.leaving.store(false, Ordering::Release);
     }
 
@@ -220,24 +233,27 @@ impl Asks {
         }
     }
 
-    pub fn stop(&self) {
-        self.refuse(|r| matches!(r, Reply::Login(_)));
+    pub fn stop(&self, target: &Target) {
+        self.refuse(target, |r| matches!(r, Reply::Login(_)));
     }
 
     /// A page is on its way. Runs for every redirect.
-    pub fn arriving(&self, url: &WebUrl, get: bool) {
-        self.stop();
+    pub fn arriving(&self, target: &Target, url: &WebUrl, get: bool) {
+        self.stop(target);
         *lock(&self.next) = get.then(|| url.clone());
-        *lock(&self.site) = origin(url.as_str()).unwrap_or_default().to_owned();
+        lock(&self.sites).begin(url);
+    }
+
+    /// The tab has this address now.
+    pub fn committed(&self, url: &WebUrl) {
+        lock(&self.sites).commit(url);
     }
 
     fn page_changed(&self, target: &Target) {
         self.arrived();
         self.silent.store(false, Ordering::Release);
         self.messages.store(0, Ordering::Release);
-        if self.refuse(|r| !matches!(r, Reply::Login(_))) {
-            target.send(Notice::Asked);
-        }
+        self.refuse(target, |r| !matches!(r, Reply::Login(_)));
     }
 }
 
@@ -398,12 +414,11 @@ pub fn login(
 ) -> i32 {
     let Some(reply) = callback else { return 0 };
     let asks = &target.asks;
-    let own = lock(&asks.site).clone();
     let url = WebUrl::parse(&text(asking));
     let site = match &proxy {
         Some(proxy) => proxy.as_str(),
         None => match url.as_ref().and_then(|u| origin(u.as_str())) {
-            Some(site) if site == own => site,
+            Some(site) if lock(&asks.sites).may_sign_in(site) => site,
             _ => return 0,
         },
     };

@@ -172,6 +172,7 @@ wrap_display_handler! {
             if let Some(frame) = frame.filter(|f| f.is_main() != 0)
                 && let Some(url) = url.and_then(|url| WebUrl::parse(&url.to_string())) {
                 self.target.shield.arrive(url.as_str());
+                self.target.asks.committed(&url);
                 let entry = current_entry(browser.as_deref());
                 let key = CefString::from(&frame.identifier()).to_string();
                 let visit = self.target.visits().commit(key, url, entry);
@@ -321,7 +322,7 @@ wrap_request_handler! {
             if main {
                 let get = CefString::from(&request.method()).to_string() == "GET" && request.post_data().is_none();
                 self.target.shield.begin(url.as_str());
-                self.target.asks.arriving(&url, get);
+                self.target.asks.arriving(&self.target, &url, get);
                 self.target.visits().begin(url, get);
             }
             0

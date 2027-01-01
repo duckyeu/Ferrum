@@ -1,6 +1,7 @@
 //! What a tab shows about its page beside the page itself. The host reports all of it.
 use super::Tabs;
-use ferrum_contract::{Grant, Question, Tab, TabId};
+use crate::navigation::origin;
+use ferrum_contract::{Grant, Page, Question, Tab, TabId};
 use std::sync::Arc;
 
 impl Tabs {
@@ -12,6 +13,13 @@ impl Tabs {
 
     pub fn set_question(&mut self, id: TabId, question: Option<Arc<Question>>) {
         self.with(id, |tab| tab.question = question);
+    }
+
+    /// A page of this site is in one of these tabs, or one that could not load.
+    pub fn shows(&self, site: &str, live: impl Fn(TabId) -> bool) -> bool {
+        self.view.tabs.iter().any(|t| {
+            matches!(t.page, Page::Web | Page::Error) && origin(&t.url) == Some(site) && live(t.id)
+        })
     }
 
     pub fn set_grants(&mut self, id: TabId, grants: Arc<[Grant]>) {

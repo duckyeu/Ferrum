@@ -82,8 +82,11 @@ impl Shell {
         }
     }
 
-    pub fn choose_tab(&mut self, found: Found) {
+    pub fn choose_tab(&mut self, found: Found, cx: &mut Cx<Msg>) {
         self.tab_search = None;
+        if self.question_waits() {
+            self.focus_question(cx);
+        }
         self.send(match found {
             Found::Open(id) => Command::Select(id),
             Found::Closed(id) => Command::ReopenClosed(id),
@@ -108,7 +111,7 @@ impl Shell {
             }
             vk::RETURN => {
                 if let Some(&found) = list.get(search.chosen) {
-                    self.choose_tab(found);
+                    self.choose_tab(found, cx);
                 }
             }
             _ => return false,

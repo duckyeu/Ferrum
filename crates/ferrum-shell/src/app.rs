@@ -431,6 +431,7 @@ impl Shell {
         match self.page() {
             Page::NewTab => cx.focus(ADDRESS),
             Page::Settings | Page::History | Page::Bookmarks | Page::Downloads => cx.focus(SEARCH),
+            _ if self.question_waits() && self.is_covered() => {}
             _ if self.question_waits() => self.focus_question(cx),
             _ => {
                 cx.blur();
@@ -475,8 +476,19 @@ impl Shell {
         cx.focus(DIALOG.with(1));
     }
 
+    /// Something is open above the page and keeps the keyboard until it closes.
+    pub fn is_covered(&self) -> bool {
+        self.menu.is_some()
+            || self.dialog.is_some()
+            || self.form.is_some()
+            || self.tab_search.is_some()
+    }
+
     fn give_back(&mut self, origin: Id, cx: &mut Cx<Msg>) {
-        if std::mem::take(&mut self.lent) && self.page() == Page::Web {
+        let lent = std::mem::take(&mut self.lent);
+        if self.question_waits() {
+            self.focus_question(cx);
+        } else if lent && self.page() == Page::Web {
             self.send(Command::FocusContent);
         } else if origin != Id::NONE {
             cx.focus_visibly(origin);
@@ -753,7 +765,7 @@ impl App for Shell {
                 }
             }
             Msg::TabSearch => self.open_tab_search(cx),
-            Msg::FoundTab(found) => self.choose_tab(found),
+            Msg::FoundTab(found) => self.choose_tab(found, cx),
             Msg::SiteMenu(i) => {
                 if let Some(menu) = self.site_menu(i, cx) {
                     self.open_menu(menu, cx);
@@ -913,15 +925,20 @@ impl App for Shell {
             tabsearch::TABS => self.tab_search = None,
             _ => {}
         }
+        if layer != LIST && cx.active() && self.question_waits() && !self.is_covered() {
+            self.focus_question(cx);
+        }
     }
 
     fn event(&mut self, event: Event, cx: &mut Cx<Msg>) {
         match event {
             Event::CloseRequested => self.send(Command::CloseWindow),
             Event::KeyboardArrived => {
-                let free = self.menu.is_none() && self.dialog.is_none() && !self.question_waits();
-                if self.page() == Page::Web && free {
+                if self.page() != Page::Web || self.is_covered() {
+                } else if !self.question_waits() {
                     self.send(Command::FocusContent);
+                } else if cx.focused() == Id::NONE {
+                    self.focus_question(cx);
                 }
             }
             Event::KeyboardLeft => self.address.close(),

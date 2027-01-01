@@ -445,6 +445,21 @@ fn restored_trail_hands_fresh_get_and_post_entries_back_to_chromium() {
 }
 
 #[test]
+fn a_visit_goes_on_while_a_page_of_the_site_only_fails_to_load() {
+    let mut t = profile();
+    let id = visit(&mut t, "https://a.test/one", true);
+    assert!(t.shows("https://a.test", |_| true));
+    assert!(!t.shows("https://a.test", |_| false), "without a live page");
+    t.failed(id, WebUrl::parse("https://a.test/two"), "refused");
+    assert!(t.shows("https://a.test", |_| true));
+    t.failed(id, WebUrl::parse("https://b.test/"), "refused");
+    assert!(!t.shows("https://a.test", |_| true));
+    // The address of a form is not kept, so its site is unknown.
+    t.failed(id, None, "refused");
+    assert!(!t.shows("https://b.test", |_| true));
+}
+
+#[test]
 fn failed_form_and_lost_renderer_never_offer_a_get_retry() {
     let mut t = profile();
     let id = visit(&mut t, "https://shop.test/checkout", true);

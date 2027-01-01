@@ -37,6 +37,8 @@ pub struct WebView {
     pub shield: Arc<Shield>,
     pub key: Key,
     pub closing: Option<Closing>,
+    /// Closing waits for the answer to a question about leaving that was open before.
+    waits: bool,
     pub restoring: Option<Instant>,
     viewport: windows_sys::Win32::Foundation::HWND,
     browser: Browser,
@@ -171,6 +173,7 @@ impl WebView {
             fullscreen,
             target,
             closing: None,
+            waits: false,
             restoring: start,
             quiet,
             agent,
@@ -190,7 +193,8 @@ impl WebView {
     }
 
     /// The user keeps the page with its unsaved changes.
-    pub fn stays(&self) {
+    pub fn stays(&mut self) {
+        self.waits = false;
         self.target.send(Notice::CloseCancelled);
     }
 
@@ -302,7 +306,7 @@ impl WebView {
         if self.host().is_some()
             && let Some(frame) = self.browser.main_frame()
         {
-            self.asks().move_on();
+            self.asks().move_on(&self.target);
             frame.load_url(Some(&CefString::from(url.as_str())));
         }
     }
@@ -311,7 +315,7 @@ impl WebView {
         if self.host().is_none() {
             return;
         }
-        self.asks().move_on();
+        self.asks().move_on(&self.target);
         match direction {
             Direction::Back => self.browser.go_back(),
             Direction::Forward => self.browser.go_forward(),
@@ -322,7 +326,7 @@ impl WebView {
         if self.host().is_none() {
             return;
         }
-        self.asks().move_on();
+        self.asks().move_on(&self.target);
         if ignore_cache {
             self.browser.reload_ignore_cache();
         } else {
@@ -332,7 +336,7 @@ impl WebView {
 
     pub fn stop(&self) {
         if self.host().is_some() {
-            self.asks().stop();
+            self.asks().stop(&self.target);
             self.browser.stop_load();
         }
     }
@@ -416,6 +420,30 @@ impl WebView {
         Some(zoom_percent(&host))
     }
 
+    /// The user leaves a page whose closing waited for that. Returns whether it did.
+    pub fn leave(&mut self) -> bool {
+        if !std::mem::take(&mut self.waits) {
+            return false;
+        }
+        // What asked first does not happen, and nobody is asked twice.
+        self.asks().withdraw(&self.target);
+        if let Some(host) = self.host() {
+            host.close_browser(1);
+        }
+        true
+    }
+
+    /// Goes on with closing if Chromium took back the question it waited for.
+    pub fn go_on(&mut self) {
+        if self.waits
+            && !self.asks().is_leaving()
+            && let Some(host) = self.host()
+        {
+            self.waits = false;
+            host.close_browser(0);
+        }
+    }
+
     pub fn request_close(&mut self, reason: Closing) {
         if self.closing == Some(Closing::Rest) && reason != Closing::Rest {
             // The user decided meanwhile. The page is already closing and may ask now.
@@ -425,8 +453,17 @@ impl WebView {
         if self.closing.is_none()
             && let Some(host) = self.host()
         {
+            let asked = self.asks().is_leaving();
+            if asked && reason == Closing::Rest {
+                return;
+            }
             self.closing = Some(reason);
-            self.asks().close();
+            self.asks().close(&self.target);
+            if asked {
+                // Chromium would now close the page at once and lose the changes.
+                self.waits = true;
+                return;
+            }
             self.quiet.store(reason == Closing::Rest, Ordering::Release);
             // Let Chromium run beforeunload. The user can cancel even manual discard.
             host.close_browser(0);

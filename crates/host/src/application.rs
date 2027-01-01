@@ -313,7 +313,7 @@ impl Application {
                     }
                     Closing::Shutdown => self.tabs.shutdown_confirmed(id),
                 }
-                self.page_left(id);
+                self.page_gone(id);
                 if self.shutdown {
                     self.close_next();
                 } else {
@@ -348,6 +348,7 @@ impl Application {
                         | Notice::Loaded { .. }
                         | Notice::Loading { .. }
                         | Notice::Failed(_, _)
+                        | Notice::Document
                         | Notice::Asked
                         | Notice::Reply(_, _)
                 ) =>
@@ -362,7 +363,7 @@ impl Application {
                 self.tabs.committed(id, visit);
                 let count = self.views.get(&id).map(|v| v.shield.count());
                 self.tabs.blocked(id, count.unwrap_or(0));
-                self.page_left(id);
+                self.page_left();
             }
             Notice::Title(title) => {
                 self.tabs.title(id, &title);
@@ -441,10 +442,16 @@ impl Application {
                 self.context = self.views.get(&id).map(|v| (v.key, context));
                 return;
             }
-            Notice::Failed(url, reason) => self.tabs.failed(id, url, reason),
+            Notice::Failed(url, reason) => {
+                self.tabs.failed(id, url, reason);
+                self.page_gone(id);
+            }
             Notice::Typed => return self.typed(id),
             Notice::Sent => return self.attend(),
-            Notice::Document => return self.new_document(id),
+            Notice::Document => {
+                self.new_document(id);
+                self.tabs.set_audible(id, false);
+            }
             Notice::Process { id: process, main } => return self.owned_by(id, process, main),
             Notice::Reply(number, body) => {
                 if !self.reply(id, number, body) {
@@ -580,9 +587,11 @@ impl Application {
                 let reset = origin(url.as_str()).is_some_and(|s| permissions::reset(s, None));
                 self.refresh_grants();
                 let host = self.any_host();
-                let mut clearing = Clearing::new(vec![Part::Cookies, Part::SiteData], false);
+                let mut clearing =
+                    Clearing::new(vec![Part::Cookies, Part::SignIns, Part::SiteData], false);
                 clearing.also(reset);
                 self.clearing = Some(clearing);
+                erase::sign_ins(&self.bus);
                 erase::cookies_of(&self.bus, url.host());
                 let site = origin(url.as_str()).map(str::to_owned);
                 erase::site_data(&self.bus, host, site.as_slice());
@@ -592,6 +601,7 @@ impl Application {
             Effect::Close(id) => {
                 if let Some(view) = self.views.get_mut(&id) {
                     view.request_close(Closing::Remove);
+                    self.show_objection(id);
                 } else {
                     self.tabs.close_confirmed(id);
                     focus = id == active;
@@ -685,6 +695,7 @@ impl Application {
         for (on, part) in [
             (what.history, Part::History),
             (what.cookies, Part::Cookies),
+            (what.cookies, Part::SignIns),
             (what.cookies, Part::SiteData),
             (what.cache, Part::Cache),
         ] {
@@ -706,6 +717,7 @@ impl Application {
                 clearing.also(reset);
             }
             self.refresh_grants();
+            erase::sign_ins(&self.bus);
             erase::cookies(&self.bus);
             let host = (!origins.is_empty()).then(|| self.any_host()).flatten();
             erase::site_data(&self.bus, host, origins);
@@ -852,8 +864,8 @@ impl Application {
     /// Request one unload decision at a time. A refusal aborts shutdown. Keep
     /// already closed page records dormant so they remain selectable on cancellation.
     fn close_next(&mut self) {
-        if self.views.values().any(|v| v.closing.is_some()) {
-            return;
+        if let Some(view) = self.views.values().find(|v| v.closing.is_some()) {
+            return self.show_objection(view.key.id);
         }
         if self.views.is_empty() && !self.close_retired() {
             return;
@@ -866,7 +878,8 @@ impl Application {
             .min_by_key(|v| (self.tabs.recovery_url(v.key.id).is_none(), v.key.id.0))
         {
             view.request_close(Closing::Shutdown);
-            return;
+            let id = view.key.id;
+            return self.show_objection(id);
         }
         // Chromium must not shut down while a window of it is open.
         if !tools::close_all() {
@@ -1031,6 +1044,7 @@ impl Application {
         }
         view.retire();
         self.retired.push(view);
+        self.page_gone(id);
         self.sync(selected);
         true
     }

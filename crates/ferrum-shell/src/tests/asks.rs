@@ -132,6 +132,56 @@ fn an_address_that_is_typed_is_not_interrupted() {
 }
 
 #[test]
+fn a_message_waits_for_what_is_open() {
+    let openings = [
+        Msg::Form(crate::form::Subject::ClearData),
+        Msg::ShieldMenu,
+        Msg::TabSearch,
+        Msg::Ask(crate::menu::Dialog::ClearHistory),
+    ];
+    for (i, opening) in openings.into_iter().enumerate() {
+        for by_key in [true, false] {
+            let what = format!("{i}, by key: {by_key}");
+            let mut b = Bench::new(four());
+            b.activate();
+            b.rt.send(opening.clone());
+            b.settle();
+            let before = b.focused();
+            assert!(b.rt.is_modal() && before != Id::NONE, "{what}");
+            b.show(|v| {
+                let text = "Sure?".into();
+                ask(v, 1, Asked::Confirm { text, again: false });
+            });
+            assert_eq!(b.focused(), before, "{what}");
+            // The browser may ask for the focus on the page at any time.
+            b.rt.with(|app, cx| app.focus_content(cx));
+            b.activate();
+            assert_eq!(b.focused(), before, "{what}");
+            if by_key {
+                b.key(Key::plain(vk::ESCAPE));
+            } else {
+                b.press(point(1190.0, 790.0), Button::Left);
+            }
+            assert!(!b.rt.is_modal(), "{what}");
+            assert_eq!(b.focused(), QUESTION.with(1), "{what}");
+            assert_eq!(b.take(), [], "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_message_gets_the_keyboard_after_its_own_tab_was_chosen() {
+    let mut b = Bench::new(four());
+    b.activate();
+    b.rt.send(Msg::TabSearch);
+    b.settle();
+    b.show(|v| ask(v, 1, Asked::Leave));
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::Select(TabId(2))]);
+    assert_eq!(b.focused(), QUESTION.with(1));
+}
+
+#[test]
 fn a_password_is_sent_but_never_shown() {
     let mut b = Bench::new(four());
     b.activate();

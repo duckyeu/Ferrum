@@ -27,6 +27,34 @@ pub fn entitled(asking: &str, page: &str) -> Option<String> {
         .then(|| origin(asking.as_str()).map(str::to_owned))?
 }
 
+/// The site that a tab shows, and the one it is on its way to.
+#[derive(Default)]
+pub struct Sites {
+    page: String,
+    next: Option<String>,
+}
+
+impl Sites {
+    pub fn begin(&mut self, url: &WebUrl) {
+        self.next = origin(url.as_str()).map(str::to_owned);
+    }
+
+    pub fn commit(&mut self, url: &WebUrl) {
+        self.page = origin(url.as_str()).unwrap_or_default().to_owned();
+        self.next = None;
+    }
+
+    /// The way ended, perhaps without a new page.
+    pub fn end(&mut self) {
+        self.next = None;
+    }
+
+    /// Only the page itself or the one that comes next can ask for a password.
+    pub fn may_sign_in(&self, site: &str) -> bool {
+        !site.is_empty() && (self.page == site || self.next.as_deref() == Some(site))
+    }
+}
+
 /// Text of a page for a window of the browser: limited, and without characters that
 /// change the direction of what follows.
 pub fn plain_text(text: &str) -> String {
@@ -99,6 +127,25 @@ mod tests {
             assert_eq!(entitled(asking, page), None, "{asking}");
         }
         assert_eq!(entitled("http://a.test/", "http://a.test/"), None);
+    }
+
+    #[test]
+    fn a_way_without_a_page_leaves_the_right_to_sign_in_where_it_was() {
+        let url = |text| WebUrl::parse(text).unwrap();
+        let (trusted, other) = ("https://trusted.test", "https://other.test");
+        let mut sites = Sites::default();
+        assert!(!sites.may_sign_in(""));
+        sites.begin(&url(trusted));
+        assert!(sites.may_sign_in(trusted));
+        sites.commit(&url(trusted));
+        // The server of the next page may ask before there is a page.
+        sites.begin(&url(other));
+        assert!(sites.may_sign_in(trusted) && sites.may_sign_in(other));
+        sites.end();
+        assert!(sites.may_sign_in(trusted) && !sites.may_sign_in(other));
+        sites.begin(&url(other));
+        sites.commit(&url(other));
+        assert!(!sites.may_sign_in(trusted) && sites.may_sign_in(other));
     }
 
     #[test]
