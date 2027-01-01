@@ -472,7 +472,8 @@ impl Shell {
             vk::UP | vk::DOWN if !key.ctrl && !key.shift && !key.alt => {
                 self.address.step(key.code == vk::DOWN)
             }
-            vk::RETURN if !key.ctrl && !key.shift => {
+            // Shift is often still down after a capital letter or a question mark.
+            vk::RETURN if !key.ctrl => {
                 self.submit(key.alt);
                 true
             }

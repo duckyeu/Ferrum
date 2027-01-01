@@ -208,6 +208,37 @@ fn post(window: HWND, message: u32, wp: usize, lp: isize) {
         .expect("the window is gone");
 }
 
+/// Sends input to the thread of a window while it believes that exactly these modifier keys
+/// are held. Windows also tells a thread on a private desktop about the keys that the person
+/// at the computer holds, when a queue starts and whenever queues are attached or detached.
+fn with_modifiers(target: HWND, mods: Mods, send: impl FnOnce()) {
+    const SETS: [[VIRTUAL_KEY; 3]; 3] = [
+        [VK_CONTROL, VK_LCONTROL, VK_RCONTROL],
+        [VK_SHIFT, VK_LSHIFT, VK_RSHIFT],
+        [VK_MENU, VK_LMENU, VK_RMENU],
+    ];
+    // SAFETY: The attachment ends below. The state array has 256 bytes.
+    unsafe {
+        let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(target, None));
+        assert!(AttachThreadInput(me, other, true).as_bool());
+        let mut keys = [0u8; 256];
+        let _ = GetKeyboardState(&mut keys);
+        let before = keys;
+        for (on, [both, left, right]) in [mods.ctrl, mods.shift, mods.alt].into_iter().zip(SETS) {
+            let state = if on { 0x80 } else { 0 };
+            keys[usize::from(both.0)] = state;
+            keys[usize::from(left.0)] = state;
+            keys[usize::from(right.0)] = 0;
+        }
+        let _ = SetKeyboardState(&keys);
+        send();
+        // The thread reads the state while it handles the input.
+        std::thread::sleep(Duration::from_millis(120));
+        let _ = SetKeyboardState(&before);
+        let _ = AttachThreadInput(me, other, false);
+    }
+}
+
 /// Screenshot and controls of a browser that did not do what a case expected.
 pub fn evidence(root: &Path) {
     let Some(window) = CURRENT.get() else { return };
@@ -641,43 +672,16 @@ impl Browser {
         } else {
             focused
         };
-        let modified = mods.ctrl || mods.shift || mods.alt;
         let alt = if mods.alt { 0x2000_0000 } else { 0 };
         let (down, up) = if mods.alt {
             (WM_SYSKEYDOWN, WM_SYSKEYUP)
         } else {
             (WM_KEYDOWN, WM_KEYUP)
         };
-        let send = || {
+        with_modifiers(target, mods, || {
             post(target, down, code.0.into(), 1 | alt);
             post(target, up, code.0.into(), 0xc000_0001 | alt);
-        };
-        if !modified {
-            send();
-            return;
-        }
-        // SAFETY: The attachment ends below. The state arrays have 256 bytes.
-        unsafe {
-            let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(target, None));
-            assert!(AttachThreadInput(me, other, true).as_bool());
-            let mut before = [0u8; 256];
-            let _ = GetKeyboardState(&mut before);
-            let mut keys = before;
-            for (on, codes) in [
-                (mods.ctrl, [VK_CONTROL, VK_LCONTROL]),
-                (mods.shift, [VK_SHIFT, VK_LSHIFT]),
-                (mods.alt, [VK_MENU, VK_LMENU]),
-            ] {
-                if on {
-                    codes.iter().for_each(|c| keys[usize::from(c.0)] = 0x80);
-                }
-            }
-            let _ = SetKeyboardState(&keys);
-            send();
-            std::thread::sleep(Duration::from_millis(120));
-            let _ = SetKeyboardState(&before);
-            let _ = AttachThreadInput(me, other, false);
-        }
+        });
     }
 
     /// Replaces the text of a field that gets the keyboard first.
@@ -773,7 +777,9 @@ fn press_at(window: HWND, at: POINT, button: Mouse) {
         Mouse::Right => (WM_RBUTTONDOWN, 2),
         Mouse::Middle => (WM_MBUTTONDOWN, 16),
     };
-    post(window, WM_MOUSEMOVE, 0, place);
-    post(window, down, held, place);
-    post(window, down + 1, 0, place);
+    with_modifiers(window, PLAIN, || {
+        post(window, WM_MOUSEMOVE, 0, place);
+        post(window, down, held, place);
+        post(window, down + 1, 0, place);
+    });
 }

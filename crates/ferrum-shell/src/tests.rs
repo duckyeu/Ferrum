@@ -419,6 +419,11 @@ fn suggestions_work_with_keys_and_pointer() {
         b.take(),
         [Command::NewTab, Command::Submit("example.org".into())]
     );
+    // Shift still held from the last character does not swallow the key.
+    b.rt.with(|app, cx| app.focus_address(cx));
+    b.write("Who?");
+    b.key(Key::plain(vk::RETURN).shift());
+    assert_eq!(b.take(), [Command::Submit("Who?".into())]);
 }
 
 #[test]

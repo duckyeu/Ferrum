@@ -7,6 +7,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 /// Opens the menu for a place on the page and returns what it offers.
 #[track_caller]
 fn menu(b: &Browser, x: i32, y: i32) -> Vec<String> {
+    // The menu before this one fades out, and its entries are not those of the new one.
+    wait("the end of the menu before", || {
+        b.names(UIA_MenuItemControlTypeId).is_empty()
+    });
     b.click_page(x, y, Mouse::Right);
     let mut entries = Vec::new();
     wait("the menu of the page", || {
