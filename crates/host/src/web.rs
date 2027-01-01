@@ -3,6 +3,7 @@
 use crate::{
     client::{PageClient, Target, zoom_percent},
     events::{Events, Key},
+    page::Agent,
 };
 use cef::*;
 use ferrum_contract::Bounds;
@@ -19,6 +20,8 @@ use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 pub enum Closing {
     Remove,
     Discard,
+    /// Like `Discard`, but nobody asked for it. The page stays if it objects.
+    Rest,
     Shutdown,
 }
 
@@ -34,6 +37,8 @@ pub struct WebView {
     find_requests: Arc<Mutex<FindRequests>>,
     bounds: Option<Bounds>,
     muted: bool,
+    quiet: Arc<AtomicBool>,
+    agent: Agent,
 }
 
 impl WebView {
@@ -91,9 +96,12 @@ impl WebView {
             visible: visible.clone(),
             find_visible: find_visible.clone(),
             find_requests: find_requests.clone(),
+            quiet: Default::default(),
             icon_requested: Default::default(),
             navigations: Default::default(),
         };
+        let quiet = target.quiet.clone();
+        let agent = Agent::new(target.clone());
         let info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
             ..Default::default()
@@ -133,6 +141,8 @@ impl WebView {
             muted: false,
             closing: None,
             restoring: start,
+            quiet,
+            agent,
         })
     }
 
@@ -188,6 +198,44 @@ impl WebView {
                 ShowWindow(self.viewport, SW_SHOWNOACTIVATE);
             }
         }
+    }
+
+    /// Asks what closing the page would lose. The reply carries this number.
+    pub fn ask(&mut self) -> Option<i32> {
+        let host = self.host()?;
+        self.agent.ask(&host)
+    }
+
+    pub fn freeze(&mut self, on: bool) -> Option<i32> {
+        let host = self.host()?;
+        self.agent.freeze(&host, on)
+    }
+
+    pub fn scroll(&mut self, to: (i32, i32)) {
+        if let Some(host) = self.host() {
+            self.agent.scroll(&host, to);
+        }
+    }
+
+    pub fn collect_garbage(&mut self) {
+        if let Some(host) = self.host() {
+            self.agent.collect_garbage(&host);
+        }
+    }
+
+    /// Asks every process of the browser, not only this page, to drop caches.
+    pub fn press(&mut self) {
+        if let Some(host) = self.host() {
+            self.agent.press(&host);
+        }
+    }
+
+    pub fn has_dev_tools(&self) -> bool {
+        self.host().is_some_and(|host| host.has_dev_tools() != 0)
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.visible.load(Ordering::Acquire)
     }
 
     pub fn focus(&self) {
@@ -313,10 +361,16 @@ impl WebView {
     }
 
     pub fn request_close(&mut self, reason: Closing) {
+        if self.closing == Some(Closing::Rest) && reason != Closing::Rest {
+            // The user decided meanwhile. The page is already closing and may ask now.
+            self.closing = Some(reason);
+            self.quiet.store(false, Ordering::Release);
+        }
         if self.closing.is_none()
             && let Some(host) = self.host()
         {
             self.closing = Some(reason);
+            self.quiet.store(reason == Closing::Rest, Ordering::Release);
             // Let Chromium run beforeunload. The user can cancel even manual discard.
             host.close_browser(0);
         }

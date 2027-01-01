@@ -419,6 +419,7 @@ dependencies = [
  "ferrum-core",
  "ferrum-resources",
  "ferrum-shell",
+ "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
 ]
@@ -446,6 +447,7 @@ name = "ferrum-resources"
 version = "0.1.0"
 dependencies = [
  "ferrum-contract",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

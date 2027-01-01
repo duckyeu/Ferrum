@@ -8,7 +8,9 @@ mod events;
 mod icons;
 mod launch;
 mod monitor;
+mod page;
 mod probe;
+mod renderer;
 mod web;
 
 use cef::*;
@@ -39,7 +41,7 @@ pub unsafe extern "C" fn RunWinMain(
     let args = MainArgs {
         instance: sys::HINSTANCE(instance.cast()),
     };
-    let code = execute_process(Some(&args), None, sandbox);
+    let code = execute_process(Some(&args), Some(&mut renderer::Child::new()), sandbox);
     if code >= 0 {
         return code;
     }

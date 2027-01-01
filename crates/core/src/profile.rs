@@ -1,7 +1,7 @@
 //! Versioned profile records and a coalescing, single-writer atomic store.
 //! This store never accepts credentials, cookies, POST data, or HTML.
 use crate::navigation::{WebUrl, clean_title, internal_page};
-use ferrum_contract::{Accent, Link, MemoryProfile, Settings};
+use ferrum_contract::{Accent, Link, Settings};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -16,6 +16,7 @@ pub const MAX_TABS: usize = 512;
 pub const MAX_BOOKMARKS: usize = 1_000;
 pub const MAX_HISTORY: usize = 500;
 pub const MAX_TRAIL: usize = 24;
+pub const MAX_AWAKE: usize = 200;
 
 /// A profile name is a single directory component. Windows treats device names,
 /// trailing dots and DOS device extensions specially even under an absolute path.
@@ -74,6 +75,9 @@ pub struct ProfileData {
     pub history: Vec<Link>,
     pub tabs: Vec<SavedTab>,
     pub active: usize,
+    /// Host names of sites whose pages never rest.
+    #[serde(default)]
+    pub awake: Vec<String>,
 }
 
 impl Default for ProfileData {
@@ -85,6 +89,7 @@ impl Default for ProfileData {
             history: vec![],
             tabs: vec![],
             active: 0,
+            awake: vec![],
         }
     }
 }
@@ -94,9 +99,12 @@ pub fn validated_settings(mut settings: Settings) -> Settings {
     if let Accent::Custom(value) = &mut settings.accent {
         *value &= 0xff_ffff;
     }
-    // The pinned CEF API cannot yet prove safety for every automatic discard.
-    settings.memory = MemoryProfile::Disabled;
     settings
+}
+
+/// A host name exactly as it is in a normalized web address.
+pub fn is_site(site: &str) -> bool {
+    WebUrl::parse(&format!("https://{site}/")).is_some_and(|url| url.host() == site)
 }
 
 fn sanitize_links(links: &mut Vec<Link>, max: usize) {
@@ -121,6 +129,8 @@ impl ProfileData {
             ));
         }
         self.settings = validated_settings(self.settings);
+        self.awake.retain(|site| is_site(site));
+        self.awake.truncate(MAX_AWAKE);
         sanitize_links(&mut self.bookmarks, MAX_BOOKMARKS);
         sanitize_links(&mut self.history, MAX_HISTORY);
         self.tabs.truncate(MAX_TABS);
@@ -382,6 +392,7 @@ impl Drop for Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrum_contract::MemoryProfile;
     use ferrum_contract::Theme;
 
     #[test]
@@ -542,6 +553,43 @@ mod tests {
         assert!(data.tabs[1].url.is_empty());
         assert_eq!(data.active, 1);
         assert_eq!(data.settings.sidebar_width, 480);
-        assert_eq!(data.settings.memory, MemoryProfile::Disabled);
+        assert_eq!(data.settings.memory, MemoryProfile::Aggressive);
+    }
+
+    #[test]
+    fn resting_is_on_unless_someone_turned_it_off() {
+        let read = |word: &str| {
+            let text = format!("{{\"memory\":\"{word}\"}}");
+            serde_json::from_str::<Settings>(&text).unwrap().memory
+        };
+        assert_eq!(Settings::default().memory, MemoryProfile::Balanced);
+        // Written by builds that had no such setting.
+        assert_eq!(read("Disabled"), MemoryProfile::Balanced);
+        assert_eq!(read("Off"), MemoryProfile::Disabled);
+        for memory in [
+            MemoryProfile::Disabled,
+            MemoryProfile::Conservative,
+            MemoryProfile::Balanced,
+            MemoryProfile::Aggressive,
+        ] {
+            let text = serde_json::to_string(&memory).unwrap();
+            assert_eq!(read(text.trim_matches('"')), memory);
+        }
+    }
+
+    #[test]
+    fn only_host_names_are_sites() {
+        for site in ["example.test", "127.0.0.1", "[::1]"] {
+            assert!(is_site(site), "{site}");
+        }
+        for site in ["", "Example.test", "a.test/path", "a.test:80", "u@a.test"] {
+            assert!(!is_site(site), "{site}");
+        }
+        let mut data = ProfileData {
+            awake: vec!["a.test".into(), "a.test/secret".into()],
+            ..Default::default()
+        };
+        data.validate().unwrap();
+        assert_eq!(data.awake, ["a.test"]);
     }
 }

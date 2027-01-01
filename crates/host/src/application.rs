@@ -1,9 +1,11 @@
+mod rest;
+
 use crate::{
     events::{Event, Events, Key, Notice},
-    monitor::{self, Monitor},
+    monitor::{self, Monitor, Pace},
     web::{Closing, WebView},
 };
-use ferrum_contract::{Command, Lifecycle, Page, Reading, TabId};
+use ferrum_contract::{Command, Layout, Lifecycle, Page, Reading, Reason, TabId};
 use ferrum_core::{
     navigation::WebUrl,
     profile::{Profile, Writer},
@@ -28,6 +30,7 @@ struct Application {
     shutdown: bool,
     exited: bool,
     start: Instant,
+    rest: rest::Rest,
 }
 
 pub fn run(
@@ -58,6 +61,7 @@ pub fn run(
         shutdown: false,
         exited: false,
         start,
+        rest: rest::Rest::default(),
     };
     app.window.show();
     app.tabs.metrics_mut().startup_ms = Reading::Measured(monitor::elapsed(start));
@@ -104,16 +108,34 @@ impl Application {
             Event::WriteFailed => self.tabs.set_status(
                 "Ferrum could not save this profile. Check free space and permissions.",
             ),
-            Event::Metrics(metrics) => {
+            Event::Metrics(metrics, processes) => {
+                let shown = |m: &ferrum_contract::Metrics| match m.private_bytes {
+                    Reading::Measured(bytes) => Some(bytes >> 20),
+                    _ => None,
+                };
+                let before = shown(&self.tabs.snapshot().metrics);
                 monitor::merge(self.tabs.metrics_mut(), metrics, self.start);
-                if self
-                    .tabs
-                    .snapshot()
-                    .selected()
-                    .is_none_or(|t| t.page != Page::Performance)
-                {
+                self.costs(&processes);
+                if self.pace() != Pace::Fast && shown(&self.tabs.snapshot().metrics) == before {
                     return;
                 }
+            }
+            Event::Rest(timer) => {
+                self.deadline(timer);
+                return;
+            }
+            Event::LowMemory => {
+                self.low_memory();
+                return;
+            }
+            Event::Sound(playing) => {
+                self.heard(playing);
+                return;
+            }
+            Event::Weighed(bytes) => self.weighed(bytes),
+            Event::Settled => {
+                self.settled();
+                return;
             }
             Event::Shell(Command::LayoutChanged) => {
                 self.place_views();
@@ -154,6 +176,10 @@ impl Application {
                 match reason {
                     Closing::Remove => self.tabs.close_confirmed(id),
                     Closing::Discard => self.tabs.discard_confirmed(id),
+                    Closing::Rest => {
+                        self.tabs.discard_confirmed(id);
+                        self.went_to_sleep();
+                    }
                     Closing::Shutdown => self.tabs.shutdown_confirmed(id),
                 }
                 if self.shutdown {
@@ -167,8 +193,15 @@ impl Application {
                 let Some(view) = self.views.get_mut(&id) else {
                     return;
                 };
-                if view.closing.take().is_none() {
+                let Some(reason) = view.closing.take() else {
                     // A normal navigation was cancelled, not a tab or window close.
+                    return;
+                };
+                if reason == Closing::Rest {
+                    self.objected(id);
+                    if self.shutdown {
+                        self.close_next();
+                    }
                     return;
                 }
                 self.shutdown = false;
@@ -183,6 +216,7 @@ impl Application {
                         | Notice::Loaded { .. }
                         | Notice::Loading { .. }
                         | Notice::Failed(_, _)
+                        | Notice::Reply(_, _)
                 ) =>
             {
                 return;
@@ -192,7 +226,10 @@ impl Application {
                 return;
             }
             Notice::Committed(visit) => self.tabs.committed(id, visit),
-            Notice::Title(title) => self.tabs.title(id, &title),
+            Notice::Title(title) => {
+                self.tabs.title(id, &title);
+                self.title_changed(id);
+            }
             Notice::Favicon(serial, icon) => {
                 if !self.tabs.icon(id, serial, icon) {
                     return;
@@ -230,6 +267,7 @@ impl Application {
                 if let Some(restore) = self.views.get_mut(&id).and_then(|v| v.restoring.take()) {
                     self.tabs.metrics_mut().last_restore_ms =
                         Reading::Measured(monitor::elapsed(restore));
+                    self.came_back(id);
                 }
             }
             Notice::Progress(value) => self.tabs.progress(id, value),
@@ -239,6 +277,16 @@ impl Application {
                 return;
             }
             Notice::Failed(url, reason) => self.tabs.failed(id, url, reason),
+            Notice::Audible => return self.protect(id, Reason::Audio, true),
+            Notice::Capture(on) => return self.protect(id, Reason::Capture, on),
+            Notice::Typed => return self.typed(id),
+            Notice::Document => return self.new_document(id),
+            Notice::Process { id: process, main } => return self.owned_by(id, process, main),
+            Notice::Reply(number, body) => {
+                if !self.reply(id, number, body) {
+                    return;
+                }
+            }
             Notice::Status(text) if selected => self.tabs.set_status(text),
             _ => return,
         }
@@ -353,11 +401,16 @@ impl Application {
                 };
                 if confirm == IDYES
                     && self.tabs.can_discard(id)
+                    && {
+                        self.note_position(id);
+                        true
+                    }
                     && let Some(view) = self.views.get_mut(&id)
                 {
                     view.request_close(Closing::Discard);
                 }
             }
+            Effect::FreeMemory => self.free_memory(),
             Effect::CloseWindow => {
                 self.shutdown = true;
                 self.close_next();
@@ -403,6 +456,19 @@ impl Application {
                 view.show_find(tab.find.is_some());
             }
         }
+        self.follow();
+    }
+
+    fn pace(&self) -> Pace {
+        let view = self.tabs.snapshot();
+        let settings = &view.settings;
+        if view.selected().is_some_and(|t| t.page == Page::Performance) {
+            Pace::Fast
+        } else if settings.layout != Layout::Horizontal && !settings.sidebar_collapsed {
+            Pace::Slow
+        } else {
+            Pace::Off
+        }
     }
 
     fn sync(&mut self, focus: bool) {
@@ -418,15 +484,16 @@ impl Application {
             self.materialize(active, &url, tab.lifecycle == Lifecycle::Restoring);
         }
         let page = self.tabs.tab(active).map(|t| t.page);
-        if page == Some(Page::Performance) && self.monitor.is_none() {
+        let pace = self.pace();
+        if pace != Pace::Off && self.monitor.is_none() {
             self.monitor = Monitor::start(self.bus.clone()).ok();
-            if self.monitor.is_none() {
+            if self.monitor.is_none() && pace == Pace::Fast {
                 self.tabs
                     .set_status("Windows process measurements are unavailable.");
             }
         }
         if let Some(monitor) = &mut self.monitor {
-            monitor.visibility(page == Some(Page::Performance));
+            monitor.pace(pace);
         }
         self.window.update(self.tabs.snapshot());
         self.place_views();

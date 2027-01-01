@@ -29,6 +29,13 @@ impl WebUrl {
         &self.0
     }
 
+    /// The host name, which is all a rule for a site stores.
+    pub fn host(&self) -> String {
+        let url = Url::parse(&self.0).ok();
+        url.and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
     pub fn same_origin(&self, other: &Self) -> bool {
         match (Url::parse(self.as_str()), Url::parse(other.as_str())) {
             (Ok(a), Ok(b)) => a.origin() == b.origin(),

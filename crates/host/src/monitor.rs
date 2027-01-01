@@ -5,49 +5,70 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// Nothing shows a measurement.
+    Off,
+    /// A total in the sidebar.
+    Slow,
+    /// The performance page.
+    Fast,
+}
+
+impl Pace {
+    fn interval(self) -> Duration {
+        Duration::from_secs(match self {
+            // Asleep until something changes.
+            Self::Off => 1 << 32,
+            Self::Slow => 10,
+            Self::Fast => 2,
+        })
+    }
+}
+
 /// Pause frequent sampling when a trusted performance page is not selected.
 /// The worker owns all native sampler handles and never calls into client UI.
 pub struct Monitor {
-    request: Option<Sender<bool>>,
+    request: Option<Sender<Pace>>,
     worker: Option<JoinHandle<()>>,
-    visible: bool,
+    pace: Pace,
 }
 
 impl Monitor {
     pub fn start(bus: Events) -> std::io::Result<Self> {
-        let (request, changes) = mpsc::channel::<bool>();
+        let (request, changes) = mpsc::channel::<Pace>();
         let worker = thread::Builder::new()
             .name("browser-sampler".into())
             .spawn(move || {
                 let mut sampler = Sampler::new();
-                let mut visible = false;
+                let mut pace = Pace::Off;
                 loop {
-                    let interval = Duration::from_secs(if visible { 2 } else { 30 });
-                    match changes.recv_timeout(interval) {
+                    match changes.recv_timeout(pace.interval()) {
                         Err(RecvTimeoutError::Disconnected) => return,
-                        Ok(shown) => {
-                            visible = shown;
-                            if !visible {
+                        Ok(wanted) => {
+                            pace = wanted;
+                            if pace == Pace::Off {
                                 continue;
                             }
                         }
                         Err(RecvTimeoutError::Timeout) => {}
                     }
-                    bus.send(Event::Metrics(sampler.sample()));
+                    let metrics = sampler.sample();
+                    bus.send(Event::Metrics(metrics, sampler.processes().to_vec()));
                 }
             })?;
         Ok(Self {
             request: Some(request),
             worker: Some(worker),
-            visible: false,
+            pace: Pace::Off,
         })
     }
 
-    pub fn visibility(&mut self, visible: bool) {
-        if visible != self.visible {
-            self.visible = visible;
+    pub fn pace(&mut self, pace: Pace) {
+        if pace != self.pace {
+            self.pace = pace;
             if let Some(tx) = &self.request {
-                let _ = tx.send(visible);
+                let _ = tx.send(pace);
             }
         }
     }

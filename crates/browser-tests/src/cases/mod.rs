@@ -21,6 +21,7 @@ pub const ALL: &[Case] = &[
     ("session-restore", session::restore),
     ("session-settings", session::settings),
     ("session-storage", session::storage),
+    ("lifecycle-hidden", lifecycle::hidden),
     ("lifecycle-sleep", lifecycle::sleep),
     ("lifecycle-forms", lifecycle::forms),
     ("lifecycle-unload", lifecycle::unload),

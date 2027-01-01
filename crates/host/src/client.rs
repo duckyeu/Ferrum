@@ -19,6 +19,8 @@ pub struct Target {
     pub visible: Arc<AtomicBool>,
     pub find_visible: Arc<AtomicBool>,
     pub find_requests: Arc<Mutex<FindRequests>>,
+    /// The browser closes this page on its own. It must not ask the user anything.
+    pub quiet: Arc<AtomicBool>,
     pub icon_requested: Arc<AtomicU64>,
     pub navigations: Arc<Mutex<Navigations>>,
 }
@@ -95,7 +97,27 @@ wrap_client! {
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(Permissions::new(self.target.clone())) }
         fn focus_handler(&self) -> Option<FocusHandler> { Some(Focus::new(self.target.clone())) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new(self.target.clone())) }
+        fn audio_handler(&self) -> Option<AudioHandler> { Some(Audio::new(self.target.clone())) }
+        fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            _source: ProcessId, message: Option<&mut ProcessMessage>) -> i32 {
+            crate::renderer::read(frame, message).map_or(0, |notice| {
+                self.target.send(notice);
+                1
+            })
+        }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(Downloads::new(self.target.clone())) }
+    }
+}
+
+// CEF asks for capture parameters whenever a page becomes audible. Refusing them leaves
+// playback alone and tells us just that.
+wrap_audio_handler! {
+    struct Audio { target: Target }
+    impl AudioHandler {
+        fn audio_parameters(&self, _browser: Option<&mut Browser>, _params: Option<&mut AudioParameters>) -> i32 {
+            self.target.send(Notice::Audible);
+            0
+        }
     }
 }
 
@@ -156,6 +178,9 @@ wrap_display_handler! {
         fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
             self.target.send(Notice::Progress(progress));
         }
+        fn on_media_access_change(&self, _browser: Option<&mut Browser>, video: i32, audio: i32) {
+            self.target.send(Notice::Capture(video != 0 || audio != 0));
+        }
         fn on_console_message(&self, _browser: Option<&mut Browser>, _level: LogSeverity, _message: Option<&CefString>, _source: Option<&CefString>, _line: i32) -> i32 {
             1 // Suppress default browser-process console logging of untrusted data.
         }
@@ -190,6 +215,11 @@ wrap_load_handler! {
     impl LoadHandler {
         fn on_loading_state_change(&self, _browser: Option<&mut Browser>, loading: i32, back: i32, forward: i32) {
             self.target.send(Notice::Loading { busy: loading != 0, back: back != 0, forward: forward != 0 });
+        }
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
+            if frame.is_some_and(|f| f.is_main() != 0) {
+                self.target.send(Notice::Document);
+            }
         }
         fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _code: i32) {
             if let Some(frame) = frame.filter(|f| f.is_main() != 0)
@@ -333,6 +363,11 @@ wrap_keyboard_handler! {
                 self.target.send(Notice::Command(cmd));
                 return 1;
             }
+            // Every key in a field counts, except those that only move or modify.
+            if event.focus_on_editable_field != 0
+                && !matches!(event.windows_key_code, 0x09 | 0x10..=0x14 | 0x1b | 0x21..=0x28 | 0x5b..=0x5d | 0x70..=0x87) {
+                self.target.send(Notice::Typed);
+            }
             0
         }
     }
@@ -344,6 +379,11 @@ wrap_jsdialog_handler! {
         fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message: Option<&CefString>,
             _is_reload: i32, callback: Option<&mut JsdialogCallback>) -> i32 {
             let Some(answer) = callback else { return 0 };
+            if self.target.quiet.load(Ordering::Acquire) {
+                self.target.send(Notice::CloseCancelled);
+                answer.cont(0, None);
+                return 1;
+            }
             // SAFETY: Runs on the UI thread with a live top-level owner. Only host
             // literals are passed to this modal dialog. No untrusted title or URL.
             let choice = unsafe {

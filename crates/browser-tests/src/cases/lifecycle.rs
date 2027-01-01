@@ -96,3 +96,34 @@ pub fn unload(test: &Test) {
     b.answer(IDYES);
     b.wait_end();
 }
+
+/// Chromium must know that a tab is in the background: it stops drawing and slows timers.
+pub fn hidden(test: &Test) {
+    let b = test.browser(&["--profile", "test"]);
+    b.open(&test.site.url("/busy"), "Busy page");
+    b.click("new-tab");
+    b.wait_page("New tab");
+    wait("the page to notice that it is hidden", || {
+        test.site.count("/hidden") == 1
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    b.click_tab("Busy page", Mouse::Left);
+    let mut ran = None;
+    wait("the page to notice that it is back", || {
+        let title = b.title();
+        let mut words = title.strip_prefix("Ran ").unwrap_or("").split(' ');
+        let mut number = || words.next()?.parse::<u32>().ok();
+        ran = number().zip(number()).zip(number());
+        ran.is_some()
+    });
+    let ((frames, timers), sizes) = ran.unwrap_or_default();
+    test.note(&format!(
+        "three seconds in the background: {frames} frames, {timers} of 300 timers, \
+         {sizes} new sizes"
+    ));
+    assert!(frames <= 2, "a hidden page drew {frames} frames");
+    assert!(timers <= 10, "a hidden page ran {timers} timers");
+    assert_eq!(sizes, 0, "a hidden page had to arrange itself again");
+    assert_eq!(test.site.count("/busy"), 1);
+    b.stop();
+}

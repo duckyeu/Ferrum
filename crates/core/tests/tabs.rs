@@ -1,4 +1,4 @@
-use ferrum_contract::{Command::*, Layout, Lifecycle::*, Page, Settings, TabId, Theme};
+use ferrum_contract::{Command::*, Layout, Lifecycle::*, Page, Reason, Settings, TabId, Theme};
 use ferrum_core::{
     navigation::WebUrl,
     profile::{MAX_TABS, ProfileData},
@@ -495,4 +495,46 @@ fn same_url_history_moves_past_a_replayed_boundary_without_saving_a_post() {
     t.committed(id, entry(1, true));
     t.loading(id, false, true, true);
     assert!(matches!(t.dispatch(Back), Effect::Navigate(url) if url.as_str()=="https://a.test/"));
+}
+
+#[test]
+fn frozen_pages_continue_when_selected_and_can_sleep() {
+    let mut t = profile();
+    let a = visit(&mut t, "one.test", true);
+    t.frozen(a, true);
+    assert_eq!(t.tab(a).unwrap().lifecycle, Active, "the active page froze");
+    t.dispatch(NewTab);
+    t.frozen(a, true);
+    assert_eq!(t.tab(a).unwrap().lifecycle, Frozen);
+    assert!(t.can_discard(a));
+    t.dispatch(Select(a));
+    assert_eq!(t.tab(a).unwrap().lifecycle, Active);
+}
+
+#[test]
+fn the_browser_knows_reasons_against_rest() {
+    let mut t = profile();
+    let a = visit(&mut t, "https://one.test:8080/x", true);
+    let reasons = |t: &Tabs| t.reasons(a).collect::<Vec<_>>();
+    assert_eq!(reasons(&t), []);
+    t.dispatch(TogglePin(a));
+    assert_eq!(reasons(&t), [Reason::Pinned]);
+    t.dispatch(TogglePin(a));
+    t.loading(a, true, false, false);
+    assert_eq!(reasons(&t), [Reason::Loading]);
+    t.loading(a, false, false, false);
+    let awake = |site: &str, on| KeepAwake {
+        site: site.into(),
+        on,
+    };
+    t.dispatch(awake("one.test", true));
+    t.dispatch(awake("one.test", true));
+    t.dispatch(awake("not a site", true));
+    assert_eq!(t.snapshot().awake[..], ["one.test"]);
+    assert_eq!(reasons(&t), [Reason::Excluded]);
+    assert_eq!(t.take_save().unwrap().awake, ["one.test"]);
+    t.dispatch(awake("one.test", false));
+    assert_eq!(reasons(&t), []);
+    let form = visit(&mut t, "https://form.test/", false);
+    assert_eq!(t.reasons(form).collect::<Vec<_>>(), [Reason::Unrepeatable]);
 }
