@@ -51,7 +51,7 @@ Downloads, the menu of a page, full screen, developer tools, permissions, messag
 
 **Sound.** Chromium offers Ferrum the sound of a page when it starts. Ferrum declines, so playback stays with Chromium, and only learns that there is sound. Chromium does not say when it ends. So while a tab has the sign, a thread asks Windows every two seconds if Ferrum still plays anything.
 
-**For other parts of Ferrum** a tab has `transfers`, `fullscreen`, `question`, `capturing` and `audible`. A page with one of them should not be put to sleep.
+**Rest.** `Tabs::reasons` is the one place that keeps a page awake. It counts `question`, `capturing`, `audible` and `transfers` of the tab, so a page that films, plays, asks or loads a file neither freezes nor goes away on its own. Windows cannot hear a muted tab, so a muted page that played something counts as playing until it is unmuted or left. `asks-awake` proves this with a camera and microphone that Chromium makes up. Only debug builds contain that switch.
 
 ## Limits
 
@@ -63,4 +63,4 @@ Downloads, the menu of a page, full screen, developer tools, permissions, messag
 - Chromium stops asking for a while after the same question was closed several times.
 - A script that holds its page without any message, or that holds it while a form is sent, is not interrupted. Closing the tab works.
 - Chrome's choice of one window or tab to share does not exist, only the whole screen.
-- Not tested: a real camera and microphone, sharing the screen, a notification that appears, several monitors, an HTTP proxy with a password, and opening a downloaded file or its folder. Automatic tests must not do these things on the computer of the user.
+- Not tested: a real camera and microphone (only made-up ones), sharing the screen, a notification that appears, several monitors, an HTTP proxy with a password, and opening a downloaded file or its folder. Automatic tests must not do these things on the computer of the user.

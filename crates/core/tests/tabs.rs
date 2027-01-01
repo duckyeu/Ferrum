@@ -892,8 +892,54 @@ fn a_page_that_sleeps_asks_and_plays_nothing() {
     tabs.set_audible(id, true);
     tabs.set_capturing(id, true);
     assert!(tabs.is_audible());
+    let reasons = |t: &Tabs| t.reasons(id).collect::<Vec<_>>();
+    assert_eq!(reasons(&tabs), [Reason::Audio, Reason::Capture]);
+    // Windows cannot hear a muted tab, so its silence proves nothing.
+    tabs.dispatch(ToggleMute(id));
+    tabs.hush();
+    assert_eq!(reasons(&tabs), [Reason::Audio, Reason::Capture]);
+    tabs.dispatch(ToggleMute(id));
+    tabs.hush();
+    assert_eq!(reasons(&tabs), [Reason::Capture]);
+    tabs.set_audible(id, true);
     let copied = tabs.dispatch(CopyAddress(id));
     assert!(matches!(copied, Effect::Copy(url) if url == "https://a.test/path"));
     tabs.discard_confirmed(id);
     assert!(!tabs.is_audible() && !tabs.tab(id).unwrap().capturing);
+}
+
+#[test]
+fn an_import_needs_a_known_browser_and_is_never_private() {
+    use ferrum_contract::Command;
+    let want = |browser| Command::ImportFrom {
+        browser,
+        bookmarks: true,
+        history: true,
+    };
+    for private in [false, true] {
+        let mut t = Tabs::new("test".into(), private, Default::default());
+        assert!(matches!(t.dispatch(want(0)), Effect::None));
+        t.set_browsers(vec![ferrum_contract::BrowserProfile {
+            name: "Brave".into(),
+            bookmarks: true,
+            history: false,
+        }]);
+        let effect = t.dispatch(want(0));
+        if private {
+            assert!(matches!(effect, Effect::None));
+        } else {
+            // Only what this browser has.
+            assert!(matches!(
+                effect,
+                Effect::ImportFrom {
+                    browser: 0,
+                    bookmarks: true,
+                    history: false,
+                }
+            ));
+        }
+        assert!(matches!(t.dispatch(want(1)), Effect::None));
+        let effect = t.dispatch(Command::FindBrowsers);
+        assert_eq!(matches!(effect, Effect::None), private);
+    }
 }

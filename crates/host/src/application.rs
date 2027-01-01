@@ -7,6 +7,7 @@ use crate::{
     erase::{self, Clearing, Part, Report},
     events::{Event, Events, Key, Notice},
     files::{self, Outcome},
+    imports::{self, Found, Imports},
     monitor::{self, Monitor, Pace},
     permissions,
     prefs::Prefs,
@@ -15,8 +16,8 @@ use crate::{
     web::{Closing, WebView},
 };
 use ferrum_contract::{
-    ClearData, Command, DownloadAction, DownloadId, Layout, Lifecycle, Page, PageAction, Reading,
-    Reason, TabId,
+    ClearData, Command, DownloadAction, DownloadId, Layout, Lifecycle, Page, PageAction, Panel,
+    Reading, Reason, TabId,
 };
 use ferrum_core::{
     bangs,
@@ -41,6 +42,7 @@ pub struct Application {
     /// Browsers of closed tabs whose downloads still run.
     retired: Vec<WebView>,
     downloads: Downloads,
+    imports: Imports,
     /// The place of the last page menu.
     context: Option<(Key, Box<Context>)>,
     generation: u64,
@@ -89,6 +91,7 @@ pub fn open(
         views: HashMap::new(),
         retired: Vec::new(),
         downloads: Downloads::new(bus.clone(), window.hwnd(), private),
+        imports: Imports::default(),
         context: None,
         generation: 0,
         window,
@@ -174,6 +177,30 @@ impl Application {
             Event::Files(Outcome::Exported(Err(_))) => {
                 self.tabs
                     .set_status("The bookmarks could not be written there.");
+            }
+            Event::Import(Found::Browsers(sources)) => {
+                let list = self.imports.found(sources);
+                self.tabs.set_browsers(list);
+                if !self.shutdown {
+                    self.sync(false);
+                    self.window.show_panel(Panel::Import);
+                    return;
+                }
+            }
+            Event::Import(Found::Library(request, read)) => {
+                let Some(browser) = self.imports.finish(request) else {
+                    return;
+                };
+                let view = self.tabs.snapshot();
+                let merged = read.merge(&view.bookmarks, &view.history);
+                let (bookmarks, history) = (&merged.bookmarks_report, &merged.history_report);
+                let text = imports::summary(&browser, bookmarks, history);
+                let (some, pages) = (bookmarks.added > 0, history.added > 0);
+                self.tabs.merged(
+                    some.then_some(merged.bookmarks),
+                    pages.then_some(merged.history),
+                );
+                self.tabs.set_status(text);
             }
             Event::Cleared(report) => {
                 if report.part == Part::SiteData {
@@ -525,6 +552,20 @@ impl Application {
                     self.tabs.set_status("The private window could not open.");
                 }
             }
+            Effect::FindBrowsers => {
+                if !self.imports.look(&self.bus) {
+                    self.tabs
+                        .set_status("Ferrum could not look for other browsers.");
+                }
+            }
+            Effect::ImportFrom {
+                browser,
+                bookmarks,
+                history,
+            } => {
+                let text = self.imports.start(&self.bus, browser, bookmarks, history);
+                self.tabs.set_status(text);
+            }
             Effect::ImportBookmarks => files::import(self.window.hwnd(), self.bus.clone()),
             Effect::ExportBookmarks => {
                 let list = self.tabs.snapshot().bookmarks.clone();
@@ -536,12 +577,12 @@ impl Application {
                 return;
             }
             Effect::ClearSite(url) if self.clearing.is_none() => {
-                if let Some(site) = origin(url.as_str()) {
-                    permissions::reset(site, None);
-                    self.refresh_grants();
-                }
+                let reset = origin(url.as_str()).is_some_and(|s| permissions::reset(s, None));
+                self.refresh_grants();
                 let host = self.any_host();
-                self.clearing = Some(Clearing::new(vec![Part::Cookies, Part::SiteData], false));
+                let mut clearing = Clearing::new(vec![Part::Cookies, Part::SiteData], false);
+                clearing.also(reset);
+                self.clearing = Some(clearing);
                 erase::cookies_of(&self.bus, url.host());
                 let site = origin(url.as_str()).map(str::to_owned);
                 erase::site_data(&self.bus, host, site.as_slice());
@@ -656,10 +697,14 @@ impl Application {
         self.clearing = Some(Clearing::new(parts, what.cookies && kept));
         self.tabs.set_status("Clearing browsing data…");
         if what.history {
+            self.imports.history_cleared();
             self.clear_history(marked);
         }
         if what.cookies {
-            permissions::reset_all();
+            let reset = permissions::reset_all();
+            if let Some(clearing) = &mut self.clearing {
+                clearing.also(reset);
+            }
             self.refresh_grants();
             erase::cookies(&self.bus);
             let host = (!origins.is_empty()).then(|| self.any_host()).flatten();
@@ -778,6 +823,7 @@ impl Application {
         }
         self.window.update(self.tabs.snapshot());
         self.place_views();
+        self.listen();
         if focus {
             let view = self.views.get(&active);
             let waits = |v: &WebView| v.asks().first().is_some_and(|q| q.holds_page());

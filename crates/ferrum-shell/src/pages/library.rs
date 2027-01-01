@@ -5,7 +5,7 @@ use crate::filter::Group;
 use crate::form::Subject;
 use crate::omnibox::{host, readable};
 use crate::tabs::monogram;
-use crate::theme::{BODY, SMALL, STRONG};
+use crate::theme::{BODY, SMALL, STRONG, radius};
 use crate::widgets::{IconButton, View, button, search};
 use ferrum_contract::{Bookmark, Command, Page};
 use ferrum_ui::Id;
@@ -45,7 +45,7 @@ impl Shell {
                 shell.page_title(ui, "Bookmarks", "");
                 ui.spacer().done();
                 if !shell.view.private {
-                    let import = Msg::Do(Command::ImportBookmarks);
+                    let import = Msg::Do(Command::FindBrowsers);
                     button(ui, &c, Id::new("import"), "Import…", false, import);
                 }
                 if !list.is_empty() {
@@ -133,7 +133,7 @@ impl Shell {
         ui.row()
             .id(id)
             .h(ROW)
-            .radius(5.0)
+            .radius(radius::CONTROL)
             .pad(Edges::new(10.0, 0.0, 6.0, 0.0))
             .gap(12.0)
             .fill(fill)

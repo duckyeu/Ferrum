@@ -353,6 +353,8 @@ pub struct Snapshot {
     pub sites: Arc<[Site]>,
     pub bookmarks: Arc<[Bookmark]>,
     pub history: History,
+    /// Other browsers, once the user asked for them.
+    pub browsers: Arc<[BrowserProfile]>,
     /// Number of the current day at this place, for names such as "Today".
     pub today: i64,
     /// Address of the user's own DNS server, or nothing.
@@ -465,6 +467,14 @@ pub enum Command {
     EditBookmark {
         url: String,
         to: Bookmark,
+    },
+    /// Looks for other browsers on this computer and then shows what was found.
+    FindBrowsers,
+    /// Reads what the user chose from one of them.
+    ImportFrom {
+        browser: usize,
+        bookmarks: bool,
+        history: bool,
     },
     /// Both ask for a file first.
     ImportBookmarks,

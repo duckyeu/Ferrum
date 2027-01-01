@@ -264,79 +264,83 @@ impl Shell {
         };
         let at = rect((area.x + x).round(), area.y + 8.0, width, height);
         let layer = QUESTION.with(question.id + 100);
-        ui.layer(layer, Place::Panel(at), |ui| {
-            ui.column()
-                .size(FILL, FILL)
-                .radius(radius::SURFACE)
-                .fill(c.raised)
-                .border(1.0, c.outline)
-                .pad(Edges::all(PAD))
-                .gap(GAP)
-                .clip()
-                .a11y(|a| {
-                    a.role = Role::AlertDialog;
-                    a.label = Some(title.as_str().into());
-                    a.description = (!body.is_empty()).then(|| body.into());
-                    a.automation = Some("question");
-                })
-                .children(|ui| {
-                    ui.row().children(|ui| {
-                        ui.paragraph(&title, STRONG, c.text).w(FILL).done();
-                        if permission {
-                            let close = IconButton {
-                                width: 24.0,
-                                height: 18.0,
-                                glyph: 12.0,
-                                ..IconButton::new(Icon::Close, "Not now", "question.close")
-                            };
-                            close.show(ui, &c, QUESTION.with(5), Msg::Reply(Some(Answer::No)));
-                        }
-                    });
-                    if !body.is_empty() {
-                        ui.paragraph(body, BODY, c.text).w(FILL).done();
-                    }
-                    if !wants.is_empty() {
-                        ui.column().children(|ui| {
-                            for want in wants {
-                                let (icon, text) = wish(*want);
-                                ui.row().h(LINE).gap(10.0).children(|ui| {
-                                    ui.icon(icon, 16.0, c.soft).done();
-                                    ui.text(text, BODY, c.text).w(FILL).done();
-                                });
+        ui.layer(layer, Place::Panel(at, radius::SURFACE), |ui| {
+            // As in the find bar: the edge continues into the corners that Windows cuts.
+            let edge = c.raised.mix(c.text, 0.18);
+            ui.row().size(FILL, FILL).fill(edge).children(|ui| {
+                ui.column()
+                    .size(FILL, FILL)
+                    .radius(radius::SURFACE)
+                    .fill(c.raised)
+                    .border(1.0, c.outline)
+                    .pad(Edges::all(PAD))
+                    .gap(GAP)
+                    .clip()
+                    .a11y(|a| {
+                        a.role = Role::AlertDialog;
+                        a.label = Some(title.as_str().into());
+                        a.description = (!body.is_empty()).then(|| body.into());
+                        a.automation = Some("question");
+                    })
+                    .children(|ui| {
+                        ui.row().children(|ui| {
+                            ui.paragraph(&title, STRONG, c.text).w(FILL).done();
+                            if permission {
+                                let close = IconButton {
+                                    width: 24.0,
+                                    height: 18.0,
+                                    glyph: 12.0,
+                                    ..IconButton::new(Icon::Close, "Not now", "question.close")
+                                };
+                                close.show(ui, &c, QUESTION.with(5), Msg::Reply(Some(Answer::No)));
                             }
                         });
-                    }
-                    for (id, label, automation) in fields {
-                        let editor = if *id == FIRST {
-                            &self.reply.first
-                        } else {
-                            &self.reply.second
-                        };
-                        let focused = ui.focused(*id) && ui.active();
-                        ui.row()
-                            .id(id.with(1))
-                            .h(FIELD)
-                            .w(FILL)
-                            .radius(radius::CONTROL)
-                            .fill(c.field)
-                            .border(
-                                if focused { 1.5 } else { 1.0 },
-                                if focused { c.accent } else { c.line },
-                            )
-                            .pad(Edges::xy(10.0, 0.0))
-                            .cursor(Cursor::Text)
-                            .children(|ui| {
-                                ui.field(*id, editor, field_style(&c, BODY), label)
-                                    .a11y(|a| {
-                                        a.label = Some((*label).into());
-                                        a.automation = Some(automation);
-                                    })
-                                    .done();
+                        if !body.is_empty() {
+                            ui.paragraph(body, BODY, c.text).w(FILL).done();
+                        }
+                        if !wants.is_empty() {
+                            ui.column().children(|ui| {
+                                for want in wants {
+                                    let (icon, text) = wish(*want);
+                                    ui.row().h(LINE).gap(10.0).children(|ui| {
+                                        ui.icon(icon, 16.0, c.soft).done();
+                                        ui.text(text, BODY, c.text).w(FILL).done();
+                                    });
+                                }
                             });
-                    }
-                    ui.spacer().done();
-                    self.answers(ui, &question);
-                });
+                        }
+                        for (id, label, automation) in fields {
+                            let editor = if *id == FIRST {
+                                &self.reply.first
+                            } else {
+                                &self.reply.second
+                            };
+                            let focused = ui.focused(*id) && ui.active();
+                            ui.row()
+                                .id(id.with(1))
+                                .h(FIELD)
+                                .w(FILL)
+                                .radius(radius::CONTROL)
+                                .fill(c.field)
+                                .border(
+                                    if focused { 1.5 } else { 1.0 },
+                                    if focused { c.accent } else { c.line },
+                                )
+                                .pad(Edges::xy(10.0, 0.0))
+                                .cursor(Cursor::Text)
+                                .children(|ui| {
+                                    ui.field(*id, editor, field_style(&c, BODY), label)
+                                        .a11y(|a| {
+                                            a.label = Some((*label).into());
+                                            a.automation = Some(automation);
+                                        })
+                                        .done();
+                                });
+                        }
+                        ui.spacer().done();
+                        self.answers(ui, &question);
+                    });
+            });
         });
         ui.ease_layer(point(0.0, -10.0));
     }

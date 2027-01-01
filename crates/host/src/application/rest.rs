@@ -274,8 +274,8 @@ impl Application {
             .collect();
         let mut plan = rules.plan(now, pressure, &pages);
         for page in hidden.iter().map(|(_, page)| page) {
-            if page.reasons.has(Reason::Audio) {
-                let life = &self.rest.lives[&page.id];
+            let life = &self.rest.lives[&page.id];
+            if life.held.has(Reason::Audio) {
                 let at = life.listen.max(page.hidden_since + rules.freeze);
                 plan.next = Some(plan.next.map_or(at, |next| next.min(at)));
             }

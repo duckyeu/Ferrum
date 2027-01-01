@@ -193,6 +193,11 @@ impl<M: Clone + 'static> Cx<'_, M> {
         self.ui.input.focus
     }
 
+    /// The focus has an outline, because it came from the keyboard.
+    pub fn focus_visible(&self) -> bool {
+        self.ui.focus_visible(self.ui.input.focus)
+    }
+
     /// The window owns the keyboard.
     pub fn active(&self) -> bool {
         self.ui.input.active

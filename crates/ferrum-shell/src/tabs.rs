@@ -31,7 +31,8 @@ const SEAM: f32 = 2.0;
 /// Left of the first tab, in line with the page below.
 const START: f32 = 6.0;
 /// Smallest and largest sidebar.
-pub const WIDTHS: (f32, f32) = (160.0, 480.0);
+/// The narrowest holds the row of buttons below the tabs.
+pub const WIDTHS: (f32, f32) = (192.0, 480.0);
 const LETTER: TextStyle = TextStyle::new(Family::Text, 10.0, 600, 16.0);
 
 pub fn id(tab: TabId) -> Id {
@@ -435,13 +436,18 @@ impl Shell {
         self.ghosts(ui, shape);
         let placed = self.arrange(ui, shape, view);
         self.mark(ui, &placed);
+        // Names stand before their tabs, as arrow keys and screen readers pass them.
+        let seen: Vec<(usize, Rect)> = placed.iter().map(|p| (p.place, p.seen)).collect();
+        let lead = self.strip.slots.lead;
+        let mut rest = heads;
         for &p in &placed {
+            let passed = rest.iter().take_while(|h| h.first <= p.place).count();
+            let (now, later) = rest.split_at(passed);
+            self.group_heads(ui, now, lead, &seen);
+            rest = later;
             self.tab(ui, &self.view.tabs[p.index], p);
         }
-        if !heads.is_empty() {
-            let seen: Vec<(usize, Rect)> = placed.iter().map(|p| (p.place, p.seen)).collect();
-            self.group_heads(ui, heads, self.strip.slots.lead, &seen);
-        }
+        self.group_heads(ui, rest, lead, &seen);
     }
 
     fn arrange(&self, ui: &mut View, shape: Shape, view: f32) -> Vec<Placed> {
@@ -772,7 +778,6 @@ impl Shell {
             width: 20.0,
             height: 20.0,
             glyph: 13.0,
-            stop: false,
             ..IconButton::new(icon, label, "mute-tab")
         };
         let message = Msg::Do(Command::ToggleMute(tab.id));

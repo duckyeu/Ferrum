@@ -272,6 +272,14 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
                  e=>{document.title='Camera '+e.name})",
             ) + &ready("Page for the camera")
         }
+        "/films" => {
+            button(
+                "Film",
+                "if(window.film){film.getTracks().forEach(t=>t.stop());document.title='Filmed'}else{\
+                 navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s=>{\
+                 film=s;document.title='Filming'},e=>{document.title='Film '+e.name})}",
+            ) + &ready("Page that films")
+        }
         "/holds-camera" => {
             let other = origin.replace("127.0.0.1", "localhost");
             format!(
@@ -410,7 +418,9 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
         "/receipt" => title("Replayed"),
         "/unsent" => send_form("/lost"),
         "/lost" => title("Unexpected GET"),
-        "/dirty" => {
+        "/dirty-post" => send_form("/dirty-receipt"),
+        "/dirty-receipt" if method != "POST" => title("Unexpected GET"),
+        "/dirty" | "/dirty-receipt" => {
             button(
                 "Edit",
                 "onbeforeunload=e=>{e.preventDefault();e.returnValue=true};\

@@ -146,7 +146,7 @@ fn next_tab(b: &Browser) {
 
 /// Waits until the performance page says this about a tab.
 #[track_caller]
-fn wait_state(b: &Browser, title: &str, state: &str) -> String {
+pub fn wait_state(b: &Browser, title: &str, state: &str) -> String {
     let mut line = String::new();
     wait(&format!("'{state}' for the tab '{title}'"), || {
         let list = b.elements().into_iter().map(|e| e.name);

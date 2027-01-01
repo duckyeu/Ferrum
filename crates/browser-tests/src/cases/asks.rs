@@ -196,6 +196,66 @@ pub fn capture(test: &Test) {
     b.stop();
 }
 
+/// A page with a camera, a question, a message or muted sound neither stops nor goes
+/// away in the background. Once the camera is off, the page rests like any other.
+pub fn awake(test: &Test) {
+    let Some(b) = test.resting("250,900") else {
+        return;
+    };
+    b.open(&test.site.url("/films"), "Page that films");
+    click(&b);
+    b.need_named("Use your camera");
+    decide(&b, "Allow this time");
+    b.wait_page("Filming");
+    b.click("site");
+    b.need_named("Uses your camera, microphone or screen now");
+    test.picture(&b, "camera");
+    b.key(VK_ESCAPE, PLAIN);
+    for (path, title) in [
+        ("/ask", "Now default"),
+        ("/talk", "Page that talks"),
+        ("/tone", "Page with sound"),
+    ] {
+        b.click("new-tab");
+        b.wait_page("New tab");
+        b.open(&test.site.url(path), title);
+        click(&b);
+        if path != "/tone" {
+            b.need("question");
+        }
+    }
+    b.wait_page("Playing");
+    b.need("mute-tab");
+    b.click("mute-tab");
+    b.need_named("Unmute tab");
+    b.click("new-tab");
+    b.wait_page("New tab");
+    b.open("ferrum://performance", "Performance");
+    // Longer than both deadlines and than a check of the sound.
+    std::thread::sleep(Duration::from_secs(5));
+    test.picture(&b, "awake");
+    for (title, reason) in [
+        ("Filming", "Stays awake: camera, microphone or screen"),
+        ("Now default", "Stays awake: a question waits"),
+        ("Page that talks", "Stays awake: a question waits"),
+        ("Playing", "Stays awake: sound"),
+    ] {
+        super::lifecycle::wait_state(&b, title, reason);
+    }
+    b.click_tab("Now default", Mouse::Left);
+    b.need("question");
+    b.click_tab("Filming", Mouse::Left);
+    b.wait_page("Filming");
+    click(&b);
+    b.wait_page("Filmed");
+    b.click_tab("Performance", Mouse::Left);
+    super::lifecycle::wait_state(&b, "Filmed", "Asleep");
+    for path in ["/films", "/ask", "/talk", "/tone"] {
+        assert_eq!(test.site.count(path), 1, "{path} was loaded again");
+    }
+    b.stop();
+}
+
 pub fn messages(test: &Test) {
     let host = test.site.origin.trim_start_matches("http://");
     let says = format!("{host} says");

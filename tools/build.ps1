@@ -13,8 +13,8 @@ if ($LASTEXITCODE -or $rust -notcontains 'host: x86_64-pc-windows-msvc' -or $env
 }
 if ($env:FLATPAK -or $env:NIX_CEF_BINARY) { throw 'Platform CEF overrides are incompatible with this Windows build.' }
 $env:CARGO_TARGET_DIR = $target
-$env:CMAKE_BUILD_PARALLEL_LEVEL = '4'
-$env:CARGO_BUILD_JOBS = '4'
+if (!$env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '2' }
+if (!$env:CMAKE_BUILD_PARALLEL_LEVEL) { $env:CMAKE_BUILD_PARALLEL_LEVEL = '2' }
 if (-not (Get-Command ninja.exe -ErrorAction SilentlyContinue)) {
     $finder = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
     $vs = & $finder -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath

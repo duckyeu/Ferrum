@@ -24,37 +24,7 @@ $stage = Join-Path $dist $stageName
 $null = New-Item -ItemType Directory -Path $stage
 $utf8 = [Text.UTF8Encoding]::new($false)
 
-function Write-RustNotices {
-    $licenses = Join-Path $stage 'licenses'
-    $null = New-Item -ItemType Directory -Path $licenses
-    $index = [Collections.Generic.List[string]]::new()
-    $index.Add('Ferrum Rust dependencies for Windows x64, including build tools and test dependencies.')
-    $index.Add('See CREDITS.html and LICENSE.txt for the CEF distribution and Chromium components.')
-    $index.Add('')
-    $missing = [Collections.Generic.List[string]]::new()
-    foreach ($pkg in ($metadata.packages | Where-Object { $_.source } | Sort-Object name,version)) {
-        $label = $pkg.name + '-' + $pkg.version
-        if ($label -notmatch '^[A-Za-z0-9_][A-Za-z0-9._+-]+$') { throw 'Invalid package name.' }
-        $dir = Split-Path -Parent $pkg.manifest_path
-        $files = @(Get-ChildItem -LiteralPath $dir -File | Where-Object {
-            $_.Name -match '^(LICENSE|COPYING|NOTICE|COPYRIGHT|UNLICENSE)([_.-]|$)'
-        })
-        if (!$files.Count -and $pkg.name -in 'cef','cef-dll-sys','download-cef') {
-            # The crates use the MIT option in the upstream repository license.
-            $files = @(Get-Item -LiteralPath "$project\third-party\cef-rs-MIT.txt")
-        }
-        if (!$files.Count) { $missing.Add($label); continue }
-        $to = Join-Path $licenses $label
-        $null = New-Item -ItemType Directory -Path $to
-        foreach ($notice in $files) {
-            if ($notice.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in license directory.' }
-            Copy-Item -LiteralPath $notice.FullName -Destination $to
-        }
-        $index.Add("$label    $($pkg.license)    https://crates.io/crates/$($pkg.name)/$($pkg.version)")
-    }
-    if ($missing.Count) { throw "Review missing crate notices for $($missing -join ', ')." }
-    [IO.File]::WriteAllLines("$stage\RUST-DEPENDENCIES.txt",$index,$utf8)
-}
+. "$PSScriptRoot\notices.ps1"
 
 try {
     # Use files from the verified distribution. Never recursively package the
@@ -67,7 +37,7 @@ try {
         'vk_swiftshader.dll','vk_swiftshader_icd.json','vulkan-1.dll','LICENSE.txt','CREDITS.html'
     )) { Copy-Item -LiteralPath (Join-Path $cef $name) -Destination $stage }
     Copy-Item -LiteralPath "$cef\locales" -Destination $stage -Recurse
-    Write-RustNotices
+    Write-RustNotices -Metadata $metadata -Stage $stage
     $build = [ordered]@{
         product = 'Ferrum'
         version = $version

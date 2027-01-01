@@ -17,6 +17,7 @@ use ferrum_ui::shape::Icon;
 const PLACES: &[(Page, Icon, &str, &str)] = &[
     (Page::History, Icon::History, "History", "Ctrl+H"),
     (Page::Bookmarks, Icon::Bookmark, "Bookmarks", "Ctrl+Shift+O"),
+    (Page::Downloads, Icon::Download, "Downloads", "Ctrl+J"),
     (Page::Performance, Icon::Gauge, "Performance", ""),
     (Page::Settings, Icon::Settings, "Settings", "Ctrl+,"),
 ];

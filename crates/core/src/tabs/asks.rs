@@ -26,13 +26,14 @@ impl Tabs {
         self.with(id, |tab| tab.audible = on);
     }
 
+    /// A tab plays something that Windows can hear.
     pub fn is_audible(&self) -> bool {
-        self.view.tabs.iter().any(|t| t.audible)
+        self.view.tabs.iter().any(|t| t.audible && !t.muted)
     }
 
-    /// Nothing plays any more.
+    /// Windows plays nothing. That says nothing about a muted tab, which keeps its state.
     pub fn hush(&mut self) {
-        for tab in &mut self.view.tabs {
+        for tab in self.view.tabs.iter_mut().filter(|t| !t.muted) {
             tab.audible = false;
         }
     }

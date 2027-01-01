@@ -2,7 +2,7 @@
 use crate::app::{Msg, Shell};
 use crate::form::Subject;
 use crate::menu::{Item, Menu};
-use crate::theme::{Palette, SMALL, TINY, hue_color, radius};
+use crate::theme::{BODY, Palette, SMALL, TINY, hue_color, radius};
 use crate::widgets::View;
 use ferrum_contract::{Command, Group, GroupColor, GroupId, Layout, Tab, TabId};
 use ferrum_core::groups::landing;
@@ -195,7 +195,10 @@ impl Shell {
                 .fold(along + head.length, f32::max);
             if !head.group.collapsed {
                 let (start, size) = if vertical {
-                    (point(0.0, along + 4.0), (2.0, end - along - 8.0))
+                    (
+                        point(0.0, along + head.length + 2.0),
+                        (2.0, end - along - head.length - 4.0),
+                    )
                 } else {
                     (
                         point(along + 4.0, inset + tall - 2.0),
@@ -252,6 +255,7 @@ impl Shell {
             .size(size.0, size.1)
             .on_click(Msg::Do(Command::EditGroup(to)))
             .on_menu(Msg::GroupMenu(group.id))
+            .stop(false)
             .hint(&format!("{name}\n{} {tabs}", head.count))
             .a11y(|a| {
                 a.role = Role::Button;
@@ -397,16 +401,16 @@ impl Shell {
     pub fn swatches(&self, ui: &mut View, now: GroupColor) {
         let c = self.c;
         ui.row()
-            .gap(4.0)
             .arrows(X)
             .align(Align::Center)
-            .pad(Edges::new(84.0, 0.0, 0.0, 0.0))
+            .gap(4.0)
             .a11y(|a| {
                 a.role = Role::RadioGroup;
                 a.label = Some("Colour".into());
                 a.count = Some(GroupColor::ALL.len());
             })
             .children(|ui| {
+                ui.text("Colour", BODY, c.soft).w(80.0).done();
                 for (i, choice) in GroupColor::ALL.into_iter().enumerate() {
                     let id = Id::new("swatch").with(i as u64);
                     let on = choice == now;

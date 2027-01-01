@@ -230,19 +230,21 @@ pub fn left(open: impl Fn(&str) -> bool) {
     Once::end(|site, _| !open(site));
 }
 
-/// Asks again for one permission or for all.
-pub fn reset(site: &str, what: Option<Permission>) {
+/// Asks again for one permission or for all. Returns whether Chromium agrees.
+pub fn reset(site: &str, what: Option<Permission>) -> bool {
     let fits = |permission| what.is_none_or(|p| p == permission);
     Once::end(|s, permission| s == site && fits(permission));
     for permission in Permission::KEPT.into_iter().filter(|p| fits(*p)) {
         set(site, permission, ContentSettingValues::DEFAULT);
     }
+    let mut kept = Permission::KEPT.into_iter().filter(|p| fits(*p));
+    kept.all(|permission| access(site, permission).is_none())
 }
 
 /// Forgets the decisions for all sites.
-pub fn reset_all() {
+pub fn reset_all() -> bool {
     Once::end(|_, _| true);
-    crate::prefs::forget_exceptions(lists());
+    crate::prefs::forget_exceptions(lists())
 }
 
 #[cfg(test)]

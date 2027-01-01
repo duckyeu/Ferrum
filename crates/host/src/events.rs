@@ -91,6 +91,7 @@ pub enum Event {
     Save,
     WriteFailed,
     Files(crate::files::Outcome),
+    Import(crate::imports::Found),
     Cleared(crate::erase::Report),
 }
 

@@ -47,10 +47,13 @@ impl Application {
         let page = self.tabs.tab(self.tabs.active());
         let url = page.filter(|t| t.page == Page::Web).map(|t| t.url.clone());
         if let Some(site) = url.as_deref().and_then(origin) {
-            permissions::reset(site, what);
+            let text = if permissions::reset(site, what) {
+                "The site has to ask again. Reload it to end what it uses now."
+            } else {
+                "This could not be changed."
+            };
             self.refresh_grants();
-            self.tabs
-                .set_status("The site has to ask again. Reload it to end what it uses now.");
+            self.tabs.set_status(text);
         }
     }
 
@@ -99,7 +102,12 @@ impl Application {
     /// Chromium says when a page starts to play, but not when it stops.
     pub(super) fn audible(&mut self, id: TabId) {
         self.tabs.set_audible(id, true);
-        self.sound.listen(&self.bus);
+    }
+
+    pub(super) fn listen(&mut self) {
+        if self.tabs.is_audible() {
+            self.sound.listen(&self.bus);
+        }
     }
 
     /// Takes the signs away once Windows plays nothing. No answer changes nothing.
@@ -110,8 +118,5 @@ impl Application {
             None => {}
         }
         self.sound = sound::Ears::default();
-        if self.tabs.is_audible() {
-            self.sound.listen(&self.bus);
-        }
     }
 }

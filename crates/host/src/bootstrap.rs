@@ -57,6 +57,12 @@ wrap_app! {
                     "disable-component-extensions-with-background-pages"] {
                     cmd.append_switch(Some(&CefString::from(flag)));
                 }
+                // A made-up camera and microphone for the end-to-end tests, which must not use
+                // real ones. Ferrum asks as always. Builds for users do not contain this.
+                #[cfg(debug_assertions)]
+                if std::env::var_os("FERRUM_TEST_CAMERA").is_some() {
+                    cmd.append_switch(Some(&CefString::from("use-fake-device-for-media-stream")));
+                }
                 if self.privacy_signal {
                     // Chromium has no preference for this in the pinned version.
                     let name = CefString::from("enable-features");

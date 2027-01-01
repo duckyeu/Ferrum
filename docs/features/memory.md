@@ -81,7 +81,7 @@ Repeat them with `cargo run -p browser-tests -- --measure --release`.
 
 ## Evidence
 
-`lifecycle-hidden` (no frames, timers once per second), `lifecycle-freeze`, `lifecycle-rest` (closed without a question, loaded again at the same scroll position, the list of sites), `lifecycle-protect` (typed text, sound, an objection, an upload, and that the page rests once the upload ended), `lifecycle-free` (also in release) and `lifecycle-sleep`. Three of them use short deadlines from the environment variable `FERRUM_TEST_REST`, which only debug builds contain.
+`lifecycle-hidden` (no frames, timers once per second), `lifecycle-freeze`, `lifecycle-rest` (closed without a question, loaded again at the same scroll position, the list of sites), `lifecycle-protect` (typed text, sound, an objection, an upload, and that the page rests once the upload ended), `asks-awake` (a camera in use, an open question, a message, muted sound), `lifecycle-free` (also in release) and `lifecycle-sleep`. Three of them use short deadlines from the environment variable `FERRUM_TEST_REST`, which only debug builds contain.
 
 ## Limits
 

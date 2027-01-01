@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRoundRectRgn, SetWindowRgn};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, Result, w};
 
@@ -121,7 +121,7 @@ impl Stage {
         let mut old = std::mem::take(&mut self.shown);
         let mut changed = false;
         for frame in frames {
-            let own = matches!(frame.place, Place::Popup { .. } | Place::Panel(_));
+            let own = matches!(frame.place, Place::Popup { .. } | Place::Panel(..));
             let found = old
                 .iter()
                 .position(|s| s.id == frame.id && matches!(s.home, Home::Own { .. }) == own);
@@ -166,8 +166,8 @@ impl Stage {
         let visual: IDCompositionVisual3 = unsafe { self.gfx.comp.CreateVisual()?.cast()? };
         let home = match frame.place {
             Place::Base(_) | Place::Overlay(_) => Home::Main,
-            Place::Popup { .. } | Place::Panel(_) => {
-                let child = matches!(frame.place, Place::Panel(_));
+            Place::Popup { .. } | Place::Panel(..) => {
+                let child = matches!(frame.place, Place::Panel(..));
                 let mut ex = WS_EX_NOREDIRECTIONBITMAP;
                 if !child {
                     ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
@@ -289,6 +289,14 @@ impl Stage {
         s.scale = scale;
         if s.area != area || !fits {
             s.area = area;
+            if let (Place::Panel(_, radius), Home::Own { hwnd, .. }) = (frame.place, &s.home) {
+                let round = px(radius * 2.0 * scale);
+                // SAFETY: Own window. Windows takes over the new region.
+                unsafe {
+                    let shape = CreateRoundRectRgn(0, 0, w + 1, h + 1, round, round);
+                    SetWindowRgn(*hwnd, Some(shape), false);
+                }
+            }
             changed = true;
             self.put(s, frame.offset, scale)?;
             // SAFETY: Own visual, values are copied.

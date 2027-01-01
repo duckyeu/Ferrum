@@ -21,6 +21,8 @@ impl ClearData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
     ClearData,
+    /// Bring bookmarks and history from another browser.
+    Import,
     TabSearch,
 }
 

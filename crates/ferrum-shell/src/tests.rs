@@ -1,13 +1,15 @@
 //! Uses the shell the way a person does: pointer, keys and text go in, commands and
 //! frames come out. No window is opened.
 use crate::app::{ADDRESS, ADDRESS_BOX, FIND, LIST, MENU, Msg, PAGE, SEARCH, SIDEBAR, Shell};
+use crate::form::Subject;
 use crate::menu::Dialog;
 use crate::tabs;
 use crate::theme::System;
 use ferrum_contract::{
-    Accent, Bookmark, ClearData, ClosedTab, Command, DAY, FindState, Group, GroupColor, GroupId,
-    History, Icon, Layout, Lifecycle, Metrics, Motion, Page, PageAction, PageMenu, PageVisit,
-    Reading, Sample, Security, Settings, Site, Snapshot, Tab, TabId, Theme,
+    Accent, Bookmark, ClearData, ClosedTab, Command, DAY, Download, DownloadId, DownloadState,
+    FindState, Group, GroupColor, GroupId, History, Icon, Layout, Lifecycle, Metrics, Motion, Page,
+    PageAction, PageMenu, PageVisit, Reading, Sample, Security, Settings, Site, Snapshot, Tab,
+    TabId, Theme,
 };
 use ferrum_ui::Id;
 use ferrum_ui::color::Color;
@@ -89,6 +91,12 @@ impl Bench {
             if node.is_clickable(&every) || node.is_focusable(&every) {
                 let name = node.label().unwrap_or_default();
                 assert!(!name.trim().is_empty(), "a {:?} has no name", node.role());
+                // The entries of a list box are chosen from its text field, and these
+                // buttons have a key on the tab or row they belong to.
+                let other = node.role() == ferrum_ui::access::Role::ListBoxOption
+                    || ["Close tab", "Edit bookmark", "Remove from history"].contains(&&*name)
+                    || name.starts_with("Remove bookmark");
+                assert!(node.is_focusable(&every) || other, "no key reaches {name}");
             }
             open.extend(node.children());
         }
@@ -589,7 +597,57 @@ fn a_bookmark_is_edited_in_a_form() {
     );
     assert!(!b.rt.is_modal());
     b.click(Id::new("import"));
+    assert_eq!(b.take(), [Command::FindBrowsers]);
+}
+
+#[test]
+fn an_import_starts_only_with_a_browser_and_a_choice() {
+    let form = |i: u64| crate::form::FORM.with(i);
+    let open = |view| {
+        let mut b = Bench::new(view);
+        b.activate();
+        b.rt.with(|_, cx| cx.send(Msg::Import));
+        b.settle();
+        b
+    };
+    let mut b = open(four());
+    assert!(b.rt.is_modal());
+    b.click(form(3));
     assert_eq!(b.take(), [Command::ImportBookmarks]);
+    assert!(!b.rt.is_modal());
+
+    let found = |name: &str, history| ferrum_contract::BrowserProfile {
+        name: name.into(),
+        bookmarks: true,
+        history,
+    };
+    let mut view = four();
+    view.browsers = [found("Brave", true), found("Opera", false)].into();
+    let mut b = open(view.clone());
+    b.click(form(2));
+    assert!(b.take().is_empty(), "nothing was chosen");
+    b.click(form(50));
+    b.click(form(51));
+    b.click(form(101));
+    b.click(form(2));
+    assert!(b.take().is_empty(), "Opera has no history here");
+    b.click(form(100));
+    b.click(form(2));
+    assert_eq!(
+        b.take(),
+        [Command::ImportFrom {
+            browser: 0,
+            bookmarks: true,
+            history: true,
+        }]
+    );
+    assert!(!b.rt.is_modal());
+    // A long list scrolls and leaves the buttons in the window.
+    view.browsers = (0..40)
+        .map(|i| found(&format!("Browser {i}"), true))
+        .collect();
+    let b = open(view);
+    assert!(b.rt.ui.rect(form(2)).unwrap().bottom() < 800.0);
 }
 
 #[test]
@@ -1222,6 +1280,57 @@ fn reduced_motion_shows_the_result_at_once() {
 }
 
 #[test]
+fn reduced_motion_holds_for_everything_above_a_page_and_in_groups() {
+    for layout in [Layout::Horizontal, Layout::Left, Layout::Right] {
+        let mut view = grouped(layout, false);
+        view.settings.motion = Motion::Reduced;
+        let mut b = Bench::new(view);
+        b.activate();
+        let once = |b: &mut Bench, what: &str| {
+            b.now += Duration::from_millis(16);
+            b.rt.frame(b.now);
+            assert!(!b.rt.is_moving(), "{what} moves");
+        };
+        b.rt.with(|app, cx| app.open_tab_search(cx));
+        once(&mut b, "the search for tabs");
+        assert!(b.has(crate::tabsearch::TABS));
+        b.key(Key::plain(vk::ESCAPE));
+        b.rt.send(Msg::Form(crate::form::Subject::ClearData));
+        once(&mut b, "a form");
+        assert!(b.has(crate::form::FORM));
+        b.key(Key::plain(vk::ESCAPE));
+        b.rt.send(Msg::ShieldMenu);
+        once(&mut b, "the menu of the shield");
+        assert!(b.has(MENU));
+        b.key(Key::plain(vk::ESCAPE));
+        let next = grouped(layout, true);
+        b.rt.with(|app, cx| {
+            let mut view = app.view.clone();
+            view.groups = next.groups;
+            app.show(&view, cx);
+        });
+        once(&mut b, "a group");
+        assert!(!b.has(tabs::id(TabId(2))));
+    }
+}
+
+#[test]
+fn a_group_is_usable_with_the_keyboard() {
+    let mut b = Bench::new(grouped(Layout::Left, false));
+    b.activate();
+    let head = crate::groups::id(GroupId(1));
+    b.rt.with(|_, cx| cx.focus_visibly(tabs::id(TabId(2))));
+    b.key(Key::plain(vk::UP));
+    assert_eq!(b.focused(), head, "the name is before its first tab");
+    b.key(Key::plain(vk::RETURN));
+    assert!(matches!(&b.take()[..], [Command::EditGroup(g)] if g.collapsed));
+    b.key(Key::plain(vk::APPS));
+    assert!(b.rt.app.menu.is_some());
+    b.key(Key::plain(vk::ESCAPE));
+    assert_eq!(b.focused(), head, "the menu gives the keyboard back");
+}
+
+#[test]
 fn any_hue_can_be_the_accent() {
     let mut view = four();
     view.tabs[1] = own(2, Page::Settings, "Settings");
@@ -1283,8 +1392,8 @@ fn a_small_window_narrows_the_sidebar_and_a_maximized_one_has_no_frame() {
     assert_eq!(b.rect(SIDEBAR).w, 480.0);
     b.rt.set_window(size(640.0, 430.0), 1.0, rect(0.0, 0.0, 1200.0, 800.0));
     b.settle();
-    assert_eq!(b.rect(SIDEBAR).w, 200.0);
-    assert!(b.rect(ADDRESS_BOX).w > 100.0);
+    assert_eq!(b.rect(SIDEBAR).w, crate::app::RAIL);
+    assert!(b.rect(ADDRESS).w > 90.0, "the host can be read");
     b.rt.set_window(size(1200.0, 800.0), 1.0, rect(0.0, 0.0, 1200.0, 800.0));
     b.rt.set_maximized(true);
     b.settle();
@@ -1431,8 +1540,7 @@ fn frame_times() {
     }
 }
 
-// Pictures for design review: FERRUM_GALLERY=<directory> cargo test -p ferrum-shell
-// gallery -- --ignored
+// Pictures for design review: FERRUM_GALLERY=<directory> cargo test -p ferrum-shell gallery
 
 fn rich() -> Snapshot {
     let mut mail = web(1, "Inbox (3)", "https://mail.example/inbox");
@@ -1453,6 +1561,7 @@ fn rich() -> Snapshot {
     rust.can_go_forward = false;
     rust.bookmarked = true;
     rust.favicon = icon(0xb8_86_66);
+    rust.blocked = 12;
     let mut load = web(5, "Loading a large page", "https://example.com/large");
     load.loading = true;
     load.progress = 0.62;
@@ -1508,6 +1617,44 @@ fn rich() -> Snapshot {
         bookmarks,
         history,
         today: 20_818,
+        sites: [
+            ("The Rust Book", "https://doc.rust-lang.org/book/", true),
+            ("Mail", "https://mail.example/", true),
+            (
+                "Iron - Wikipedia",
+                "https://en.wikipedia.org/wiki/Iron",
+                false,
+            ),
+            ("Weather", "https://weather.example/today", false),
+            ("Direct2D", "https://learn.microsoft.com/windows/", false),
+            (
+                "Chromium Embedded",
+                "https://bitbucket.org/chromiumembedded/cef",
+                false,
+            ),
+        ]
+        .map(|(title, url, pinned)| Site {
+            title: title.into(),
+            url: url.into(),
+            pinned,
+        })
+        .into(),
+        closed: [
+            (
+                "Timetable of the night trains",
+                "https://trains.example/night",
+            ),
+            ("Recipe for rye bread", "https://bread.example/rye"),
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|((title, url), id)| ClosedTab {
+            id,
+            title: title.into(),
+            url: url.into(),
+        })
+        .collect(),
+        downloads: downloads(),
         metrics: Metrics {
             cpu_percent: Reading::Measured(3.4),
             private_bytes: Reading::Measured(412 * mb),
@@ -1524,6 +1671,59 @@ fn rich() -> Snapshot {
     }
 }
 
+/// One download in every state. All were seen.
+fn downloads() -> Arc<[Download]> {
+    let mb = 1024 * 1024;
+    [
+        ("ferrum-sources.zip", DownloadState::Running, 38 * mb),
+        ("setup.exe", DownloadState::Unconfirmed, 4 * mb),
+        ("night-trains.iso", DownloadState::Paused, 20 * mb),
+        ("Timetable 2027.pdf", DownloadState::Done, 2 * mb),
+        (
+            "photos.tar",
+            DownloadState::Failed("The connection was lost"),
+            mb,
+        ),
+        ("old-map.png", DownloadState::Cancelled, 0),
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|((name, state, received), id)| Download {
+        id: DownloadId(id),
+        name: name.into(),
+        host: "files.example".into(),
+        speed: if state == DownloadState::Running {
+            3 * mb
+        } else {
+            0
+        },
+        state,
+        received,
+        total: Some(61 * mb),
+        can_retry: true,
+        seen: true,
+    })
+    .collect()
+}
+
+/// An open group and one that hides its tabs.
+fn group_tabs(view: &mut Snapshot) {
+    for (i, group) in [(4, 1), (5, 1), (6, 2), (7, 2)] {
+        view.tabs[i].group = Some(GroupId(group));
+    }
+    let group = |id, name: &str, color, collapsed| Group {
+        id: GroupId(id),
+        name: name.into(),
+        color,
+        collapsed,
+    };
+    view.groups = [
+        group(1, "Reading", GroupColor::Orange, false),
+        group(2, "Work", GroupColor::Green, true),
+    ]
+    .into();
+}
+
 fn open(view: &mut Snapshot, page: Page, title: &str) {
     let tab = view.tabs.iter_mut().find(|t| t.id == view.active).unwrap();
     *tab = Tab {
@@ -1533,9 +1733,12 @@ fn open(view: &mut Snapshot, page: Page, title: &str) {
 }
 
 #[test]
-#[ignore = "writes pictures for design review"]
 fn gallery() {
-    let folder = PathBuf::from(std::env::var("FERRUM_GALLERY").expect("FERRUM_GALLERY is not set"));
+    // Only when somebody wants to look.
+    let Ok(folder) = std::env::var("FERRUM_GALLERY") else {
+        return;
+    };
+    let folder = PathBuf::from(folder);
     let wanted = std::env::var("FERRUM_GALLERY_ONLY").unwrap_or_default();
     let camera = Camera::new().unwrap();
     type Act = fn(&mut Bench);
@@ -1828,6 +2031,152 @@ fn gallery() {
                 b.rt.with(|_, cx| cx.focus_visibly(tabs::id(TabId(4))));
                 b.settle();
             },
+        ),
+        ("groups-top-dark", 1.0, group_tabs, still),
+        (
+            "groups-top-light-compact",
+            1.0,
+            |v| {
+                group_tabs(v);
+                v.settings.theme = Theme::Light;
+                v.settings.compact = true;
+            },
+            still,
+        ),
+        (
+            "groups-left-dark",
+            1.0,
+            |v| {
+                group_tabs(v);
+                v.settings.layout = Layout::Left;
+            },
+            still,
+        ),
+        (
+            "groups-right-light-compact",
+            1.0,
+            |v| {
+                group_tabs(v);
+                v.settings.theme = Theme::Light;
+                v.settings.layout = Layout::Right;
+                v.settings.compact = true;
+            },
+            still,
+        ),
+        (
+            "groups-rail-150",
+            1.5,
+            |v| {
+                group_tabs(v);
+                v.settings.layout = Layout::Left;
+                v.settings.sidebar_collapsed = true;
+            },
+            still,
+        ),
+        (
+            "form-group-light",
+            1.0,
+            |v| {
+                group_tabs(v);
+                v.settings.theme = Theme::Light;
+            },
+            |b| {
+                b.activate();
+                let group = b.rt.app.view.groups[0].clone();
+                b.rt.send(Msg::Form(Subject::Group(None, group)));
+            },
+        ),
+        (
+            "form-clear-dark",
+            1.0,
+            |v| open(v, Page::Settings, "Settings"),
+            |b| {
+                b.activate();
+                b.rt.send(Msg::Form(Subject::ClearData));
+            },
+        ),
+        (
+            "form-clear-light-compact",
+            1.0,
+            |v| {
+                open(v, Page::Settings, "Settings");
+                v.settings.theme = Theme::Light;
+                v.settings.layout = Layout::Left;
+                v.settings.compact = true;
+            },
+            |b| {
+                b.activate();
+                b.rt.send(Msg::Form(Subject::ClearData));
+            },
+        ),
+        (
+            "tabsearch-dark",
+            1.0,
+            |_| {},
+            |b| {
+                b.activate();
+                b.rt.with(|app, cx| app.open_tab_search(cx));
+            },
+        ),
+        (
+            "tabsearch-light-compact",
+            1.0,
+            |v| {
+                v.settings.theme = Theme::Light;
+                v.settings.layout = Layout::Right;
+                v.settings.compact = true;
+            },
+            |b| {
+                b.activate();
+                b.rt.with(|app, cx| app.open_tab_search(cx));
+                b.settle();
+                b.write("e");
+            },
+        ),
+        (
+            "shield",
+            1.0,
+            |_| {},
+            |b| {
+                b.activate();
+                b.click(Id::new("shield"));
+            },
+        ),
+        (
+            "shield-light-left",
+            1.0,
+            |v| {
+                v.settings.theme = Theme::Light;
+                v.settings.layout = Layout::Left;
+                v.tabs[3].unprotected = true;
+            },
+            |b| {
+                b.activate();
+                b.click(Id::new("shield"));
+            },
+        ),
+        (
+            "downloads-dark",
+            1.0,
+            |v| open(v, Page::Downloads, "Downloads"),
+            still,
+        ),
+        (
+            "downloads-light-compact",
+            1.0,
+            |v| {
+                open(v, Page::Downloads, "Downloads");
+                v.settings.theme = Theme::Light;
+                v.settings.layout = Layout::Right;
+                v.settings.compact = true;
+            },
+            still,
+        ),
+        (
+            "settings-privacy",
+            1.0,
+            |v| open(v, Page::Settings, "Settings"),
+            |b| b.click(Id::new("section").with(Id::new("Privacy").0)),
         ),
     ];
     for (name, scale, change, act) in shots {

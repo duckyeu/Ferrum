@@ -1,22 +1,27 @@
 //! A small window with text fields and one action, for everything the user names or
 //! types in: bookmarks, search engines, shortcuts and tab groups.
 use crate::app::{Msg, Shell};
-use crate::theme::{BODY, HEADING, SMALL};
+use crate::theme::{BODY, HEADING, SMALL, radius};
 use crate::widgets::{View, button, field_style, switch};
-use ferrum_contract::{Bookmark, ClearData, Command, Group, GroupColor, Link, TabId};
+use ferrum_contract::{
+    Bookmark, BrowserProfile, ClearData, Command, Group, GroupColor, Link, TabId,
+};
 use ferrum_core::bangs;
 use ferrum_core::navigation::{Intent, understand};
 use ferrum_core::privacy::dns_server;
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
+use ferrum_ui::color::Color;
 use ferrum_ui::editor::Editor;
 use ferrum_ui::element::{Cursor, Place};
-use ferrum_ui::geom::{Edges, rect};
-use ferrum_ui::layout::{FILL, Justify};
+use ferrum_ui::geom::{Edges, point, rect};
+use ferrum_ui::layout::{Align, FILL, Justify, Y};
 use ferrum_ui::runtime::{Cx, Key, vk};
 use ferrum_ui::scene::Side;
+use std::sync::Arc;
 
 pub const FORM: Id = Id::new("form");
+const FILE: Id = FORM.with(3);
 
 /// Edits the selected bookmark, as it renames files elsewhere in Windows.
 pub const F2: u32 = 0x71;
@@ -29,8 +34,14 @@ fn choice(index: usize) -> Id {
     FORM.with(index as u64 + 50)
 }
 
+fn source(index: usize) -> Id {
+    FORM.with(index as u64 + 100)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Subject {
+    /// The other browsers on this computer and the selected one.
+    Import(Arc<[BrowserProfile]>, usize),
     /// The bookmark as it is now.
     Bookmark(Bookmark),
     ClearData,
@@ -88,6 +99,24 @@ impl Form {
                 add("Name", "form.name", &link.title);
                 add("Address", "form.address", &link.url);
             }
+            Subject::Import(found, _) => {
+                if !found.is_empty() {
+                    choices.extend(
+                        [
+                            ("Bookmarks", "With the folder each one is in."),
+                            (
+                                "History",
+                                "The last visit of each page. Needs the browser closed.",
+                            ),
+                        ]
+                        .map(|(label, detail)| Choice {
+                            label,
+                            detail,
+                            on: false,
+                        }),
+                    );
+                }
+            }
             Subject::ClearData => {
                 choices.extend(
                     [
@@ -118,12 +147,22 @@ impl Form {
         match self.subject {
             Subject::Bookmark(_) => "Edit bookmark",
             Subject::ClearData => "Clear browsing data",
+            Subject::Import(..) => "Import from another browser",
             Subject::Search(_) => "Your search engine",
             Subject::Group(None, _) => "Name and colour",
             Subject::Group(Some(_), _) => "New group",
             Subject::Shortcut(None) => "Add shortcut",
             Subject::Shortcut(Some(_)) => "Edit shortcut",
             Subject::Dns(_) => "Your DNS server",
+        }
+    }
+
+    pub fn choose_source(&mut self, index: usize) {
+        if let Subject::Import(found, now) = &mut self.subject
+            && index < found.len()
+        {
+            *now = index;
+            self.problem = None;
         }
     }
 
@@ -139,6 +178,13 @@ impl Form {
                 "Open the search page of a site, search for a word and copy the address. \
                  Put %s in the place of the word."
             }
+            Subject::Import(ref found, _) if found.is_empty() => {
+                "Ferrum found no other browser on this computer. Most browsers can export \
+                 their bookmarks as a file."
+            }
+            Subject::Import(..) => {
+                "Ferrum reads only what you choose. Passwords and cookies stay where they are."
+            }
             _ => "",
         }
     }
@@ -146,6 +192,7 @@ impl Form {
     fn action(&self) -> &'static str {
         match self.subject {
             Subject::ClearData => "Clear",
+            Subject::Import(..) => "Import",
             _ => "Save",
         }
     }
@@ -189,6 +236,23 @@ impl Form {
                     },
                 })
             }
+            Subject::Import(found, index) => {
+                let Some(browser) = found.get(*index) else {
+                    return Err("There is nothing to import from.");
+                };
+                let (bookmarks, history) = (self.choices[0].on, self.choices[1].on);
+                if !bookmarks && !history {
+                    return Err("Choose what to import.");
+                }
+                if (bookmarks && !browser.bookmarks) || (history && !browser.history) {
+                    return Err("This browser does not have everything you chose.");
+                }
+                Ok(Command::ImportFrom {
+                    browser: *index,
+                    bookmarks,
+                    history,
+                })
+            }
             Subject::ClearData => {
                 let on = |i: usize| self.choices[i].on;
                 let what = ClearData {
@@ -210,6 +274,8 @@ impl Shell {
         let first = if let Some((_, _, editor)) = form.fields.first_mut() {
             editor.select_all();
             field(0)
+        } else if matches!(&form.subject, Subject::Import(found, _) if found.is_empty()) {
+            FILE
         } else {
             // Nothing happens by accident: the first key press only changes a choice.
             choice(0)
@@ -277,7 +343,7 @@ impl Shell {
         ui.layer(FORM, place, |ui| {
             ui.column()
                 .w(width)
-                .radius(10.0)
+                .radius(radius::SURFACE)
                 .fill(c.raised)
                 .border(1.0, c.line)
                 .shadow(c.popup_shadow())
@@ -301,7 +367,7 @@ impl Shell {
                                 .id(id.with(1))
                                 .h(32.0)
                                 .w(FILL)
-                                .radius(6.0)
+                                .radius(radius::CONTROL)
                                 .fill(c.field)
                                 .border(
                                     if focused { 1.5 } else { 1.0 },
@@ -321,6 +387,9 @@ impl Shell {
                     }
                     if let Subject::Group(_, group) = &form.subject {
                         self.swatches(ui, group.color);
+                    }
+                    if let Subject::Import(found, now) = &form.subject {
+                        self.sources(ui, found, *now);
                     }
                     for (i, item) in form.choices.iter().enumerate() {
                         ui.row().min_h(40.0).gap(14.0).children(|ui| {
@@ -346,10 +415,72 @@ impl Shell {
                         .justify(Justify::End)
                         .children(|ui| {
                             let end = Msg::EndForm;
+                            let mut nothing = false;
+                            if let Subject::Import(found, _) = &form.subject {
+                                nothing = found.is_empty();
+                                button(ui, &c, FILE, "From a file…", nothing, Msg::ImportFile);
+                                ui.spacer().done();
+                            }
                             button(ui, &c, FORM.with(1), "Cancel", false, end(false));
-                            button(ui, &c, FORM.with(2), form.action(), true, end(true));
+                            if !nothing {
+                                button(ui, &c, FORM.with(2), form.action(), true, end(true));
+                            }
                         });
                 });
         });
+        ui.ease_layer(point(0.0, 10.0));
+    }
+
+    fn sources(&self, ui: &mut View, found: &[BrowserProfile], now: usize) {
+        let c = self.c;
+        // A computer with many profiles still leaves room for the buttons.
+        let height = (found.len() as f32 * 34.0).min(204.0);
+        ui.column()
+            .id(FORM.with(4))
+            .h(height)
+            .scroll_y()
+            .arrows(Y)
+            .a11y(|a| {
+                a.role = Role::RadioGroup;
+                a.label = Some("Browser".into());
+                a.count = Some(found.len());
+            })
+            .children(|ui| {
+                for (i, browser) in found.iter().enumerate() {
+                    let id = source(i);
+                    let on = i == now;
+                    let rest = if on { c.hover } else { Color::CLEAR };
+                    let fill = ui.tint(id, rest, c.hover, c.press);
+                    ui.row()
+                        .id(id)
+                        .h(34.0)
+                        .radius(radius::ROW)
+                        .fill(fill)
+                        .pad(Edges::xy(10.0, 0.0))
+                        .gap(10.0)
+                        .align(Align::Center)
+                        .on_click(Msg::Source(i))
+                        .stop(on)
+                        .ring(-1.0)
+                        .a11y(|a| {
+                            a.role = Role::RadioButton;
+                            a.label = Some(browser.name.to_string().into());
+                            a.toggled = Some(on);
+                            a.index = Some(i);
+                        })
+                        .children(|ui| {
+                            let dot = if on { c.accent } else { Color::CLEAR };
+                            let edge = if on { c.accent } else { c.outline };
+                            ui.stack()
+                                .size(14.0, 14.0)
+                                .radius(7.0)
+                                .border(1.5, edge)
+                                .children(|ui| {
+                                    ui.row().size(6.0, 6.0).radius(3.0).fill(dot).done();
+                                });
+                            ui.text(&browser.name, BODY, c.text).w(FILL).done();
+                        });
+                }
+            });
     }
 }

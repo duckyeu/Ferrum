@@ -17,10 +17,10 @@ use crate::{
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Answer, Bookmark, ClearData, ClosedTab, Command, Cost, DAY, Download, DownloadAction,
-    DownloadId, FindState, Freed, Group, History, Icon, Layout, Lifecycle, Link, Page, PageAction,
-    PageVisit, Panel, Permission, Reason, SearchEngine, SecureDns, Security, Settings, Snapshot,
-    Tab, TabId,
+    Answer, Bookmark, BrowserProfile, ClearData, ClosedTab, Command, Cost, DAY, Download,
+    DownloadAction, DownloadId, FindState, Freed, Group, History, Icon, Layout, Lifecycle, Link,
+    Page, PageAction, PageVisit, Panel, Permission, Reason, SearchEngine, SecureDns, Security,
+    Settings, Snapshot, Tab, TabId,
 };
 mod asks;
 
@@ -69,6 +69,12 @@ pub enum Effect {
     ToggleTools,
     CloseWindow,
     FreeMemory,
+    FindBrowsers,
+    ImportFrom {
+        browser: usize,
+        bookmarks: bool,
+        history: bool,
+    },
     ImportBookmarks,
     ExportBookmarks,
     Show(Panel),
@@ -885,6 +891,8 @@ impl Tabs {
             is(tab.is_some_and(|t| t.pinned), Reason::Pinned),
             is(listed, Reason::Excluded),
             is(tab.is_none_or(|t| t.loading), Reason::Loading),
+            is(tab.is_some_and(|t| t.audible), Reason::Audio),
+            is(tab.is_some_and(|t| t.capturing), Reason::Capture),
             is(tab.is_some_and(|t| t.question.is_some()), Reason::Question),
             is(tab.is_some_and(|t| t.transfers > 0), Reason::Transfer),
             is(self.recovery_url(id).is_none(), Reason::Unrepeatable),
@@ -1083,6 +1091,25 @@ impl Tabs {
             self.set_bookmarks(list);
         }
         self.set_status(text);
+    }
+
+    pub fn set_browsers(&mut self, found: Vec<BrowserProfile>) {
+        self.view.browsers = found.into();
+    }
+
+    /// Takes over lists that were merged with the present ones.
+    pub fn merged(&mut self, bookmarks: Option<Vec<Bookmark>>, history: Option<History>) {
+        if self.view.private {
+            return;
+        }
+        if let Some(list) = bookmarks {
+            self.set_bookmarks(list);
+        }
+        if let Some(list) = history {
+            self.view.history = list;
+            self.dirty = true;
+        }
+        self.refresh_sites();
     }
 
     fn forget(&mut self, gone: impl Fn(&PageVisit) -> bool) {
@@ -1342,6 +1369,26 @@ impl Tabs {
                 self.forget(|v| v.day() == day && *v.url == *url);
             }
             EditBookmark { url, to } => self.edit_bookmark(&url, to),
+            FindBrowsers if !self.view.private => return Effect::FindBrowsers,
+            FindBrowsers => {}
+            ImportFrom {
+                browser,
+                bookmarks,
+                history,
+            } => {
+                let found = self.view.browsers.get(browser);
+                if let Some(found) = found.filter(|_| !self.view.private) {
+                    let (bookmarks, history) =
+                        (bookmarks && found.bookmarks, history && found.history);
+                    if bookmarks || history {
+                        return Effect::ImportFrom {
+                            browser,
+                            bookmarks,
+                            history,
+                        };
+                    }
+                }
+            }
             ImportBookmarks => return Effect::ImportBookmarks,
             ExportBookmarks => return Effect::ExportBookmarks,
             RemoveDay(day) => self.forget(|v| v.day() == day),
