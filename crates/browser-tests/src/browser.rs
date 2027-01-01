@@ -387,18 +387,24 @@ impl Browser {
         (browser, at)
     }
 
-    /// Milliseconds from Ctrl and a digit until another page window is the visible one.
+    /// Milliseconds from Ctrl and a digit until another page window is the visible one, and
+    /// until the page itself was `seen` to draw.
     #[track_caller]
-    pub fn switch_timed(&self, digit: u16) -> f64 {
+    pub fn switch_timed(&self, digit: u16, seen: impl Fn() -> bool) -> (f64, Option<f64>) {
         let before = self.page_window("CefBrowserWindow", true);
-        let mut took = 0.0;
+        let mut took = (0.0, None);
         let begin = Instant::now();
+        let elapsed = || begin.elapsed().as_secs_f64() * 1000.0;
         self.key_then(VIRTUAL_KEY(VK_0.0 + digit), CTRL, || {
             quickly("the other page", || {
                 let now = self.page_window("CefBrowserWindow", true);
                 now.is_some() && now != before
             });
-            took = begin.elapsed().as_secs_f64() * 1000.0;
+            took.0 = elapsed();
+            while took.1.is_none() && elapsed() < 400.0 {
+                took.1 = seen().then(elapsed);
+                std::thread::sleep(Duration::from_millis(1));
+            }
         });
         took
     }
@@ -414,10 +420,13 @@ impl Browser {
         for unit in address.encode_utf16() {
             post(self.window, WM_CHAR, unit.into(), 1);
         }
+        let mut took = 0.0;
         let begin = Instant::now();
-        self.key(VK_RETURN, PLAIN);
-        quickly(title, || self.title().starts_with(title));
-        begin.elapsed().as_secs_f64() * 1000.0
+        self.key_then(VK_RETURN, PLAIN, || {
+            quickly(title, || self.title().starts_with(title));
+            took = begin.elapsed().as_secs_f64() * 1000.0;
+        });
+        took
     }
 
     pub fn id(&self) -> u32 {
@@ -678,6 +687,19 @@ impl Browser {
         self.press(&self.need_named(name), Mouse::Left);
     }
 
+    /// Turns a switch on or off. Its label has the same name.
+    #[track_caller]
+    pub fn flip(&self, name: &str) {
+        let is = |e: &Element| e.name == name && e.is_on().is_ok();
+        let switch = self.need_where(&format!("switch '{name}'"), is);
+        let before = switch.is_on().ok();
+        self.press(&switch, Mouse::Left);
+        wait("a different state of the switch", || {
+            let now = self.elements().into_iter().find(is);
+            now.is_some_and(|e| e.is_on().ok() != before)
+        });
+    }
+
     #[track_caller]
     pub fn click_switch(&self, name: &str) {
         let what = format!("switch '{name}'");
@@ -751,9 +773,7 @@ impl Browser {
     /// A key goes to whatever has the keyboard, as real ones do. Modifiers are shared
     /// with the browser's thread while this thread is attached to its input.
     pub fn key(&self, code: VIRTUAL_KEY, mods: Mods) {
-        self.key_then(code, mods, || {
-            std::thread::sleep(Duration::from_millis(120));
-        });
+        self.key_then(code, mods, || ());
     }
 
     /// Modifiers are held until `then` returns.

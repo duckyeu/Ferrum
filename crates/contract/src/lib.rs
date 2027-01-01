@@ -5,12 +5,16 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod downloads;
+mod groups;
 mod library;
 mod page;
+mod privacy;
 mod shortcuts;
 pub use downloads::{Download, DownloadAction, DownloadId, DownloadState};
+pub use groups::*;
 pub use library::*;
 pub use page::{Media, PageAction, PageMenu};
+pub use privacy::*;
 pub use shortcuts::shortcut;
 
 pub type CommandSink = Arc<dyn Fn(Command) + Send + Sync>;
@@ -68,6 +72,8 @@ pub enum SearchEngine {
     DuckDuckGo,
     Google,
     Bing,
+    /// Uses `Snapshot::search_template`.
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -98,6 +104,14 @@ pub struct Settings {
     pub restore_session: bool,
     pub memory: MemoryProfile,
     pub hardware_acceleration: bool,
+    pub clear_on_exit: ClearData,
+    /// Typed addresses use an encrypted connection first.
+    pub https_first: bool,
+    pub block_third_party_cookies: bool,
+    pub block_trackers: bool,
+    /// Tells sites not to sell or share data. Chromium reads this when it starts.
+    pub privacy_signal: bool,
+    pub secure_dns: SecureDns,
     /// Asks for a folder and a name before each download.
     pub ask_download: bool,
 }
@@ -116,6 +130,12 @@ impl Default for Settings {
             restore_session: true,
             memory: MemoryProfile::default(),
             hardware_acceleration: true,
+            clear_on_exit: ClearData::default(),
+            https_first: true,
+            block_third_party_cookies: true,
+            block_trackers: true,
+            privacy_signal: true,
+            secure_dns: SecureDns::default(),
             ask_download: false,
         }
     }
@@ -252,6 +272,13 @@ pub struct Tab {
     pub cost: Cost,
     /// The first known reason why this background page does not rest.
     pub kept: Option<Reason>,
+    /// The address was upgraded, and the site may still work without encryption.
+    pub offer_http: bool,
+    /// Requests to trackers that this page was refused.
+    pub blocked: u32,
+    /// The user turned the protection off for this site.
+    pub unprotected: bool,
+    pub group: Option<GroupId>,
     /// Downloads that this page started and that still run.
     pub transfers: u32,
     /// The page fills the screen, for example with a video.
@@ -303,10 +330,19 @@ pub struct Snapshot {
     pub profile: String,
     pub private: bool,
     pub can_reopen: bool,
+    pub groups: Arc<[Group]>,
+    /// Closed tabs that can be opened again, newest first.
+    pub closed: Arc<[ClosedTab]>,
+    /// Address of the user's own search engine with `%s` for the words, or nothing.
+    pub search_template: Arc<str>,
+    /// What a new tab page offers. Only kept up to date while one is shown.
+    pub sites: Arc<[Site]>,
     pub bookmarks: Arc<[Bookmark]>,
     pub history: History,
     /// Number of the current day at this place, for names such as "Today".
     pub today: i64,
+    /// Address of the user's own DNS server, or nothing.
+    pub dns_template: Arc<str>,
     pub metrics: Metrics,
     pub status: Option<String>,
     /// Temporary link preview for the active page. Must not change viewport bounds.
@@ -414,4 +450,41 @@ pub enum Command {
     /// Both ask for a file first.
     ImportBookmarks,
     ExportBookmarks,
+    /// Opens something of the shell from a shortcut or a menu.
+    Show(Panel),
+    Clear(ClearData),
+    /// What the site of the selected tab stores.
+    ClearSite,
+    /// Opens the failed page of the selected tab without encryption.
+    UseHttp,
+    /// Turns the protection on or off for the site of the selected tab.
+    ToggleProtection,
+    /// Uses this DNS server from now on.
+    SetDns(String),
+    ReopenClosed(u64),
+    /// Uses this search engine from now on. The address has `%s` for the words.
+    SetSearch(String),
+    /// Keeps a shortcut on the new tab page, or replaces the one with the first address.
+    PinSite {
+        old: Option<String>,
+        site: Link,
+    },
+    UnpinSite(String),
+    /// Starts a group with this tab.
+    NewGroup {
+        tab: TabId,
+        name: String,
+        color: GroupColor,
+    },
+    /// Puts a tab into a group, or takes it out of its own.
+    SetGroup(TabId, Option<GroupId>),
+    /// Changes name, colour or whether it is collapsed.
+    EditGroup(Group),
+    /// Moves a whole group past its neighbour.
+    MoveGroup {
+        id: GroupId,
+        forward: bool,
+    },
+    /// The tabs stay.
+    Ungroup(GroupId),
 }

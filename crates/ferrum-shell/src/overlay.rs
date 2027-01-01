@@ -147,6 +147,7 @@ impl Shell {
         self.menu_layer(ui);
         self.dialog_layer(ui);
         self.form_layer(ui);
+        self.tab_search_layer(ui);
         self.hint(ui);
     }
 

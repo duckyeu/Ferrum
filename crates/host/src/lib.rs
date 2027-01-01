@@ -7,6 +7,7 @@ mod client;
 mod clock;
 mod context;
 mod downloads;
+mod erase;
 mod events;
 mod files;
 mod folders;
@@ -14,8 +15,10 @@ mod icons;
 mod launch;
 mod monitor;
 mod page;
+mod prefs;
 mod probe;
 mod renderer;
+mod shield;
 mod tools;
 mod web;
 
@@ -84,6 +87,16 @@ pub unsafe extern "C" fn RunWinMain(
             return refuse(&error);
         }
     };
+    let clear = launch.tabs.snapshot().settings.clear_on_exit;
+    let root = launch.root.clone();
+    if launch.profile.is_some() {
+        // The last session may have ended before it could do this.
+        if erase::finish(&root, clear).is_err() {
+            launch
+                .tabs
+                .set_status("Ferrum could not clear all browsing data of the last session.");
+        }
+    }
     let settings = Settings {
         command_line_args_disabled: 1,
         root_cache_path: CefString::from(launch.root.to_string_lossy().as_ref()),
@@ -95,32 +108,54 @@ pub unsafe extern "C" fn RunWinMain(
     launch.tabs.set_clock(clock::local);
     if let Some(profile) = &mut launch.profile {
         match profile.history() {
+            Ok(_) if clear.history => {
+                launch.tabs.dispatch(ferrum_contract::Command::ClearHistory);
+            }
             Ok(history) => launch.tabs.set_history(history),
             Err(error) => return refuse(&error),
         }
     }
-    let mut app = bootstrap::Policies::new(launch.tabs.snapshot().settings.hardware_acceleration);
+    let mut app = {
+        let settings = launch.tabs.snapshot().settings;
+        bootstrap::Policies::new(settings.hardware_acceleration, settings.privacy_signal)
+    };
+    let kept = launch.profile.is_some();
+    let mut clear = clear;
     // The window appears first, because Chromium needs longer than everything else.
     let window = if launch.probe {
         None
     } else {
-        match application::open(start, launch.tabs, launch.profile) {
+        match application::open(start, launch.tabs, launch.profile, root.clone()) {
             Ok(window) => Some(window),
             Err(_) => return 6,
         }
     };
-    if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) == 0 {
-        window.map(application::abandon);
-        return 3;
+    let failed = if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) == 0 {
+        3
+    } else if !prefs::start() {
+        shutdown();
+        7
+    } else {
+        0
+    };
+    if failed != 0 {
+        if let Some(window) = window {
+            application::abandon(window);
+        }
+        return failed;
     }
     let outcome = match window {
         None => probe::run(),
         Some(window) => {
-            application::run(window, launch.address);
+            clear = application::run(window, launch.address);
             0
         }
     };
     shutdown();
+    if kept {
+        // What fails now is tried again at the next start.
+        let _ = erase::finish(&root, clear);
+    }
     if let Some(root) = launch.ephemeral
         && root.close().is_err()
     {

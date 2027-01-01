@@ -767,7 +767,7 @@ impl<A: App> Runtime<A> {
                 editor.cut()
             }
             vk::DELETE => editor.delete(false, unit),
-            A if command => {
+            A if command && !key.shift => {
                 editor.select_all();
                 Outcome::Moved
             }

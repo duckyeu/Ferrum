@@ -72,3 +72,19 @@ mod tests {
         }
     }
 }
+
+/// A tab that was closed in this window.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClosedTab {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+}
+
+/// A site on the new tab page.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Site {
+    pub title: String,
+    pub url: String,
+    pub pinned: bool,
+}

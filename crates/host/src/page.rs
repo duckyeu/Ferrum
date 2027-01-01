@@ -88,7 +88,8 @@ impl Agent {
         }
         let mut params = dictionary_value_create()?;
         fill(&params);
-        self.last += 1;
+        // Clearing data of sites talks to the same agent and counts from 7000.
+        self.last = self.last % 6999 + 1;
         let method = CefString::from(method);
         let id = host.execute_dev_tools_method(self.last, Some(&method), Some(&mut params));
         (id != 0).then_some(id)

@@ -43,6 +43,11 @@ impl Shell {
                         .as_deref()
                         .unwrap_or("This page could not be loaded.");
                     ui.paragraph(text, LARGE, c.soft).done();
+                    if tab.offer_http {
+                        let text = "Ferrum asked for an encrypted connection. Without one, others \
+                                    in the network can read and change what this site sends you.";
+                        ui.paragraph(text, BODY, c.soft).done();
+                    }
                     if !tab.url.is_empty() {
                         ui.paragraph(readable(&tab.url).0, SMALL, c.faint).done();
                     }
@@ -59,6 +64,16 @@ impl Shell {
                                     "Try again",
                                     true,
                                     Msg::Do(Command::Reload),
+                                );
+                            }
+                            if tab.offer_http {
+                                button(
+                                    ui,
+                                    &c,
+                                    Id::new("error.http"),
+                                    "Open without encryption",
+                                    false,
+                                    Msg::Do(Command::UseHttp),
                                 );
                             }
                             if tab.can_go_back {

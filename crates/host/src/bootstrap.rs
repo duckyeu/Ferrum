@@ -36,6 +36,7 @@ pub(crate) unsafe fn matches_runtime(version: *const c_void) -> bool {
 wrap_app! {
     pub(crate) struct Policies {
         hardware_acceleration: bool,
+        privacy_signal: bool,
     }
 
     impl App {
@@ -53,6 +54,16 @@ wrap_app! {
                     // their own. Nothing in Ferrum uses them.
                     "disable-component-extensions-with-background-pages"] {
                     cmd.append_switch(Some(&CefString::from(flag)));
+                }
+                if self.privacy_signal {
+                    // Chromium has no preference for this in the pinned version.
+                    let name = CefString::from("enable-features");
+                    let mut list = CefString::from(&cmd.switch_value(Some(&name))).to_string();
+                    for feature in ["GlobalPrivacyControl", "GlobalPrivacyControlApi", "GlobalPrivacyControlForce"] {
+                        if !list.is_empty() { list.push(','); }
+                        list.push_str(feature);
+                    }
+                    cmd.append_switch_with_value(Some(&name), Some(&CefString::from(list.as_str())));
                 }
                 if !self.hardware_acceleration {
                     cmd.append_switch(Some(&CefString::from("disable-gpu")));

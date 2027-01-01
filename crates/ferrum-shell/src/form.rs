@@ -2,9 +2,11 @@
 //! types in: bookmarks, search engines, shortcuts and tab groups.
 use crate::app::{Msg, Shell};
 use crate::theme::{BODY, HEADING, SMALL};
-use crate::widgets::{View, button, field_style};
-use ferrum_contract::{Bookmark, Command};
+use crate::widgets::{View, button, field_style, switch};
+use ferrum_contract::{Bookmark, ClearData, Command, Group, GroupColor, Link, TabId};
+use ferrum_core::bangs;
 use ferrum_core::navigation::{Intent, understand};
+use ferrum_core::privacy::dns_server;
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
 use ferrum_ui::editor::Editor;
@@ -23,15 +25,35 @@ fn field(index: usize) -> Id {
     FORM.with(index as u64 + 10)
 }
 
+fn choice(index: usize) -> Id {
+    FORM.with(index as u64 + 50)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Subject {
     /// The bookmark as it is now.
     Bookmark(Bookmark),
+    ClearData,
+    /// The present address of the user's own DNS server.
+    Dns(String),
+    /// The present address of the user's own search engine.
+    Search(String),
+    /// A shortcut on the new tab page that is changed, or a new one.
+    Shortcut(Option<Link>),
+    /// A group, or a new one that starts with a tab.
+    Group(Option<TabId>, Group),
+}
+
+pub struct Choice {
+    label: &'static str,
+    detail: &'static str,
+    on: bool,
 }
 
 pub struct Form {
     subject: Subject,
     fields: Vec<(&'static str, &'static str, Editor)>,
+    choices: Vec<Choice>,
     problem: Option<&'static str>,
 }
 
@@ -46,6 +68,7 @@ fn address(text: &str) -> Option<String> {
 impl Form {
     fn new(subject: Subject) -> Self {
         let mut fields = Vec::new();
+        let mut choices = Vec::new();
         let mut add = |label, automation, text: &str| {
             let mut editor = Editor::default();
             editor.set(text);
@@ -57,10 +80,36 @@ impl Form {
                 add("Address", "form.address", &b.url);
                 add("Folder", "form.folder", &b.folder);
             }
+            Subject::Dns(server) => add("Address", "form.address", server),
+            Subject::Group(_, group) => add("Name", "form.name", &group.name),
+            Subject::Search(template) => add("Address", "form.address", template),
+            Subject::Shortcut(link) => {
+                let link = link.clone().unwrap_or_default();
+                add("Name", "form.name", &link.title);
+                add("Address", "form.address", &link.url);
+            }
+            Subject::ClearData => {
+                choices.extend(
+                    [
+                        ("History", "Visited pages and recently closed tabs."),
+                        (
+                            "Cookies and site data",
+                            "Signs you out of most sites. Open pages can store new data.",
+                        ),
+                        ("Cached files", "Pages load more slowly the next time."),
+                    ]
+                    .map(|(label, detail)| Choice {
+                        label,
+                        detail,
+                        on: true,
+                    }),
+                );
+            }
         }
         Self {
             subject,
             fields,
+            choices,
             problem: None,
         }
     }
@@ -68,6 +117,36 @@ impl Form {
     fn title(&self) -> &'static str {
         match self.subject {
             Subject::Bookmark(_) => "Edit bookmark",
+            Subject::ClearData => "Clear browsing data",
+            Subject::Search(_) => "Your search engine",
+            Subject::Group(None, _) => "Name and colour",
+            Subject::Group(Some(_), _) => "New group",
+            Subject::Shortcut(None) => "Add shortcut",
+            Subject::Shortcut(Some(_)) => "Edit shortcut",
+            Subject::Dns(_) => "Your DNS server",
+        }
+    }
+
+    pub fn paint(&mut self, color: GroupColor) {
+        if let Subject::Group(_, group) = &mut self.subject {
+            group.color = color;
+        }
+    }
+
+    fn note(&self) -> &'static str {
+        match self.subject {
+            Subject::Search(_) => {
+                "Open the search page of a site, search for a word and copy the address. \
+                 Put %s in the place of the word."
+            }
+            _ => "",
+        }
+    }
+
+    fn action(&self) -> &'static str {
+        match self.subject {
+            Subject::ClearData => "Clear",
+            _ => "Save",
         }
     }
 
@@ -85,6 +164,42 @@ impl Form {
                     folder: self.text(2).into(),
                 },
             }),
+            Subject::Dns(_) => dns_server(self.text(0))
+                .map(Command::SetDns)
+                .ok_or("Enter an address that starts with https."),
+            Subject::Group(Some(tab), group) => Ok(Command::NewGroup {
+                tab: *tab,
+                name: self.text(0).into(),
+                color: group.color,
+            }),
+            Subject::Group(None, group) => Ok(Command::EditGroup(Group {
+                name: self.text(0).into(),
+                ..group.clone()
+            })),
+            Subject::Search(_) => bangs::custom(self.text(0))
+                .map(Command::SetSearch)
+                .ok_or("Enter a web address with %s behind the name of the server."),
+            Subject::Shortcut(old) => {
+                let url = address(self.text(1)).ok_or("Enter a web address.")?;
+                Ok(Command::PinSite {
+                    old: old.as_ref().map(|l| l.url.clone()),
+                    site: Link {
+                        title: self.text(0).into(),
+                        url,
+                    },
+                })
+            }
+            Subject::ClearData => {
+                let on = |i: usize| self.choices[i].on;
+                let what = ClearData {
+                    history: on(0),
+                    cookies: on(1),
+                    cache: on(2),
+                };
+                what.any()
+                    .then_some(Command::Clear(what))
+                    .ok_or("Choose what to clear.")
+            }
         }
     }
 }
@@ -92,10 +207,25 @@ impl Form {
 impl Shell {
     pub fn open_form(&mut self, subject: Subject, cx: &mut Cx<Msg>) {
         let mut form = Form::new(subject);
-        form.fields[0].2.select_all();
+        let first = if let Some((_, _, editor)) = form.fields.first_mut() {
+            editor.select_all();
+            field(0)
+        } else {
+            // Nothing happens by accident: the first key press only changes a choice.
+            choice(0)
+        };
         self.form = Some(form);
         self.address.close();
-        cx.focus(field(0));
+        cx.focus(first);
+    }
+
+    pub fn check(&mut self, index: usize) {
+        if let Some(form) = &mut self.form
+            && let Some(choice) = form.choices.get_mut(index)
+        {
+            choice.on ^= true;
+            form.problem = None;
+        }
     }
 
     /// Carries out the form, or closes it without a change.
@@ -159,6 +289,9 @@ impl Shell {
                 })
                 .children(|ui| {
                     ui.text(form.title(), HEADING, c.text).done();
+                    if !form.note().is_empty() {
+                        ui.paragraph(form.note(), BODY, c.soft).done();
+                    }
                     for (i, (label, automation, editor)) in form.fields.iter().enumerate() {
                         let id = field(i);
                         let focused = ui.focused(id) && ui.active();
@@ -186,6 +319,19 @@ impl Shell {
                                 });
                         });
                     }
+                    if let Subject::Group(_, group) = &form.subject {
+                        self.swatches(ui, group.color);
+                    }
+                    for (i, item) in form.choices.iter().enumerate() {
+                        ui.row().min_h(40.0).gap(14.0).children(|ui| {
+                            ui.column().w(FILL).gap(1.0).children(|ui| {
+                                ui.text(item.label, BODY, c.text).done();
+                                ui.paragraph(item.detail, SMALL, c.soft).done();
+                            });
+                            let check = Msg::Check(i);
+                            switch(ui, &c, choice(i), item.label, item.on, check);
+                        });
+                    }
                     if let Some(problem) = form.problem {
                         ui.text(problem, SMALL, c.warn)
                             .a11y(|a| {
@@ -201,7 +347,7 @@ impl Shell {
                         .children(|ui| {
                             let end = Msg::EndForm;
                             button(ui, &c, FORM.with(1), "Cancel", false, end(false));
-                            button(ui, &c, FORM.with(2), "Save", true, end(true));
+                            button(ui, &c, FORM.with(2), form.action(), true, end(true));
                         });
                 });
         });

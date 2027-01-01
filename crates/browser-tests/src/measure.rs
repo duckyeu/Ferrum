@@ -4,7 +4,7 @@ use crate::browser::{Browser, CTRL, wait};
 use crate::site::Site;
 use crate::{Case, Test, process};
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_T;
 
 pub const ALL: &[Case] = &[
@@ -102,16 +102,10 @@ fn pages(test: &Test) {
             kinds.entry(kind(id)).or_default().push(bytes);
         }
         for (digit, site) in (1..=8).zip(&sites) {
-            let begin = Instant::now();
-            switched.push(b.switch_timed(digit));
-            let seen = begin + Duration::from_millis(400);
             // The page asks for this address after its second frame.
-            while site.count("/seen") <= round && Instant::now() < seen {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            if site.count("/seen") > round {
-                painted.push(begin.elapsed().as_secs_f64() * 1000.0);
-            }
+            let (shown, drawn) = b.switch_timed(digit, || site.count("/seen") > round);
+            switched.push(shown);
+            painted.extend(drawn);
         }
         b.stop();
     }

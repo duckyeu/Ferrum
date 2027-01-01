@@ -6,13 +6,16 @@
 mod app;
 mod filter;
 mod form;
+mod groups;
 mod menu;
 mod omnibox;
 mod overlay;
 mod page_menu;
 mod pages;
+mod shield;
 mod sidebar;
 mod tabs;
+mod tabsearch;
 #[cfg(test)]
 mod tests;
 mod theme;

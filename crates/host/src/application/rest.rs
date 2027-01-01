@@ -107,7 +107,7 @@ impl Application {
 
     /// Keeps a page awake for a reason that Chromium or another part of Ferrum reports,
     /// such as a running download. Reasons of the tab itself come from `Tabs::reasons`.
-    pub(super) fn protect(&mut self, id: TabId, reason: Reason, on: bool) {
+    pub(super) fn hold(&mut self, id: TabId, reason: Reason, on: bool) {
         if let Some(life) = self.rest.lives.get_mut(&id) {
             life.held.set(reason, on);
             if reason == Reason::Audio && on {
@@ -136,7 +136,7 @@ impl Application {
     pub(super) fn title_changed(&mut self, id: TabId) {
         let hidden = self.rest.lives.get(&id).is_some_and(|l| l.hidden.is_some());
         if hidden && self.tabs.tab(id).is_some_and(|t| !t.loading) {
-            self.protect(id, Reason::News, true);
+            self.hold(id, Reason::News, true);
         }
     }
 
@@ -441,7 +441,7 @@ impl Application {
 
     /// The page asked to stay.
     pub(super) fn objected(&mut self, id: TabId) {
-        self.protect(id, Reason::Objected, true);
+        self.hold(id, Reason::Objected, true);
     }
 
     pub(super) fn went_to_sleep(&mut self) {

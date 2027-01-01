@@ -3,24 +3,31 @@ mod rest;
 use crate::{
     context::{Context, Wish},
     downloads::{Ask, Downloads, Transfer},
+    erase::{self, Clearing, Part, Report},
     events::{Event, Events, Key, Notice},
     files::{self, Outcome},
     monitor::{self, Monitor, Pace},
+    prefs::Prefs,
+    shield,
     tools::{self, Tools},
     web::{Closing, WebView},
 };
 use ferrum_contract::{
-    Command, DownloadAction, DownloadId, Layout, Lifecycle, Page, PageAction, Reading, Reason,
-    TabId,
+    ClearData, Command, DownloadAction, DownloadId, Layout, Lifecycle, Page, PageAction, Reading,
+    Reason, TabId,
 };
 use ferrum_core::{
-    navigation::{WebUrl, search_url},
+    bangs,
+    navigation::{WebUrl, origin},
     profile::{Profile, Writer},
     tabs::{Effect, Tabs},
 };
 use ferrum_shell::Window;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
@@ -43,10 +50,24 @@ pub struct Application {
     exited: bool,
     start: Instant,
     rest: rest::Rest,
+    /// Folder of Chromium in this profile.
+    root: PathBuf,
+    prefs: Prefs,
+    clearing: Option<Clearing>,
+    /// What to clear after Chromium has ended.
+    last: Rc<Cell<ClearData>>,
 }
 
+/// An empty page that only exists to reach the storage of Chromium.
+const CLEANER: TabId = TabId(0);
+
 /// Shows the window. Chromium need not be ready, and nothing here waits for it.
-pub fn open(start: Instant, tabs: Tabs, profile: Option<Profile>) -> io::Result<Application> {
+pub fn open(
+    start: Instant,
+    tabs: Tabs,
+    profile: Option<Profile>,
+    root: PathBuf,
+) -> io::Result<Application> {
     let bus = Events::default();
     let private = tabs.snapshot().private;
     let ui = bus.clone();
@@ -58,6 +79,7 @@ pub fn open(start: Instant, tabs: Tabs, profile: Option<Profile>) -> io::Result<
     let writer = profile
         .map(|p| p.writer(move || disk.send(Event::WriteFailed)))
         .transpose()?;
+    let last = Rc::new(Cell::new(ClearData::default()));
     let mut app = Application {
         bus: bus.clone(),
         tabs,
@@ -74,6 +96,10 @@ pub fn open(start: Instant, tabs: Tabs, profile: Option<Profile>) -> io::Result<
         exited: false,
         start,
         rest: rest::Rest::default(),
+        root,
+        prefs: Prefs::default(),
+        clearing: None,
+        last: last.clone(),
     };
     app.window.show();
     app.tabs.metrics_mut().startup_ms = Reading::Measured(monitor::elapsed(start));
@@ -81,8 +107,11 @@ pub fn open(start: Instant, tabs: Tabs, profile: Option<Profile>) -> io::Result<
 }
 
 /// Loads the first page and works until the window is closed.
-pub fn run(mut app: Application, address: Option<String>) {
+/// Returns what to clear once Chromium has ended.
+pub fn run(mut app: Application, address: Option<String>) -> ClearData {
     let bus = app.bus.clone();
+    let last = app.last.clone();
+    app.protect();
     if let Some(address) = address {
         let selected = app.tabs.active();
         if app
@@ -110,6 +139,7 @@ pub fn run(mut app: Application, address: Option<String>) {
         app.sync(true);
     }
     bus.run(move |event| app.handle(event));
+    last.get()
 }
 
 /// Chromium did not start.
@@ -140,6 +170,19 @@ impl Application {
             Event::Files(Outcome::Exported(Err(_))) => {
                 self.tabs
                     .set_status("The bookmarks could not be written there.");
+            }
+            Event::Cleared(report) => {
+                if report.part == Part::SiteData {
+                    erase::release();
+                    if let Some(view) = self.views.get_mut(&CLEANER) {
+                        view.request_close(Closing::Remove);
+                    }
+                }
+                let Some(text) = self.clearing.as_mut().and_then(|c| c.report(&report)) else {
+                    return;
+                };
+                self.clearing = None;
+                self.tabs.set_status(text);
             }
             Event::Metrics(metrics, processes) => {
                 let shown = |m: &ferrum_contract::Metrics| match m.private_bytes {
@@ -275,7 +318,11 @@ impl Application {
                 self.command(command);
                 return;
             }
-            Notice::Committed(visit) => self.tabs.committed(id, visit),
+            Notice::Committed(visit) => {
+                self.tabs.committed(id, visit);
+                let count = self.views.get(&id).map(|v| v.shield.count());
+                self.tabs.blocked(id, count.unwrap_or(0));
+            }
             Notice::Title(title) => {
                 self.tabs.title(id, &title);
                 self.title_changed(id);
@@ -320,6 +367,11 @@ impl Application {
                     self.came_back(id);
                 }
             }
+            Notice::OfferHttp => self.tabs.offer_http(id),
+            Notice::Blocked => {
+                let count = self.views.get(&id).map(|v| v.shield.count());
+                self.tabs.blocked(id, count.unwrap_or(0));
+            }
             Notice::Progress(value) => self.tabs.progress(id, value),
             Notice::Open(url, background) if selected => {
                 self.tabs.open_web(url, background);
@@ -333,8 +385,8 @@ impl Application {
                 return;
             }
             Notice::Failed(url, reason) => self.tabs.failed(id, url, reason),
-            Notice::Audible => return self.protect(id, Reason::Audio, true),
-            Notice::Capture(on) => return self.protect(id, Reason::Capture, on),
+            Notice::Audible => return self.hold(id, Reason::Audio, true),
+            Notice::Capture(on) => return self.hold(id, Reason::Capture, on),
             Notice::Typed => return self.typed(id),
             Notice::Sent => return self.attend(),
             Notice::Document => return self.new_document(id),
@@ -354,6 +406,7 @@ impl Application {
 
     fn command(&mut self, command: Command) {
         let effect = self.tabs.dispatch(command);
+        self.protect();
         let active = self.tabs.active();
         let view = self.views.get(&active);
         let mut focus = false;
@@ -449,6 +502,20 @@ impl Application {
                 let list = self.tabs.snapshot().bookmarks.clone();
                 files::export(self.window.hwnd(), self.bus.clone(), list);
             }
+            Effect::Show(panel) => {
+                self.sync(false);
+                self.window.show_panel(panel);
+                return;
+            }
+            Effect::ClearSite(url) if self.clearing.is_none() => {
+                let host = self.any_host();
+                self.clearing = Some(Clearing::new(vec![Part::Cookies, Part::SiteData], false));
+                erase::cookies_of(&self.bus, url.host());
+                let site = origin(url.as_str()).map(str::to_owned);
+                erase::site_data(&self.bus, host, site.as_slice());
+            }
+            Effect::ClearSite(_) => {}
+            Effect::Clear { what, origins } => self.clear(what, &origins),
             Effect::Close(id) => {
                 if let Some(view) = self.views.get_mut(&id) {
                     view.request_close(Closing::Remove);
@@ -519,7 +586,7 @@ impl Application {
             self.window.hwnd(),
             self.bus.clone(),
             self.window.content_bounds(),
-            url,
+            url.as_str(),
             restore,
         ) {
             self.views.insert(id, view);
@@ -530,6 +597,85 @@ impl Application {
                 "Chromium could not create the page. Try again.",
             );
         }
+    }
+
+    fn clear(&mut self, what: ClearData, origins: &[String]) {
+        if self.clearing.is_some() {
+            self.tabs
+                .set_status("Ferrum is still clearing. Try again in a moment.");
+            return;
+        }
+        let mut parts = Vec::new();
+        for (on, part) in [
+            (what.history, Part::History),
+            (what.cookies, Part::Cookies),
+            (what.cookies, Part::SiteData),
+            (what.cache, Part::Cache),
+        ] {
+            if on {
+                parts.push(part);
+            }
+        }
+        let kept = self.writer.is_some();
+        let marked = !kept || erase::schedule(&self.root, what.history, what.cookies).is_ok();
+        self.clearing = Some(Clearing::new(parts, what.cookies && kept));
+        self.tabs.set_status("Clearing browsing data…");
+        if what.history {
+            self.clear_history(marked);
+        }
+        if what.cookies {
+            erase::cookies(&self.bus);
+            let host = (!origins.is_empty()).then(|| self.any_host()).flatten();
+            erase::site_data(&self.bus, host, origins);
+        }
+        if what.cache {
+            erase::cache(&self.bus);
+        }
+    }
+
+    fn clear_history(&mut self, marked: bool) {
+        let bus = self.bus.clone();
+        let answer = move |success| {
+            bus.send(Event::Cleared(Report {
+                part: Part::History,
+                success,
+                count: 0,
+            }));
+        };
+        let Some(writer) = &self.writer else {
+            return answer(true);
+        };
+        let failed = answer.clone();
+        let saved = self.tabs.take_save().is_some_and(|data| {
+            writer
+                .save_then(data, move |ok| answer(ok && marked))
+                .is_ok()
+        });
+        if !saved {
+            failed(false);
+        }
+    }
+
+    /// A page to reach the storage of Chromium. All pages of a window share it.
+    fn any_host(&mut self) -> Option<cef::BrowserHost> {
+        let live = self.views.values().filter(|v| v.closing.is_none());
+        if let Some(host) = live.filter_map(WebView::host).next() {
+            return Some(host);
+        }
+        if self.views.contains_key(&CLEANER) {
+            return None;
+        }
+        self.generation += 1;
+        let key = Key {
+            id: CLEANER,
+            generation: self.generation,
+        };
+        let bounds = Default::default();
+        let window = self.window.hwnd();
+        let view = WebView::create(key, window, self.bus.clone(), bounds, "about:blank", false)?;
+        let host = view.host();
+        self.views.insert(CLEANER, view);
+        host
     }
 
     fn place_views(&mut self) {
@@ -557,6 +703,13 @@ impl Application {
         } else {
             Pace::Off
         }
+    }
+
+    /// Hands the privacy settings to Chromium. Only changes reach it.
+    fn protect(&mut self) {
+        let view = self.tabs.snapshot();
+        shield::set_rules(view.settings.block_trackers, self.tabs.unprotected());
+        self.prefs.apply(&view.settings, &view.dns_template);
     }
 
     fn sync(&mut self, focus: bool) {
@@ -637,6 +790,11 @@ impl Application {
             return;
         }
         self.exited = true;
+        let last = self.tabs.snapshot().settings.clear_on_exit;
+        self.last.set(last);
+        if last.history {
+            self.tabs.dispatch(Command::ClearHistory);
+        }
         self.downloads.clean_up();
         self.save();
         self.monitor.take();
@@ -690,8 +848,9 @@ impl Application {
             }
             Wish::Open { url, background } => (url, background),
             Wish::Search(text) => {
-                let engine = self.tabs.snapshot().settings.search;
-                let Some(url) = search_url(&text, engine) else {
+                let view = self.tabs.snapshot();
+                let (engine, own) = (view.settings.search, &view.search_template);
+                let Some(url) = bangs::search(engine, own, &text) else {
                     return false;
                 };
                 (url, false)

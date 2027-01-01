@@ -50,11 +50,11 @@ pub fn site(url: &str) -> &str {
         return "";
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    match host.rsplit_once(':') {
-        // An IPv6 address has colons inside its brackets.
-        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
-        _ => host,
+    // An IPv6 address has colons of its own, inside brackets that are not part of it.
+    if let Some(number) = host.strip_prefix('[') {
+        return number.split(']').next().unwrap_or("");
     }
+    host.split(':').next().unwrap_or("")
 }
 
 fn state(tab: &Tab) -> &'static str {
@@ -496,8 +496,8 @@ mod tests {
         for (url, name) in [
             ("https://a.test/x:1", "a.test"),
             ("http://127.0.0.1:8080/", "127.0.0.1"),
-            ("http://[::1]:80/", "[::1]"),
-            ("http://[::1]/", "[::1]"),
+            ("http://[::1]:80/", "::1"),
+            ("http://[::1]/", "::1"),
             ("ferrum://settings", ""),
             ("", ""),
         ] {

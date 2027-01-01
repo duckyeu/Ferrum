@@ -1,4 +1,7 @@
-use ferrum_contract::{Command::*, Layout, Lifecycle::*, Page, Reason, Settings, TabId, Theme};
+use ferrum_contract::{
+    ClearData, Command::*, Group, GroupColor, GroupId, Layout, Lifecycle::*, Link, Page, Reason,
+    SearchEngine, Settings, TabId, Theme,
+};
 use ferrum_core::{
     navigation::WebUrl,
     profile::{MAX_TABS, ProfileData},
@@ -601,4 +604,282 @@ fn bookmarks_can_be_edited_and_imported() {
     );
     assert!(edit(&mut t, "https://a.test/", mark("", "https://b.test/")).is_some());
     assert_eq!(t.take_save().unwrap().bookmarks.len(), 2);
+}
+
+#[test]
+fn clearing_names_the_sites_whose_storage_has_to_go() {
+    let mut t = profile();
+    visit(&mut t, "https://one.test/a", true);
+    visit(&mut t, "https://one.test/b", true);
+    visit(&mut t, "http://two.test:81/", true);
+    let all = ClearData {
+        history: true,
+        cookies: true,
+        cache: true,
+    };
+    assert!(matches!(
+        t.dispatch(Clear(ClearData::default())),
+        Effect::None
+    ));
+    let Effect::Clear { what, origins } = t.dispatch(Clear(all)) else {
+        panic!("nothing was cleared")
+    };
+    assert_eq!(what, all);
+    assert_eq!(origins, ["http://two.test:81", "https://one.test"]);
+    assert!(t.snapshot().history.is_empty() && !t.snapshot().can_reopen);
+    // The open tab still has a site.
+    assert!(matches!(t.dispatch(ClearSite), Effect::ClearSite(u) if u.host() == "two.test"));
+    t.dispatch(Open(Page::Settings));
+    assert!(matches!(t.dispatch(ClearSite), Effect::None));
+}
+
+#[test]
+fn typed_addresses_are_encrypted_until_the_user_allows_otherwise() {
+    fn goes(t: &mut Tabs, text: &str) -> String {
+        match t.dispatch(Submit(text.into())) {
+            Effect::Navigate(url) => url.into_string(),
+            _ => panic!("{text} was not opened"),
+        }
+    }
+    let mut t = profile();
+    let id = t.active();
+    assert_eq!(
+        goes(&mut t, "http://old.example/a"),
+        "https://old.example/a"
+    );
+    t.failed(id, WebUrl::parse("https://old.example/a"), "refused");
+    assert!(!t.tab(id).unwrap().offer_http, "only for some failures");
+    t.offer_http(id);
+    assert!(t.tab(id).unwrap().offer_http);
+    let Effect::Navigate(url) = t.dispatch(UseHttp) else {
+        panic!("no way without encryption")
+    };
+    assert_eq!(url.as_str(), "http://old.example/a");
+    t.failed(id, Some(url), "refused");
+    t.offer_http(id);
+    assert!(!t.tab(id).unwrap().offer_http, "it was not upgraded");
+    // The choice holds for this site, except for an explicit request.
+    assert_eq!(goes(&mut t, "old.example"), "http://old.example/");
+    assert_eq!(goes(&mut t, "https://old.example"), "https://old.example/");
+    t.failed(id, WebUrl::parse("https://old.example/"), "refused");
+    t.offer_http(id);
+    assert!(
+        !t.tab(id).unwrap().offer_http,
+        "the user asked for encryption"
+    );
+    assert_eq!(goes(&mut t, "http://127.0.0.1:81/"), "http://127.0.0.1:81/");
+    let settings = Settings {
+        https_first: false,
+        ..t.snapshot().settings
+    };
+    t.dispatch(SetSettings(settings));
+    assert_eq!(goes(&mut t, "http://new.example/"), "http://new.example/");
+}
+
+#[test]
+fn protection_is_turned_off_for_one_site_and_kept() {
+    let mut t = profile();
+    let id = visit(&mut t, "https://www.shop.example/a", true);
+    t.blocked(id, 3);
+    assert!(matches!(
+        t.dispatch(ToggleProtection),
+        Effect::Reload { .. }
+    ));
+    assert!(t.tab(id).unwrap().unprotected);
+    assert!(t.unprotected().contains("shop.example"));
+    let data = t.take_save().unwrap();
+    let mut t = Tabs::new("primary".into(), false, data.clone());
+    visit(&mut t, "https://shop.example/b", true);
+    assert!(t.snapshot().selected().unwrap().unprotected);
+    visit(&mut t, "https://other.example/", true);
+    assert!(!t.snapshot().selected().unwrap().unprotected);
+    let t = Tabs::new("".into(), true, data);
+    assert!(t.unprotected().is_empty(), "a private window knows nothing");
+}
+
+#[test]
+fn new_tabs_open_next_to_the_one_they_come_from() {
+    let mut t = profile();
+    let urls = |t: &Tabs| -> Vec<String> {
+        let tabs = t.snapshot().tabs.iter();
+        tabs.map(|t| t.url.trim_start_matches("https://").replace(".test/", ""))
+            .collect()
+    };
+    let open = |t: &mut Tabs, name: &str, background| {
+        let url = WebUrl::parse(&format!("https://{name}.test/")).unwrap();
+        t.open_web(url, background);
+    };
+    visit(&mut t, "https://a.test/", true);
+    open(&mut t, "z", false);
+    t.dispatch(SelectIndex(0));
+    // Links opened in the background keep the order in which they were opened.
+    open(&mut t, "b", true);
+    open(&mut t, "c", true);
+    assert_eq!(urls(&t), ["a", "b", "c", "z"]);
+    open(&mut t, "now", false);
+    assert_eq!(urls(&t), ["a", "now", "b", "c", "z"]);
+    let pinned = t.snapshot().tabs[4].id;
+    t.dispatch(TogglePin(pinned));
+    t.dispatch(SelectIndex(0));
+    open(&mut t, "d", true);
+    assert_eq!(urls(&t), ["z", "d", "a", "now", "b", "c"]);
+}
+
+#[test]
+fn a_certain_closed_tab_can_be_reopened() {
+    let mut t = profile();
+    for name in ["one", "two", "three"] {
+        visit(&mut t, &format!("https://{name}.test/"), true);
+        let id = t.active();
+        t.dispatch(NewTab);
+        t.close_confirmed(id);
+    }
+    let closed = t.snapshot().closed.clone();
+    assert_eq!(closed[0].url, "https://three.test/");
+    t.dispatch(ReopenClosed(closed[1].id));
+    assert_eq!(t.snapshot().selected().unwrap().url, "https://two.test/");
+    assert_eq!(t.snapshot().closed.len(), 2);
+    let count = t.snapshot().tabs.len();
+    t.dispatch(ReopenClosed(closed[1].id));
+    assert_eq!(t.snapshot().tabs.len(), count);
+}
+
+#[test]
+fn an_own_search_engine_is_kept_and_shortcuts_go_elsewhere() {
+    let mut t = profile();
+    let leads = |t: &mut Tabs, text: &str| match t.dispatch(Submit(text.into())) {
+        Effect::Navigate(url) => url.into_string(),
+        _ => panic!("no navigation"),
+    };
+    let wanted = Settings {
+        search: SearchEngine::Custom,
+        ..Default::default()
+    };
+    t.dispatch(SetSettings(wanted));
+    assert_eq!(t.snapshot().settings.search, SearchEngine::DuckDuckGo);
+    t.dispatch(SetSearch("https://find.test/".into()));
+    assert!(t.snapshot().search_template.is_empty());
+    t.dispatch(SetSearch("find.test/?q=%s".into()));
+    assert_eq!(
+        leads(&mut t, "two words"),
+        "https://find.test/?q=two%20words"
+    );
+    assert_eq!(
+        leads(&mut t, "!gh ferrum"),
+        "https://github.com/search?q=ferrum"
+    );
+    let bytes = serde_json::to_vec(&t.take_save().unwrap()).unwrap();
+    let t = Tabs::new(
+        "primary".into(),
+        false,
+        serde_json::from_slice(&bytes).unwrap(),
+    );
+    assert_eq!(t.snapshot().settings.search, SearchEngine::Custom);
+}
+
+#[test]
+fn shortcuts_of_the_user_come_first_on_a_new_tab() {
+    let mut t = profile();
+    visit(&mut t, "https://often.test/", true);
+    let pin = |old: Option<&str>, title: &str, url: &str| PinSite {
+        old: old.map(str::to_owned),
+        site: Link {
+            title: title.into(),
+            url: url.into(),
+        },
+    };
+    t.dispatch(pin(None, "Mine", "https://mine.test/"));
+    t.dispatch(pin(None, "Again", "https://mine.test/"));
+    t.dispatch(pin(None, "Script", "javascript:alert(1)"));
+    t.dispatch(NewTab);
+    let shown = |t: &Tabs| -> Vec<String> {
+        let sites = t.snapshot().sites.iter();
+        sites.map(|s| format!("{} {}", s.title, s.url)).collect()
+    };
+    assert_eq!(shown(&t)[0], "Mine https://mine.test/");
+    assert!(shown(&t)[1].ends_with("https://often.test/"));
+    t.dispatch(pin(Some("https://mine.test/"), "New", "https://new.test/"));
+    assert_eq!(shown(&t)[0], "New https://new.test/");
+    assert_eq!(t.take_save().unwrap().pins.len(), 1);
+    t.dispatch(UnpinSite("https://new.test/".into()));
+    assert_eq!(shown(&t).len(), 1);
+}
+
+#[test]
+fn groups_survive_a_restart_and_never_hide_the_selected_tab() {
+    let mut t = profile();
+    for name in ["a", "b", "c", "d"] {
+        let url = WebUrl::parse(&format!("https://{name}.test/")).unwrap();
+        t.open_web(url, false);
+    }
+    t.close_confirmed(t.snapshot().tabs[0].id);
+    let ids: Vec<TabId> = t.snapshot().tabs.iter().map(|t| t.id).collect();
+    t.dispatch(NewGroup {
+        tab: ids[1],
+        name: "Work".into(),
+        color: GroupColor::Red,
+    });
+    let id = t.snapshot().groups[0].id;
+    t.dispatch(SetGroup(ids[2], Some(id)));
+    t.dispatch(Select(ids[2]));
+    // A tab opened from a member belongs to the group.
+    t.open_web(WebUrl::parse("https://child.test/").unwrap(), true);
+    let inside = |t: &Tabs| -> Vec<bool> {
+        let tabs = t.snapshot().tabs.iter();
+        tabs.map(|t| t.group.is_some()).collect()
+    };
+    assert_eq!(inside(&t), [false, true, true, true, false]);
+    let shut = Group {
+        collapsed: true,
+        ..t.snapshot().groups[0].clone()
+    };
+    t.dispatch(EditGroup(shut.clone()));
+    assert_eq!(t.active(), ids[0], "the nearest tab outside");
+    t.dispatch(Cycle(1));
+    assert_eq!(t.active(), ids[3], "hidden tabs are skipped");
+    t.dispatch(SelectIndex(1));
+    assert_eq!(t.active(), ids[3]);
+
+    let bytes = serde_json::to_vec(&t.take_save().unwrap()).unwrap();
+    let data = serde_json::from_slice(&bytes).unwrap();
+    let mut t = Tabs::new("primary".into(), false, data);
+    assert_eq!(t.snapshot().groups.to_vec(), vec![shut.clone()]);
+    assert_eq!(inside(&t), [false, true, true, true, false]);
+    // Selecting a hidden tab shows its group.
+    let hidden = t.snapshot().tabs[1].id;
+    t.dispatch(Select(hidden));
+    assert!(!t.snapshot().groups[0].collapsed);
+    // A closed member comes back to its group.
+    t.close_confirmed(hidden);
+    t.dispatch(SelectIndex(0));
+    t.dispatch(Reopen);
+    assert_eq!(inside(&t), [false, true, true, true, false]);
+    for _ in 0..3 {
+        let id = t.snapshot().tabs[1].id;
+        t.close_confirmed(id);
+    }
+    assert!(t.snapshot().groups.is_empty());
+    let none = GroupId(99);
+    t.dispatch(SetGroup(t.active(), Some(none)));
+    assert!(t.snapshot().selected().unwrap().group.is_none());
+}
+
+#[test]
+fn a_group_stays_open_when_nothing_else_could_be_shown() {
+    let mut t = profile();
+    t.dispatch(NewGroup {
+        tab: t.active(),
+        name: String::new(),
+        color: GroupColor::Blue,
+    });
+    let shut = Group {
+        collapsed: true,
+        ..t.snapshot().groups[0].clone()
+    };
+    t.dispatch(EditGroup(shut));
+    assert!(!t.snapshot().groups[0].collapsed);
+    assert!(t.snapshot().status.is_some());
+    // A pinned tab leaves its group.
+    t.dispatch(TogglePin(t.active()));
+    assert!(t.snapshot().groups.is_empty());
 }

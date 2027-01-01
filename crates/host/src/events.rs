@@ -40,6 +40,10 @@ pub enum Notice {
     Progress(f64),
     Open(WebUrl, bool),
     Failed(Option<WebUrl>, &'static str),
+    /// The failed page may work without encryption.
+    OfferHttp,
+    /// The shield of this page refused more requests.
+    Blocked,
     Status(&'static str),
     Context(Box<Context>),
     Fullscreen(bool),
@@ -83,6 +87,7 @@ pub enum Event {
     Save,
     WriteFailed,
     Files(crate::files::Outcome),
+    Cleared(crate::erase::Report),
 }
 
 #[derive(Default)]

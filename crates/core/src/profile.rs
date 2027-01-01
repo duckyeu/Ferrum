@@ -1,9 +1,13 @@
 //! Versioned profile records and a coalescing, single-writer atomic store.
 //! This store never accepts credentials, cookies, POST data, or HTML.
+use crate::bangs;
 use crate::bookmarks;
+use crate::groups::{MAX_GROUPS, clean_name};
 use crate::history::{self, Log};
 use crate::navigation::{WebUrl, clean_title, internal_page};
-use ferrum_contract::{Accent, Bookmark, History, Link, Settings};
+use crate::privacy;
+use crate::sites::MAX_PINS;
+use ferrum_contract::{Accent, Bookmark, Group, GroupId, History, Link, SearchEngine, Settings};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -17,6 +21,7 @@ const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_TABS: usize = 512;
 pub const MAX_TRAIL: usize = 24;
 pub const MAX_AWAKE: usize = 200;
+pub const MAX_UNPROTECTED: usize = 1000;
 
 /// A profile name is a single directory component. Windows treats device names,
 /// trailing dots and DOS device extensions specially even under an absolute path.
@@ -65,6 +70,8 @@ pub struct SavedTab {
     /// Recoverable GET navigation only, nearest entry last.
     pub back: Vec<String>,
     pub forward: Vec<String>,
+    #[serde(default)]
+    pub group: Option<GroupId>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -83,6 +90,18 @@ pub struct ProfileData {
     /// Host names of sites whose pages never rest.
     #[serde(default)]
     pub awake: Vec<String>,
+    #[serde(default)]
+    pub dns_template: String,
+    /// Hosts the user turned the protection off for.
+    #[serde(default)]
+    pub unprotected: Vec<String>,
+    #[serde(default)]
+    pub search_template: String,
+    /// Shortcuts on the new tab page.
+    #[serde(default)]
+    pub pins: Vec<Link>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
 }
 
 impl Default for ProfileData {
@@ -96,6 +115,11 @@ impl Default for ProfileData {
             tabs: vec![],
             active: 0,
             awake: vec![],
+            search_template: String::new(),
+            pins: vec![],
+            groups: vec![],
+            dns_template: String::new(),
+            unprotected: vec![],
         }
     }
 }
@@ -108,9 +132,14 @@ pub fn validated_settings(mut settings: Settings) -> Settings {
     settings
 }
 
-/// A host name exactly as it is in a normalized web address.
+/// A host name exactly as `WebUrl::host` returns it.
 pub fn is_site(site: &str) -> bool {
-    WebUrl::parse(&format!("https://{site}/")).is_some_and(|url| url.host() == site)
+    let url = if site.contains(':') {
+        format!("https://[{site}]/")
+    } else {
+        format!("https://{site}/")
+    };
+    WebUrl::parse(&url).is_some_and(|url| url.host() == site)
 }
 
 /// Unchanged lists are shared with the browser instead of copied for every save.
@@ -145,6 +174,27 @@ impl ProfileData {
         self.awake.retain(|site| is_site(site));
         self.awake.truncate(MAX_AWAKE);
         self.bookmarks = bookmarks::sanitize(self.bookmarks.iter().cloned()).into();
+        self.dns_template = privacy::dns_server(&self.dns_template).unwrap_or_default();
+        self.unprotected.truncate(MAX_UNPROTECTED);
+        self.search_template = bangs::custom(&self.search_template).unwrap_or_default();
+        if self.search_template.is_empty() && self.settings.search == SearchEngine::Custom {
+            self.settings.search = SearchEngine::default();
+        }
+        self.groups.truncate(MAX_GROUPS);
+        for group in &mut self.groups {
+            group.name = clean_name(&group.name);
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.groups.retain(|g| seen.insert(g.id));
+        self.pins.truncate(MAX_PINS);
+        self.pins.retain_mut(|pin| {
+            pin.title = clean_title(&pin.title);
+            let url = WebUrl::parse(&pin.url).map(WebUrl::into_string);
+            url.is_some_and(|url| {
+                pin.url = url;
+                true
+            })
+        });
         self.legacy.truncate(500);
         self.tabs.truncate(MAX_TABS);
         if !self.settings.restore_session {
@@ -358,7 +408,7 @@ impl Profile {
     pub fn writer(mut self, report_failure: impl Fn() + Send + 'static) -> io::Result<Writer> {
         self.history()?;
         let mut log = self.log.take().ok_or(ErrorKind::InvalidData)?;
-        let pending = Arc::new(Mutex::new(None::<ProfileData>));
+        let pending = Arc::new(Mutex::new(Pending::default()));
         let next = Arc::clone(&pending);
         let (wake, rx) = mpsc::sync_channel::<()>(1);
         let worker = thread::Builder::new()
@@ -367,8 +417,9 @@ impl Profile {
                 let path = self.directory.join("state.json");
                 let mut last_result = Ok(());
                 while rx.recv().is_ok() {
-                    let snapshot = next.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    if let Some(data) = snapshot {
+                    let Pending { data, done } =
+                        std::mem::take(&mut *next.lock().unwrap_or_else(|e| e.into_inner()));
+                    if let Some(data) = data {
                         let history = log.save(&data.history);
                         // The old copy only goes when the new file is complete.
                         last_result = if history.is_err() && !self.legacy.is_empty() {
@@ -380,6 +431,9 @@ impl Profile {
                         if last_result.is_err() {
                             report_failure();
                         }
+                    }
+                    for answer in done {
+                        answer(last_result.is_ok());
                     }
                 }
                 drop(self);
@@ -393,18 +447,45 @@ impl Profile {
     }
 }
 
+/// Learns whether a revision reached the disk.
+type Done = Box<dyn FnOnce(bool) + Send>;
+
+#[derive(Default)]
+struct Pending {
+    data: Option<ProfileData>,
+    /// A newer revision replaces the data and still answers for the older ones.
+    done: Vec<Done>,
+}
+
 /// A single pending value bounds memory during rapid interaction. Saving never
 /// waits for filesystem I/O. Shutdown drains the newest accepted revision.
 pub struct Writer {
-    pending: Arc<Mutex<Option<ProfileData>>>,
+    pending: Arc<Mutex<Pending>>,
     wake: Option<mpsc::SyncSender<()>>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl Writer {
     pub fn save(&self, data: ProfileData) -> io::Result<()> {
+        self.accept(data, None)
+    }
+
+    /// Reports from the writing thread when this revision or a newer one is on the disk.
+    pub fn save_then(
+        &self,
+        data: ProfileData,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) -> io::Result<()> {
+        self.accept(data, Some(Box::new(done)))
+    }
+
+    fn accept(&self, data: ProfileData, done: Option<Done>) -> io::Result<()> {
         let wake = self.wake.as_ref().ok_or(ErrorKind::BrokenPipe)?;
-        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(data);
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.data = Some(data);
+            pending.done.extend(done);
+        }
         match wake.try_send(()) {
             Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
             Err(mpsc::TrySendError::Disconnected(())) => Err(ErrorKind::BrokenPipe.into()),
@@ -480,6 +561,32 @@ mod tests {
         assert_eq!(history.len(), 50);
         assert_eq!(saved.settings.theme, Theme::Dark);
         assert_eq!(&*history[0].title, "item 49");
+    }
+
+    #[test]
+    fn a_save_is_confirmed_once_it_is_on_the_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let name = ProfileName::default();
+        let (profile, mut record) = Profile::open(root.path(), &name).unwrap();
+        let path = profile.directory.join("history.log");
+        let mut writer = profile.writer(|| ()).unwrap();
+        record.history = history::record(&record.history, "https://gone.test/", "Gone", 1);
+        writer.save(record.clone()).unwrap();
+        record.history = History::default();
+        let (tell, told) = mpsc::channel();
+        writer
+            .save_then(record.clone(), move |ok| {
+                // Nothing was ever written if both revisions became one.
+                let left = fs::read_to_string(path).unwrap_or_default();
+                let left = left.contains("gone.test");
+                tell.send((ok, left)).unwrap();
+            })
+            .unwrap();
+        // A newer revision may replace the one with the question.
+        writer.save(record).unwrap();
+        assert_eq!(told.recv().unwrap(), (true, false));
+        writer.finish().unwrap();
+        assert!(told.recv().is_err());
     }
 
     #[test]
@@ -652,7 +759,7 @@ mod tests {
 
     #[test]
     fn only_host_names_are_sites() {
-        for site in ["example.test", "127.0.0.1", "[::1]"] {
+        for site in ["example.test", "127.0.0.1", "::1"] {
             assert!(is_site(site), "{site}");
         }
         for site in ["", "Example.test", "a.test/path", "a.test:80", "u@a.test"] {

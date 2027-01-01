@@ -83,7 +83,8 @@ pub fn menus(test: &Test) {
     wait("the menu", || {
         !b.names(UIA_MenuItemControlTypeId).is_empty()
     });
-    // A letter goes to the next entry that starts with it.
+    // A letter goes to the next entry that starts with it. "Search tabs" is the first.
+    b.key(VK_S, PLAIN);
     b.key(VK_S, PLAIN);
     b.key(VK_RETURN, PLAIN);
     b.wait_page("Settings");
