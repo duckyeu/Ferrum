@@ -15,6 +15,7 @@ ferrum-core = { path = "../core" }
 ferrum-contract.workspace = true
 ferrum-resources = { path = "../resources" }
 ferrum-shell = { path = "../ferrum-shell" }
+serde_json.workspace = true
 tempfile = "3"
 cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
 windows-sys = { workspace = true, features = [

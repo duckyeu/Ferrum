@@ -5,8 +5,9 @@ use crate::menu::Dialog;
 use crate::tabs;
 use crate::theme::System;
 use ferrum_contract::{
-    Accent, Bookmark, Command, DAY, FindState, History, Icon, Layout, Lifecycle, Metrics, Motion,
-    Page, PageVisit, Reading, Sample, Security, Settings, Snapshot, Tab, TabId, Theme,
+    Accent, Bookmark, ClearData, Command, DAY, FindState, History, Icon, Layout, Lifecycle,
+    Metrics, Motion, Page, PageVisit, Reading, Sample, Security, Settings, Snapshot, Tab, TabId,
+    Theme,
 };
 use ferrum_ui::Id;
 use ferrum_ui::color::Color;
@@ -577,6 +578,34 @@ fn a_bookmark_is_edited_in_a_form() {
     assert!(!b.rt.is_modal());
     b.click(Id::new("import"));
     assert_eq!(b.take(), [Command::ImportBookmarks]);
+}
+
+#[test]
+fn clearing_offers_choices_and_needs_one() {
+    let mut b = Bench::new(four());
+    b.activate();
+    b.key(Key::plain(vk::DELETE).ctrl().shift());
+    assert!(b.rt.is_modal());
+    let choice = |i: u64| crate::form::FORM.with(50 + i);
+    assert_eq!(
+        b.focused(),
+        choice(0),
+        "nothing is cleared by the first key"
+    );
+    b.key(Key::plain(vk::SPACE));
+    b.click(choice(2));
+    let clear = |b: &mut Bench| b.click(crate::form::FORM.with(2));
+    b.click(choice(1));
+    clear(&mut b);
+    assert_eq!(b.take(), [], "nothing was chosen");
+    b.click(choice(1));
+    clear(&mut b);
+    let what = ClearData {
+        cookies: true,
+        ..Default::default()
+    };
+    assert_eq!(b.take(), [Command::Clear(what)]);
+    assert!(!b.rt.is_modal());
 }
 
 #[test]

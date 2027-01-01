@@ -29,6 +29,11 @@ impl WebUrl {
         &self.0
     }
 
+    /// Without the brackets of an IPv6 address.
+    pub fn host(&self) -> &str {
+        host(&self.0).unwrap_or_default()
+    }
+
     pub fn same_origin(&self, other: &Self) -> bool {
         match (Url::parse(self.as_str()), Url::parse(other.as_str())) {
             (Ok(a), Ok(b)) => a.origin() == b.origin(),
@@ -39,6 +44,23 @@ impl WebUrl {
     pub fn into_string(self) -> String {
         self.0
     }
+}
+
+/// Name or number of the server in an address that is already in its normal form.
+pub fn host(url: &str) -> Option<&str> {
+    let start = url.find("://")? + 3;
+    let rest = &origin(url)?[start..];
+    if let Some(number) = rest.strip_prefix('[') {
+        return number.split(']').next();
+    }
+    rest.split(':').next()
+}
+
+/// Scheme, host and port of an address that is already in its normal form.
+pub fn origin(url: &str) -> Option<&str> {
+    let start = url.find("://")? + 3;
+    let end = url[start..].find('/').map_or(url.len(), |i| start + i);
+    (end > start).then(|| &url[..end])
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -216,6 +238,23 @@ mod tests {
             };
             assert_eq!(Url::parse(url.as_str()).unwrap().query_pairs().count(), 1);
         }
+    }
+
+    #[test]
+    fn parts_of_an_address() {
+        for (url, origin_, host_) in [
+            ("https://a.test/", "https://a.test", "a.test"),
+            (
+                "http://a.test:81/x?u=http://b/",
+                "http://a.test:81",
+                "a.test",
+            ),
+            ("http://[::1]:8080/", "http://[::1]:8080", "::1"),
+        ] {
+            assert_eq!(origin(url), Some(origin_));
+            assert_eq!(WebUrl::parse(url).unwrap().host(), host_);
+        }
+        assert_eq!(origin("ferrum:"), None);
     }
 
     #[test]

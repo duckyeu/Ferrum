@@ -1,7 +1,7 @@
 //! Settings. Every row changes something that works, and all of them can be found by
 //! typing.
 use crate::app::{Msg, SEARCH, Shell};
-use crate::menu::Dialog;
+use crate::form::Subject;
 use crate::theme::{BODY, HEADING, SMALL, accent_seed};
 use crate::widgets::{View, button, search, segments, switch};
 use ferrum_contract::{Accent, Layout, Motion, SearchEngine, Theme};
@@ -37,7 +37,7 @@ const ACCENTS: [(Accent, &str); 5] = [
     (Accent::Graphite, "Graphite"),
 ];
 
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 15] = [
     ("New tab", "Ctrl+T"),
     ("Close tab", "Ctrl+W"),
     ("Reopen closed tab", "Ctrl+Shift+T"),
@@ -51,6 +51,7 @@ const KEYS: [(&str, &str); 14] = [
     ("Zoom", "Ctrl++, Ctrl+−, Ctrl+0"),
     ("Switch between tab layouts", "Ctrl+Shift+A"),
     ("Private window", "Ctrl+Shift+N"),
+    ("Clear browsing data", "Ctrl+Shift+Del"),
     ("Menu", "F10"),
 ];
 
@@ -181,11 +182,43 @@ impl Shell {
         );
         row(
             "Privacy",
-            "History",
-            "Clears the history list and recently closed tabs. Cookies stay.",
-            "clear delete browsing data",
-            Control::Button("Clear…", Msg::Ask(Dialog::ClearHistory)),
+            "Browsing data",
+            "History, cookies, stored site data and cached files.",
+            "clear delete history cookies cache",
+            Control::Button("Clear…", Msg::Form(Subject::ClearData)),
         );
+        if !self.view.private {
+            row(
+                "Privacy",
+                "Clear history on exit",
+                "Forgets visited pages whenever Ferrum closes.",
+                "delete browsing data close",
+                Control::Switch(
+                    s.clear_on_exit.history,
+                    self.with_settings(|s| s.clear_on_exit.history ^= true),
+                ),
+            );
+            row(
+                "Privacy",
+                "Clear cookies on exit",
+                "Also removes other data of sites. You have to sign in again every time.",
+                "delete browsing data close site storage",
+                Control::Switch(
+                    s.clear_on_exit.cookies,
+                    self.with_settings(|s| s.clear_on_exit.cookies ^= true),
+                ),
+            );
+            row(
+                "Privacy",
+                "Clear cached files on exit",
+                "Frees disk space. Pages load more slowly the next time.",
+                "delete browsing data close cache",
+                Control::Switch(
+                    s.clear_on_exit.cache,
+                    self.with_settings(|s| s.clear_on_exit.cache ^= true),
+                ),
+            );
+        }
         row(
             "Performance",
             "Hardware acceleration",

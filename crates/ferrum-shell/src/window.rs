@@ -1,7 +1,8 @@
 //! The browser window as the host sees it.
 use crate::app::{Msg, Shell};
+use crate::form::Subject;
 use crate::theme::System;
-use ferrum_contract::{Bounds, CommandSink, Snapshot};
+use ferrum_contract::{Bounds, CommandSink, Panel, Snapshot};
 use ferrum_ui::geom::size;
 use ferrum_ui::win::{self, Appearance, Options, w};
 use std::io;
@@ -64,6 +65,12 @@ impl Window {
 
     pub fn open_menu(&mut self) {
         self.0.with(|_, cx| cx.send(Msg::AppMenu));
+    }
+
+    pub fn show_panel(&mut self, panel: Panel) {
+        self.0.with(|_, cx| match panel {
+            Panel::ClearData => cx.send(Msg::Form(Subject::ClearData)),
+        });
     }
 
     /// Gives the keyboard to a page of our own.

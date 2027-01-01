@@ -50,6 +50,7 @@ pub enum Event {
     Save,
     WriteFailed,
     Files(crate::files::Outcome),
+    Cleared(crate::erase::Report),
 }
 
 #[derive(Default)]

@@ -42,7 +42,7 @@ impl WebView {
         parent: isize,
         bus: Events,
         bounds: Bounds,
-        url: &WebUrl,
+        url: &str,
         restore: bool,
     ) -> Option<Self> {
         let start = restore.then(Instant::now);
@@ -110,7 +110,7 @@ impl WebView {
         let Some(browser) = browser_host_create_browser_sync(
             Some(&info),
             Some(&mut PageClient::new(target)),
-            Some(&CefString::from(url.as_str())),
+            Some(&CefString::from(url)),
             Some(&BrowserSettings::default()),
             None,
             None,
@@ -136,7 +136,7 @@ impl WebView {
         })
     }
 
-    fn host(&self) -> Option<BrowserHost> {
+    pub fn host(&self) -> Option<BrowserHost> {
         if self.viewport.is_null() || self.browser.is_valid() == 0 {
             None
         } else {

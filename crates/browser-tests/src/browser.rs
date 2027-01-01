@@ -478,6 +478,19 @@ impl Browser {
         self.press(&self.need_named(name), Mouse::Left);
     }
 
+    /// Turns a switch on or off. Its label has the same name.
+    #[track_caller]
+    pub fn flip(&self, name: &str) {
+        let is = |e: &Element| e.name == name && e.is_on().is_ok();
+        let switch = self.need_where(&format!("switch '{name}'"), is);
+        let before = switch.is_on().ok();
+        self.press(&switch, Mouse::Left);
+        wait("a different state of the switch", || {
+            let now = self.elements().into_iter().find(is);
+            now.is_some_and(|e| e.is_on().ok() != before)
+        });
+    }
+
     #[track_caller]
     pub fn click_tab(&self, title: &str, button: Mouse) {
         let tab = self.need_where(&format!("tab '{title}'"), |e| {

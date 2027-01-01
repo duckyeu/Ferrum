@@ -23,6 +23,8 @@ pub const ALL: &[Case] = &[
     ("session-settings", session::settings),
     ("session-storage", session::storage),
     ("library-files", library::files),
+    ("library-clear", library::clear),
+    ("library-exit", library::exit),
     ("lifecycle-sleep", lifecycle::sleep),
     ("lifecycle-forms", lifecycle::forms),
     ("lifecycle-unload", lifecycle::unload),

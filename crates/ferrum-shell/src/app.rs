@@ -7,8 +7,8 @@ use crate::omnibox::Omnibox;
 use crate::tabs::Strip;
 use crate::theme::{Metrics, Palette, System};
 use ferrum_contract::{
-    Bookmark, Command, CommandSink, Icon as Favicon, Layout, Motion, Page, PageVisit, Settings,
-    Snapshot, Tab, TabId, shortcut,
+    Bookmark, Command, CommandSink, Icon as Favicon, Layout, Motion, Page, PageVisit, Panel,
+    Settings, Snapshot, Tab, TabId, shortcut,
 };
 use ferrum_ui::Id;
 use ferrum_ui::editor::Editor;
@@ -59,6 +59,8 @@ pub enum Msg {
     ToastDone(u64),
     Window(Effect),
     Form(Subject),
+    /// Turns a choice of the form on or off.
+    Check(usize),
     /// Save or cancel.
     EndForm(bool),
 }
@@ -576,6 +578,7 @@ impl App for Shell {
             }
             Msg::Window(effect) => cx.effect(effect),
             Msg::Form(subject) => self.open_form(subject, cx),
+            Msg::Check(i) => self.check(i),
             Msg::EndForm(save) => self.end_form(save, cx),
         }
     }
@@ -650,6 +653,10 @@ impl App for Shell {
         }
         if command == Command::ShowMenu {
             cx.send(Msg::AppMenu);
+            return true;
+        }
+        if command == Command::Show(Panel::ClearData) {
+            cx.send(Msg::Form(Subject::ClearData));
             return true;
         }
         if command == Command::ShowFind && self.page() != Page::Web {

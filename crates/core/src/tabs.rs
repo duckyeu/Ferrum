@@ -3,18 +3,19 @@
 use crate::{
     bookmarks::{self, MAX_BOOKMARKS},
     history,
-    navigation::{Destination, WebUrl, clean_title, internal_page, internal_url, resolve},
+    navigation::{Destination, WebUrl, clean_title, internal_page, internal_url, origin, resolve},
     profile::{MAX_TABS, MAX_TRAIL, ProfileData, SavedTab, validated_settings},
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Bookmark, Command, DAY, FindState, History, Icon, Layout, Lifecycle, Page, PageVisit, Security,
-    Settings, Snapshot, Tab, TabId,
+    Bookmark, ClearData, Command, DAY, FindState, History, Icon, Layout, Lifecycle, Page,
+    PageVisit, Panel, Security, Settings, Snapshot, Tab, TabId,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 const CLOSED_LIMIT: usize = 25;
+const MAX_ORIGINS: usize = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Direction {
@@ -50,6 +51,14 @@ pub enum Effect {
     CloseWindow,
     ImportBookmarks,
     ExportBookmarks,
+    Show(Panel),
+    /// What the model itself keeps is already gone. The engine keeps the rest, and only
+    /// clears what sites store for origins that are named.
+    Clear {
+        what: ClearData,
+        origins: Vec<String>,
+    },
+    ClearSite(WebUrl),
 }
 
 #[derive(Clone, Copy)]
@@ -701,6 +710,38 @@ impl Tabs {
         self.dirty = true;
     }
 
+    fn clear(&mut self, what: ClearData) -> Effect {
+        if !what.any() {
+            return Effect::None;
+        }
+        let origins = if what.cookies {
+            self.origins()
+        } else {
+            Vec::new()
+        };
+        if what.history {
+            self.view.history = Default::default();
+            self.closed.clear();
+            self.view.can_reopen = false;
+            self.dirty = true;
+        }
+        Effect::Clear { what, origins }
+    }
+
+    /// Of open tabs and of the history, newest first.
+    fn origins(&self) -> Vec<String> {
+        let tabs = self.view.tabs.iter().filter(|t| t.page == Page::Web);
+        let visits = self.view.history.iter().map(|v| &*v.url);
+        let mut seen = HashSet::new();
+        tabs.map(|t| t.url.as_str())
+            .chain(visits)
+            .filter_map(origin)
+            .filter(|o| seen.insert(o.to_owned()))
+            .take(MAX_ORIGINS)
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn travel(&mut self, direction: Direction) -> Effect {
         let active = self.active();
         let Some(trail) = self.trails.get_mut(&active) else {
@@ -825,12 +866,15 @@ impl Tabs {
             NewPrivateWindow => return Effect::NewPrivateWindow,
             ToggleBookmark => self.bookmark(None),
             RemoveBookmark(url) => self.bookmark(Some(url)),
-            ClearHistory => {
-                self.view.history = Default::default();
-                self.closed.clear();
-                self.view.can_reopen = false;
-                self.dirty = true;
+            ClearHistory => return self.clear(ClearData { history: true, ..Default::default() }),
+            Clear(what) => return self.clear(what),
+            ClearSite => {
+                let page = self.tab(active).filter(|t| t.page == Page::Web);
+                if let Some(url) = page.and_then(|t| WebUrl::parse(&t.url)) {
+                    return Effect::ClearSite(url);
+                }
             }
+            Show(panel) => return Effect::Show(panel),
             LayoutChanged => {}
             RemoveVisit { url, day } => {
                 self.forget(|v| v.day() == day && *v.url == *url);

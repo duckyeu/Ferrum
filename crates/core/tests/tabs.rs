@@ -1,4 +1,4 @@
-use ferrum_contract::{Command::*, Layout, Lifecycle::*, Page, Settings, TabId, Theme};
+use ferrum_contract::{ClearData, Command::*, Layout, Lifecycle::*, Page, Settings, TabId, Theme};
 use ferrum_core::{
     navigation::WebUrl,
     profile::{MAX_TABS, ProfileData},
@@ -559,4 +559,31 @@ fn bookmarks_can_be_edited_and_imported() {
     );
     assert!(edit(&mut t, "https://a.test/", mark("", "https://b.test/")).is_some());
     assert_eq!(t.take_save().unwrap().bookmarks.len(), 2);
+}
+
+#[test]
+fn clearing_names_the_sites_whose_storage_has_to_go() {
+    let mut t = profile();
+    visit(&mut t, "https://one.test/a", true);
+    visit(&mut t, "https://one.test/b", true);
+    visit(&mut t, "http://two.test:81/", true);
+    let all = ClearData {
+        history: true,
+        cookies: true,
+        cache: true,
+    };
+    assert!(matches!(
+        t.dispatch(Clear(ClearData::default())),
+        Effect::None
+    ));
+    let Effect::Clear { what, origins } = t.dispatch(Clear(all)) else {
+        panic!("nothing was cleared")
+    };
+    assert_eq!(what, all);
+    assert_eq!(origins, ["http://two.test:81", "https://one.test"]);
+    assert!(t.snapshot().history.is_empty() && !t.snapshot().can_reopen);
+    // The open tab still has a site.
+    assert!(matches!(t.dispatch(ClearSite), Effect::ClearSite(u) if u.host() == "two.test"));
+    t.dispatch(Open(Page::Settings));
+    assert!(matches!(t.dispatch(ClearSite), Effect::None));
 }

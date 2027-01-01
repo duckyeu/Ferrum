@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod library;
+mod privacy;
 mod shortcuts;
 pub use library::*;
+pub use privacy::*;
 pub use shortcuts::shortcut;
 
 pub type CommandSink = Arc<dyn Fn(Command) + Send + Sync>;
@@ -90,6 +92,7 @@ pub struct Settings {
     pub restore_session: bool,
     pub memory: MemoryProfile,
     pub hardware_acceleration: bool,
+    pub clear_on_exit: ClearData,
 }
 
 impl Default for Settings {
@@ -106,6 +109,7 @@ impl Default for Settings {
             restore_session: true,
             memory: MemoryProfile::Disabled,
             hardware_acceleration: true,
+            clear_on_exit: ClearData::default(),
         }
     }
 }
@@ -304,4 +308,9 @@ pub enum Command {
     /// Both ask for a file first.
     ImportBookmarks,
     ExportBookmarks,
+    /// Opens something of the shell from a shortcut or a menu.
+    Show(Panel),
+    Clear(ClearData),
+    /// What the site of the selected tab stores.
+    ClearSite,
 }

@@ -2,8 +2,8 @@
 //! types in: bookmarks, search engines, shortcuts and tab groups.
 use crate::app::{Msg, Shell};
 use crate::theme::{BODY, HEADING, SMALL};
-use crate::widgets::{View, button, field_style};
-use ferrum_contract::{Bookmark, Command};
+use crate::widgets::{View, button, field_style, switch};
+use ferrum_contract::{Bookmark, ClearData, Command};
 use ferrum_core::navigation::{Intent, understand};
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
@@ -23,15 +23,27 @@ fn field(index: usize) -> Id {
     FORM.with(index as u64 + 10)
 }
 
+fn choice(index: usize) -> Id {
+    FORM.with(index as u64 + 50)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Subject {
     /// The bookmark as it is now.
     Bookmark(Bookmark),
+    ClearData,
+}
+
+pub struct Choice {
+    label: &'static str,
+    detail: &'static str,
+    on: bool,
 }
 
 pub struct Form {
     subject: Subject,
     fields: Vec<(&'static str, &'static str, Editor)>,
+    choices: Vec<Choice>,
     problem: Option<&'static str>,
 }
 
@@ -46,6 +58,7 @@ fn address(text: &str) -> Option<String> {
 impl Form {
     fn new(subject: Subject) -> Self {
         let mut fields = Vec::new();
+        let mut choices = Vec::new();
         let mut add = |label, automation, text: &str| {
             let mut editor = Editor::default();
             editor.set(text);
@@ -57,10 +70,28 @@ impl Form {
                 add("Address", "form.address", &b.url);
                 add("Folder", "form.folder", &b.folder);
             }
+            Subject::ClearData => {
+                choices.extend(
+                    [
+                        ("History", "Visited pages and recently closed tabs."),
+                        (
+                            "Cookies and site data",
+                            "Signs you out of most sites. Open pages can store new data.",
+                        ),
+                        ("Cached files", "Pages load more slowly the next time."),
+                    ]
+                    .map(|(label, detail)| Choice {
+                        label,
+                        detail,
+                        on: true,
+                    }),
+                );
+            }
         }
         Self {
             subject,
             fields,
+            choices,
             problem: None,
         }
     }
@@ -68,6 +99,14 @@ impl Form {
     fn title(&self) -> &'static str {
         match self.subject {
             Subject::Bookmark(_) => "Edit bookmark",
+            Subject::ClearData => "Clear browsing data",
+        }
+    }
+
+    fn action(&self) -> &'static str {
+        match self.subject {
+            Subject::ClearData => "Clear",
+            _ => "Save",
         }
     }
 
@@ -85,6 +124,17 @@ impl Form {
                     folder: self.text(2).into(),
                 },
             }),
+            Subject::ClearData => {
+                let on = |i: usize| self.choices[i].on;
+                let what = ClearData {
+                    history: on(0),
+                    cookies: on(1),
+                    cache: on(2),
+                };
+                what.any()
+                    .then_some(Command::Clear(what))
+                    .ok_or("Choose what to clear.")
+            }
         }
     }
 }
@@ -92,10 +142,25 @@ impl Form {
 impl Shell {
     pub fn open_form(&mut self, subject: Subject, cx: &mut Cx<Msg>) {
         let mut form = Form::new(subject);
-        form.fields[0].2.select_all();
+        let first = if let Some((_, _, editor)) = form.fields.first_mut() {
+            editor.select_all();
+            field(0)
+        } else {
+            // Nothing happens by accident: the first key press only changes a choice.
+            choice(0)
+        };
         self.form = Some(form);
         self.address.close();
-        cx.focus(field(0));
+        cx.focus(first);
+    }
+
+    pub fn check(&mut self, index: usize) {
+        if let Some(form) = &mut self.form
+            && let Some(choice) = form.choices.get_mut(index)
+        {
+            choice.on ^= true;
+            form.problem = None;
+        }
     }
 
     /// Carries out the form, or closes it without a change.
@@ -186,6 +251,16 @@ impl Shell {
                                 });
                         });
                     }
+                    for (i, item) in form.choices.iter().enumerate() {
+                        ui.row().min_h(40.0).gap(14.0).children(|ui| {
+                            ui.column().w(FILL).gap(1.0).children(|ui| {
+                                ui.text(item.label, BODY, c.text).done();
+                                ui.paragraph(item.detail, SMALL, c.soft).done();
+                            });
+                            let check = Msg::Check(i);
+                            switch(ui, &c, choice(i), item.label, item.on, check);
+                        });
+                    }
                     if let Some(problem) = form.problem {
                         ui.text(problem, SMALL, c.warn)
                             .a11y(|a| {
@@ -201,7 +276,7 @@ impl Shell {
                         .children(|ui| {
                             let end = Msg::EndForm;
                             button(ui, &c, FORM.with(1), "Cancel", false, end(false));
-                            button(ui, &c, FORM.with(2), "Save", true, end(true));
+                            button(ui, &c, FORM.with(2), form.action(), true, end(true));
                         });
                 });
         });

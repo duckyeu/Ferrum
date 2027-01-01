@@ -348,7 +348,7 @@ impl Profile {
     pub fn writer(mut self, report_failure: impl Fn() + Send + 'static) -> io::Result<Writer> {
         self.history()?;
         let mut log = self.log.take().ok_or(ErrorKind::InvalidData)?;
-        let pending = Arc::new(Mutex::new(None::<ProfileData>));
+        let pending = Arc::new(Mutex::new(Pending::default()));
         let next = Arc::clone(&pending);
         let (wake, rx) = mpsc::sync_channel::<()>(1);
         let worker = thread::Builder::new()
@@ -357,8 +357,9 @@ impl Profile {
                 let path = self.directory.join("state.json");
                 let mut last_result = Ok(());
                 while rx.recv().is_ok() {
-                    let snapshot = next.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    if let Some(data) = snapshot {
+                    let Pending { data, done } =
+                        std::mem::take(&mut *next.lock().unwrap_or_else(|e| e.into_inner()));
+                    if let Some(data) = data {
                         let history = log.save(&data.history);
                         // The old copy only goes when the new file is complete.
                         last_result = if history.is_err() && !self.legacy.is_empty() {
@@ -370,6 +371,9 @@ impl Profile {
                         if last_result.is_err() {
                             report_failure();
                         }
+                    }
+                    for answer in done {
+                        answer(last_result.is_ok());
                     }
                 }
                 drop(self);
@@ -383,18 +387,45 @@ impl Profile {
     }
 }
 
+/// Learns whether a revision reached the disk.
+type Done = Box<dyn FnOnce(bool) + Send>;
+
+#[derive(Default)]
+struct Pending {
+    data: Option<ProfileData>,
+    /// A newer revision replaces the data and still answers for the older ones.
+    done: Vec<Done>,
+}
+
 /// A single pending value bounds memory during rapid interaction. Saving never
 /// waits for filesystem I/O. Shutdown drains the newest accepted revision.
 pub struct Writer {
-    pending: Arc<Mutex<Option<ProfileData>>>,
+    pending: Arc<Mutex<Pending>>,
     wake: Option<mpsc::SyncSender<()>>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl Writer {
     pub fn save(&self, data: ProfileData) -> io::Result<()> {
+        self.accept(data, None)
+    }
+
+    /// Reports from the writing thread when this revision or a newer one is on the disk.
+    pub fn save_then(
+        &self,
+        data: ProfileData,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) -> io::Result<()> {
+        self.accept(data, Some(Box::new(done)))
+    }
+
+    fn accept(&self, data: ProfileData, done: Option<Done>) -> io::Result<()> {
         let wake = self.wake.as_ref().ok_or(ErrorKind::BrokenPipe)?;
-        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(data);
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.data = Some(data);
+            pending.done.extend(done);
+        }
         match wake.try_send(()) {
             Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
             Err(mpsc::TrySendError::Disconnected(())) => Err(ErrorKind::BrokenPipe.into()),
@@ -469,6 +500,30 @@ mod tests {
         assert_eq!(history.len(), 50);
         assert_eq!(saved.settings.theme, Theme::Dark);
         assert_eq!(&*history[0].title, "item 49");
+    }
+
+    #[test]
+    fn a_save_is_confirmed_once_it_is_on_the_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let name = ProfileName::default();
+        let (profile, mut record) = Profile::open(root.path(), &name).unwrap();
+        let path = profile.directory.join("history.log");
+        let mut writer = profile.writer(|| ()).unwrap();
+        record.history = history::record(&record.history, "https://gone.test/", "Gone", 1);
+        writer.save(record.clone()).unwrap();
+        record.history = History::default();
+        let (tell, told) = mpsc::channel();
+        writer
+            .save_then(record.clone(), move |ok| {
+                let left = fs::read_to_string(path).unwrap().contains("gone.test");
+                tell.send((ok, left)).unwrap();
+            })
+            .unwrap();
+        // A newer revision may replace the one with the question.
+        writer.save(record).unwrap();
+        assert_eq!(told.recv().unwrap(), (true, false));
+        writer.finish().unwrap();
+        assert!(told.recv().is_err());
     }
 
     #[test]
@@ -588,13 +643,15 @@ mod tests {
 
     #[test]
     fn stored_data_cannot_request_privileged_or_unsafe_navigation() {
-        let mut data = ProfileData::default();
-        data.bookmarks = [Bookmark {
-            title: "x".into(),
-            url: "file:///C:/test".into(),
-            folder: String::new(),
-        }]
-        .into();
+        let mut data = ProfileData {
+            bookmarks: [Bookmark {
+                title: "x".into(),
+                url: "file:///C:/test".into(),
+                folder: String::new(),
+            }]
+            .into(),
+            ..Default::default()
+        };
         data.tabs.push(SavedTab {
             url: "https://example.test".into(),
             back: vec!["javascript:x".into(), "https://other.test".into()],

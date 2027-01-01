@@ -132,6 +132,21 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
         "/storage" => "<script>document.title=localStorage.test||'Isolated storage';\
                        localStorage.test='Saved storage'</script>"
             .into(),
+        // Everything a page can store. Chromium cannot create the cache below a very long
+        // path, as the folders of the tests sometimes are. The name is what a search in the profile looks for.
+        "/store" => "<script>(async()=>{document.cookie='jar=ferrumcrumb;max-age=9000';\
+             localStorage.jar='ferrumcrumb';\
+             try{let c=await caches.open('ferrumcrumb');\
+             await c.put('/x',new Response('ferrumcrumb'))}catch{}\
+             let o=indexedDB.open('ferrumcrumb');\
+             o.onupgradeneeded=()=>o.result.createObjectStore('ferrumcrumb').put('ferrumcrumb',1);\
+             o.onsuccess=()=>{o.result.close();document.title='Stored'}})().catch(e=>document.title=''+e)</script>"
+            .into(),
+        "/look" => "<script>(async()=>{let n=[];if(document.cookie)n.push('cookie');\
+             if(localStorage.jar)n.push('local');if((await indexedDB.databases()).length)n.push('database');\
+             if((await caches.keys()).length)n.push('cache');\
+             document.title=n.length?'Found '+n.join(' '):'Found nothing'})()</script>"
+            .into(),
         "/post" => send_form("/receipt"),
         "/receipt" if method == "POST" => title("Posted"),
         "/receipt" => title("Replayed"),

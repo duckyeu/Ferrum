@@ -1,4 +1,4 @@
-use crate::{Command, Page};
+use crate::{Command, Page, Panel};
 
 /// Windows virtual key codes. AltGr and system shortcuts must pass through.
 pub fn shortcut(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Command> {
@@ -31,6 +31,7 @@ pub fn shortcut(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Command>
         (true, _, false, 0xbb | 0x6b) => ZoomIn,
         (true, false, false, 0xbd | 0x6d) => ZoomOut,
         (true, false, false, 0x30 | 0x60) => ZoomReset,
+        (true, true, false, 0x2e) => Show(Panel::ClearData),
         _ => return None,
     })
 }
