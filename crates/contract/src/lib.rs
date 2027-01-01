@@ -316,6 +316,8 @@ pub enum Command {
     InPage(PageAction),
     /// Leaves the full screen of a page, or changes that of the window.
     ToggleFullscreen,
+    /// Opens or closes the developer tools of the selected page.
+    ToggleTools,
     LayoutChanged,
     CloseWindow,
     /// Forgets one page on one day.

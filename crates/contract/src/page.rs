@@ -48,4 +48,5 @@ pub enum PageAction {
     PastePlain,
     SelectAll,
     Search,
+    Inspect,
 }

@@ -8,6 +8,7 @@ pub fn shortcut(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Command>
             FocusAddress
         }
         (false, false, false, 0x79) | (false, false, true, 0x46) => ShowMenu,
+        (false, false, false, 0x7b) | (true, true, false, 0x49) => ToggleTools,
         (false, false, false, 0x7a) => ToggleFullscreen,
         (true, false, false, 0x54) => NewTab,
         (true, false, false, 0x46) => ShowFind,

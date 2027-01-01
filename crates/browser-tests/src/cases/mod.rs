@@ -35,4 +35,5 @@ pub const ALL: &[Case] = &[
     ("downloads-leave", downloads::leave),
     ("web-menus", web::menus),
     ("web-fullscreen", web::fullscreen),
+    ("web-tools", web::tools),
 ];
