@@ -65,11 +65,27 @@ impl Test {
     /// Release browsers only know the Downloads folder of the user, which tests must
     /// not touch.
     pub fn can_download(&self) -> bool {
-        let debug = self.exe.parent().is_some_and(|dir| dir.ends_with("debug"));
+        let debug = self.is_debug();
         if !debug {
             self.note("not tested: only debug builds can save to a folder of the test");
         }
         debug
+    }
+
+    /// A browser that lets pages rest after so many milliseconds: freezing, closing.
+    /// Release browsers only know the deadlines that people can choose.
+    pub fn resting(&self, deadlines: &str) -> Option<Browser> {
+        if !self.is_debug() {
+            self.note("not tested: only debug builds have short deadlines");
+            return None;
+        }
+        let mut command = self.command(&["--profile", "test"]);
+        command.env("FERRUM_TEST_REST", deadlines);
+        Some(Browser::launch(command))
+    }
+
+    fn is_debug(&self) -> bool {
+        self.exe.parent().is_some_and(|dir| dir.ends_with("debug"))
     }
 
     /// The saved state of a profile.

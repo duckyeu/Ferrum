@@ -52,6 +52,8 @@ pub enum Notice {
     Capture(bool),
     /// The user typed into the document.
     Typed,
+    /// The last request that sent something has ended.
+    Sent,
     /// A new document replaced the last one.
     Document,
     /// A frame loads in this renderer process.

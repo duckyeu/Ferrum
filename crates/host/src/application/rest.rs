@@ -10,8 +10,6 @@ use ferrum_resources::{LowMemory, Process, Sampler, share, system_memory};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-/// Pages rest on their own only after Chromium is proven to notice hidden tabs.
-const AUTOMATIC: bool = false;
 /// After an attempt that got no answer.
 const RETRY: Duration = Duration::from_secs(600);
 /// How long one signal of Windows counts as low memory.
@@ -168,8 +166,13 @@ impl Application {
         if life.is_some_and(|l| l.typed) {
             all.set(Reason::Typed, true);
         }
-        if self.views.get(&id).is_some_and(|v| v.has_dev_tools()) {
-            all.set(Reason::DevTools, true);
+        if let Some(view) = self.views.get(&id) {
+            if view.has_dev_tools() {
+                all.set(Reason::DevTools, true);
+            }
+            if view.is_sending() {
+                all.set(Reason::Transfer, true);
+            }
         }
         all
     }
@@ -257,7 +260,7 @@ impl Application {
         let rules = Rules::new(self.tabs.snapshot().settings.memory, installed);
         #[cfg(debug_assertions)]
         let rules = rules.and_then(|r| test_rules().or(Some(r)));
-        let Some(rules) = rules.filter(|_| AUTOMATIC) else {
+        let Some(rules) = rules else {
             return Plan::default();
         };
         let pressure = if self.rest.low_until.is_some_and(|until| now < until) {

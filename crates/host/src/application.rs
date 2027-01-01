@@ -330,6 +330,7 @@ impl Application {
             Notice::Audible => return self.protect(id, Reason::Audio, true),
             Notice::Capture(on) => return self.protect(id, Reason::Capture, on),
             Notice::Typed => return self.typed(id),
+            Notice::Sent => return self.attend(),
             Notice::Document => return self.new_document(id),
             Notice::Process { id: process, main } => return self.owned_by(id, process, main),
             Notice::Reply(number, body) => {
@@ -659,6 +660,11 @@ impl Application {
         let Some((key, context)) = self.context.take() else {
             return false;
         };
+        use PageAction::{Cut, Paste, PastePlain, Redo, Undo};
+        if matches!(action, Cut | Paste | PastePlain | Redo | Undo) {
+            // The menu edits without a key that Chromium would report.
+            self.typed(active);
+        }
         let Some(view) = self.views.get(&active).filter(|v| v.key == key) else {
             return false;
         };

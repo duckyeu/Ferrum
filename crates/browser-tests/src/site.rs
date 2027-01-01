@@ -48,6 +48,11 @@ impl Site {
         self.counts.lock().unwrap().insert("mended".into(), 1);
     }
 
+    /// Lets uploads to `/upload` end.
+    pub fn accept(&self) {
+        self.counts.lock().unwrap().insert("accepted".into(), 1);
+    }
+
     /// Requests for a path, or for a method and a path such as `POST /form`.
     pub fn count(&self, request: &str) -> usize {
         *self.counts.lock().unwrap().get(request).unwrap_or(&0)
@@ -117,6 +122,9 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
             );
         }
         _ => {}
+    }
+    while path == "/upload" && !counts.lock().unwrap().contains_key("accepted") {
+        std::thread::sleep(Duration::from_millis(20));
     }
     let body = page(path, method, nth, origin);
     let status = if body.is_some() {
@@ -288,7 +296,38 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
                      x+=box.offsetHeight}document.title='Speed '+\
                      Math.round(performance.now()-t)},300)</script>"
             .into(),
-        "/seen" | "/hidden" => String::new(),
+        "/seen" | "/hidden" | "/frozen" | "/resumed" | "/upload" => String::new(),
+        // Says when Chromium stops it, and how far down it is.
+        "/tall" => {
+            "<div style='height:5000px'></div>".to_owned()
+                + &format!(
+                    "<script>onclick=()=>scrollTo(0,1600);onscroll=()=>{{document.title=\
+                     `Tall {nth} at ${{Math.round(scrollY)}}`}};document.onfreeze=()=>\
+                     navigator.sendBeacon('/frozen','x');document.onresume=()=>fetch('/resumed');\
+                     requestAnimationFrame(()=>setTimeout(()=>{{if(!scrollY)\
+                     document.title='Tall {nth}'}},120))</script>"
+                )
+        }
+        "/typed" => {
+            format!("<textarea autofocus style='{COVER}' oninput=\"document.title='Typed'\">")
+                + "</textarea>"
+                + &ready("Empty field")
+        }
+        // Too low and too quiet for people, but Chromium counts it.
+        "/sound" => {
+            button(
+                "Play",
+                "const a=new AudioContext,o=a.createOscillator(),g=a.createGain();\
+                 o.frequency.value=30;g.gain.value=.004;o.connect(g).connect(a.destination);\
+                 o.start();window.stop=()=>o.stop();document.title='Playing'",
+            ) + &ready("Silent page")
+        }
+        "/sender" => {
+            button(
+                "Send",
+                "fetch('/upload',{method:'POST',body:'x'});document.title='Sending'",
+            ) + &ready("Page with an upload")
+        }
         // Says how much ran while it was in the background.
         "/busy" => "<script>let f=0,t=0,a=0,b=0,r=0;onresize=()=>r++;(function draw(){f++;\
                     requestAnimationFrame(draw)})();setInterval(()=>t++,10);\

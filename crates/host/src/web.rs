@@ -108,6 +108,7 @@ impl WebView {
             find_visible: find_visible.clone(),
             find_requests: find_requests.clone(),
             quiet: Default::default(),
+            sending: Default::default(),
             icon_requested: Default::default(),
             navigations: Default::default(),
             forms: Default::default(),
@@ -254,6 +255,10 @@ impl WebView {
 
     pub fn has_dev_tools(&self) -> bool {
         self.host().is_some_and(|host| host.has_dev_tools() != 0)
+    }
+
+    pub fn is_sending(&self) -> bool {
+        self.target.sending.load(Ordering::Acquire) != 0
     }
 
     pub fn is_shown(&self) -> bool {

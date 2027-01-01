@@ -319,10 +319,12 @@ fn picture(window: HWND) -> Option<Picture> {
 impl Browser {
     #[track_caller]
     pub fn start(test: &Test, arguments: &[&str]) -> Self {
-        let mut process = test
-            .command(arguments)
-            .spawn()
-            .expect("the browser did not start");
+        Self::launch(test.command(arguments))
+    }
+
+    #[track_caller]
+    pub fn launch(mut command: std::process::Command) -> Self {
+        let mut process = command.spawn().expect("the browser did not start");
         let id = process.id();
         let mut window = None;
         wait("the browser window", || {

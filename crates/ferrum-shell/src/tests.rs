@@ -486,13 +486,14 @@ fn a_tab_menu_offers_what_the_tab_can_do() {
             "Duplicate tab",
             "Mute tab",
             "Put tab to sleep…",
+            "Never put this site to sleep",
             "Close tab",
             "Close other tabs",
             "Close tabs to the right"
         ]
     );
     // "Close other tabs" spares the pinned one.
-    let index = 6;
+    let index = 7;
     b.click(MENU.with(index + 1));
     assert_eq!(
         b.take(),

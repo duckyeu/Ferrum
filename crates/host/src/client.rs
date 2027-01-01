@@ -8,7 +8,7 @@ use ferrum_core::navigation::{WebUrl, clean_title};
 use ferrum_core::visits::{Failure, HistoryPosition, Navigations, VisibleEntry};
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 
@@ -22,6 +22,8 @@ pub struct Target {
     pub find_requests: Arc<Mutex<FindRequests>>,
     /// The browser closes this page on its own. It must not ask the user anything.
     pub quiet: Arc<AtomicBool>,
+    /// Requests with a body, such as uploads, that the page has not finished.
+    pub sending: Arc<AtomicUsize>,
     pub icon_requested: Arc<AtomicU64>,
     pub navigations: Arc<Mutex<Navigations>>,
     /// Addresses of downloads that answered a form.
@@ -299,6 +301,16 @@ wrap_request_handler! {
             1
         }
 
+        fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            request: Option<&mut Request>, _navigation: i32, _download: i32, _initiator: Option<&CefString>,
+            _disable_default: Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            // Only requests that send something are followed, all others take the short way.
+            let sends = request.is_some_and(|r| {
+                !matches!(CefString::from(&r.method()).to_string().as_str(), "GET" | "HEAD" | "OPTIONS")
+            });
+            sends.then(|| Upload::new(Arc::new(Sending::new(&self.target))))
+        }
+
         fn on_certificate_error(&self, _browser: Option<&mut Browser>, _error: Errorcode, _url: Option<&CefString>,
             _ssl_info: Option<&mut Sslinfo>, _callback: Option<&mut Callback>) -> i32 {
             0 // CEF cancels when a certificate error is not handled. No exception path.
@@ -313,6 +325,57 @@ wrap_request_handler! {
                 "The page process stopped. Ferrum can't safely repeat its last request."
             };
             self.target.send(Notice::Failed(retry, explanation));
+        }
+    }
+}
+
+/// A request with a body that is under way. Chromium holds its handler until the end.
+struct Sending {
+    target: Target,
+    ended: AtomicBool,
+}
+
+impl Sending {
+    fn new(target: &Target) -> Self {
+        target.sending.fetch_add(1, Ordering::AcqRel);
+        Self {
+            target: target.clone(),
+            ended: AtomicBool::new(false),
+        }
+    }
+
+    fn end(&self) {
+        if !self.ended.swap(true, Ordering::AcqRel)
+            && self.target.sending.fetch_sub(1, Ordering::AcqRel) == 1
+        {
+            self.target.send(Notice::Sent);
+        }
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+wrap_resource_request_handler! {
+    struct Upload { sending: Arc<Sending> }
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+            ReturnValue::CONTINUE // The default of the binding cancels.
+        }
+
+        fn on_resource_response(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>, response: Option<&mut Response>) -> i32 {
+            // Everything was sent. Pages often ignore a short answer, and Chromium keeps
+            // the request then. An answer without a length may still be written.
+            let name = CefString::from("Content-Length");
+            if response.is_some_and(|r| !CefString::from(&r.header_by_name(Some(&name))).to_string().is_empty()) {
+                self.sending.end();
+            }
+            0
         }
     }
 }
