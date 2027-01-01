@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 
-struct Application {
+pub struct Application {
     bus: Events,
     tabs: Tabs,
     views: HashMap<TabId, WebView>,
@@ -45,12 +45,8 @@ struct Application {
     rest: rest::Rest,
 }
 
-pub fn run(
-    start: Instant,
-    tabs: Tabs,
-    profile: Option<Profile>,
-    address: Option<String>,
-) -> io::Result<()> {
+/// Shows the window. Chromium need not be ready, and nothing here waits for it.
+pub fn open(start: Instant, tabs: Tabs, profile: Option<Profile>) -> io::Result<Application> {
     let bus = Events::default();
     let private = tabs.snapshot().private;
     let ui = bus.clone();
@@ -81,6 +77,12 @@ pub fn run(
     };
     app.window.show();
     app.tabs.metrics_mut().startup_ms = Reading::Measured(monitor::elapsed(start));
+    Ok(app)
+}
+
+/// Loads the first page and works until the window is closed.
+pub fn run(mut app: Application, address: Option<String>) {
+    let bus = app.bus.clone();
     if let Some(address) = address {
         let selected = app.tabs.active();
         if app
@@ -108,7 +110,11 @@ pub fn run(
         app.sync(true);
     }
     bus.run(move |event| app.handle(event));
-    Ok(())
+}
+
+/// Chromium did not start.
+pub fn abandon(mut app: Application) {
+    app.window.destroy();
 }
 
 impl Application {

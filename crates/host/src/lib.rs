@@ -92,26 +92,33 @@ pub unsafe extern "C" fn RunWinMain(
         log_severity: LogSeverity::DISABLE,
         ..Default::default()
     };
-    let mut app = bootstrap::Policies::new(launch.tabs.snapshot().settings.hardware_acceleration);
-    if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) == 0 {
-        return 3;
-    }
     launch.tabs.set_clock(clock::local);
     if let Some(profile) = &mut launch.profile {
         match profile.history() {
             Ok(history) => launch.tabs.set_history(history),
-            Err(error) => {
-                shutdown();
-                return refuse(&error);
-            }
+            Err(error) => return refuse(&error),
         }
     }
-    let outcome = if launch.probe {
-        probe::run()
-    } else if application::run(start, launch.tabs, launch.profile, launch.address).is_ok() {
-        0
+    let mut app = bootstrap::Policies::new(launch.tabs.snapshot().settings.hardware_acceleration);
+    // The window appears first, because Chromium needs longer than everything else.
+    let window = if launch.probe {
+        None
     } else {
-        6
+        match application::open(start, launch.tabs, launch.profile) {
+            Ok(window) => Some(window),
+            Err(_) => return 6,
+        }
+    };
+    if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) == 0 {
+        window.map(application::abandon);
+        return 3;
+    }
+    let outcome = match window {
+        None => probe::run(),
+        Some(window) => {
+            application::run(window, launch.address);
+            0
+        }
     };
     shutdown();
     if let Some(root) = launch.ephemeral

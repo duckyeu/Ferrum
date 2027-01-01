@@ -348,7 +348,9 @@ impl Browser {
     }
 
     /// Starts without any of the waiting that would hide how long it takes. Returns the
-    /// milliseconds until the window is visible, painted and shows a page.
+    /// milliseconds until the window is visible, gives a painted picture of itself and shows
+    /// a page. The picture needs the thread of the window, which also starts Chromium, so
+    /// the first frame can be on the screen long before.
     #[track_caller]
     pub fn start_timed(test: &Test, arguments: &[&str], title: &str) -> (Self, [f64; 3]) {
         let begin = Instant::now();

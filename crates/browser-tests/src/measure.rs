@@ -53,7 +53,7 @@ fn start(test: &Test) {
         }
     }
     for (which, profile) in ["new profile", "used profile"].iter().enumerate() {
-        for (list, what) in times.iter().zip(["window", "shell painted", "page loaded"]) {
+        for (list, what) in times.iter().zip(["window", "shell answers", "page loaded"]) {
             let values = list.iter().map(|v| v[which]).collect();
             report(test, &format!("{profile}: {what}"), "ms", values);
         }
