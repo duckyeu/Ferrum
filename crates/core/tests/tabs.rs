@@ -1,4 +1,6 @@
-use ferrum_contract::{ClearData, Command::*, Layout, Lifecycle::*, Page, Settings, TabId, Theme};
+use ferrum_contract::{
+    ClearData, Command::*, Layout, Lifecycle::*, Link, Page, SearchEngine, Settings, TabId, Theme,
+};
 use ferrum_core::{
     navigation::WebUrl,
     profile::{MAX_TABS, ProfileData},
@@ -650,4 +652,112 @@ fn protection_is_turned_off_for_one_site_and_kept() {
     assert!(!t.snapshot().selected().unwrap().unprotected);
     let t = Tabs::new("".into(), true, data);
     assert!(t.unprotected().is_empty(), "a private window knows nothing");
+}
+
+#[test]
+fn new_tabs_open_next_to_the_one_they_come_from() {
+    let mut t = profile();
+    let urls = |t: &Tabs| -> Vec<String> {
+        let tabs = t.snapshot().tabs.iter();
+        tabs.map(|t| t.url.trim_start_matches("https://").replace(".test/", ""))
+            .collect()
+    };
+    let open = |t: &mut Tabs, name: &str, background| {
+        let url = WebUrl::parse(&format!("https://{name}.test/")).unwrap();
+        t.open_web(url, background);
+    };
+    visit(&mut t, "https://a.test/", true);
+    open(&mut t, "z", false);
+    t.dispatch(SelectIndex(0));
+    // Links opened in the background keep the order in which they were opened.
+    open(&mut t, "b", true);
+    open(&mut t, "c", true);
+    assert_eq!(urls(&t), ["a", "b", "c", "z"]);
+    open(&mut t, "now", false);
+    assert_eq!(urls(&t), ["a", "now", "b", "c", "z"]);
+    let pinned = t.snapshot().tabs[4].id;
+    t.dispatch(TogglePin(pinned));
+    t.dispatch(SelectIndex(0));
+    open(&mut t, "d", true);
+    assert_eq!(urls(&t), ["z", "d", "a", "now", "b", "c"]);
+}
+
+#[test]
+fn a_certain_closed_tab_can_be_reopened() {
+    let mut t = profile();
+    for name in ["one", "two", "three"] {
+        visit(&mut t, &format!("https://{name}.test/"), true);
+        let id = t.active();
+        t.dispatch(NewTab);
+        t.close_confirmed(id);
+    }
+    let closed = t.snapshot().closed.clone();
+    assert_eq!(closed[0].url, "https://three.test/");
+    t.dispatch(ReopenClosed(closed[1].id));
+    assert_eq!(t.snapshot().selected().unwrap().url, "https://two.test/");
+    assert_eq!(t.snapshot().closed.len(), 2);
+    let count = t.snapshot().tabs.len();
+    t.dispatch(ReopenClosed(closed[1].id));
+    assert_eq!(t.snapshot().tabs.len(), count);
+}
+
+#[test]
+fn an_own_search_engine_is_kept_and_shortcuts_go_elsewhere() {
+    let mut t = profile();
+    let leads = |t: &mut Tabs, text: &str| match t.dispatch(Submit(text.into())) {
+        Effect::Navigate(url) => url.into_string(),
+        _ => panic!("no navigation"),
+    };
+    let wanted = Settings {
+        search: SearchEngine::Custom,
+        ..Default::default()
+    };
+    t.dispatch(SetSettings(wanted));
+    assert_eq!(t.snapshot().settings.search, SearchEngine::DuckDuckGo);
+    t.dispatch(SetSearch("https://find.test/".into()));
+    assert!(t.snapshot().search_template.is_empty());
+    t.dispatch(SetSearch("find.test/?q=%s".into()));
+    assert_eq!(
+        leads(&mut t, "two words"),
+        "https://find.test/?q=two%20words"
+    );
+    assert_eq!(
+        leads(&mut t, "!gh ferrum"),
+        "https://github.com/search?q=ferrum"
+    );
+    let bytes = serde_json::to_vec(&t.take_save().unwrap()).unwrap();
+    let t = Tabs::new(
+        "primary".into(),
+        false,
+        serde_json::from_slice(&bytes).unwrap(),
+    );
+    assert_eq!(t.snapshot().settings.search, SearchEngine::Custom);
+}
+
+#[test]
+fn shortcuts_of_the_user_come_first_on_a_new_tab() {
+    let mut t = profile();
+    visit(&mut t, "https://often.test/", true);
+    let pin = |old: Option<&str>, title: &str, url: &str| PinSite {
+        old: old.map(str::to_owned),
+        site: Link {
+            title: title.into(),
+            url: url.into(),
+        },
+    };
+    t.dispatch(pin(None, "Mine", "https://mine.test/"));
+    t.dispatch(pin(None, "Again", "https://mine.test/"));
+    t.dispatch(pin(None, "Script", "javascript:alert(1)"));
+    t.dispatch(NewTab);
+    let shown = |t: &Tabs| -> Vec<String> {
+        let sites = t.snapshot().sites.iter();
+        sites.map(|s| format!("{} {}", s.title, s.url)).collect()
+    };
+    assert_eq!(shown(&t)[0], "Mine https://mine.test/");
+    assert!(shown(&t)[1].ends_with("https://often.test/"));
+    t.dispatch(pin(Some("https://mine.test/"), "New", "https://new.test/"));
+    assert_eq!(shown(&t)[0], "New https://new.test/");
+    assert_eq!(t.take_save().unwrap().pins.len(), 1);
+    t.dispatch(UnpinSite("https://new.test/".into()));
+    assert_eq!(shown(&t).len(), 1);
 }

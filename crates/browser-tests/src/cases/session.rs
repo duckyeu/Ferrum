@@ -22,7 +22,7 @@ pub fn layouts(test: &Test) {
     // The page is a card with a gap of 6 beside and below it.
     let [x, top, wide, _] = b.page_area().expect("no page is visible");
     assert!(near(x, 6.0) && top < 90.0, "the page starts at {x}, {top}");
-    b.key(VK_A, CTRL_SHIFT);
+    b.key(VK_OEM_COMMA, CTRL_SHIFT);
     wait_page_area(&b, "room for a sidebar", |a| {
         near(a[0], 232.0) && near(a[2], wide - 226.0) && a[1] < top
     });
@@ -47,9 +47,9 @@ pub fn layouts(test: &Test) {
         near(a[0], 6.0) && near(a[2], wide - 226.0)
     });
     test.picture(&b, "right");
-    b.key(VK_A, CTRL_SHIFT);
+    b.key(VK_OEM_COMMA, CTRL_SHIFT);
     wait_page_area(&b, "tabs at the top", |a| near(a[2], wide));
-    b.key(VK_A, CTRL_SHIFT);
+    b.key(VK_OEM_COMMA, CTRL_SHIFT);
     wait_page_area(&b, "tabs at the side", |a| near(a[0], 232.0));
     b.stop();
     let state = test.state("test").expect("no saved state");

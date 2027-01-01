@@ -3,7 +3,8 @@
 //! before Enter.
 use crate::filter;
 use ferrum_contract::{Bookmark, Command, Page, PageVisit, Snapshot, Tab};
-use ferrum_core::navigation::{Intent, internal_url, search_name, understand};
+use ferrum_core::bangs;
+use ferrum_core::navigation::{Intent, internal_url, understand};
 use ferrum_ui::editor::Editor;
 use ferrum_ui::geom::Rect;
 use std::collections::HashSet;
@@ -95,13 +96,22 @@ fn rate(words: &[String], title: &str, address: &str) -> Option<u32> {
 pub fn suggest(typed: &str, view: &Snapshot) -> Vec<Suggestion> {
     let mut list = Vec::new();
     let first = match understand(typed) {
-        Some(Intent::Search(query)) => Some(Suggestion {
-            kind: Kind::Search,
-            title: query.to_owned(),
-            detail: format!("Search {}", search_name(view.settings.search)),
-            action: Command::Submit(typed.to_owned()),
-            text: typed.to_owned(),
-        }),
+        Some(Intent::Search(query)) => {
+            let bang = bangs::find(query);
+            let engine = bangs::name(view.settings.search, &view.search_template);
+            let (title, detail) = match &bang {
+                Some(b) if b.words.is_empty() => (b.name, format!("Open with !{}", b.shortcut)),
+                Some(b) => (b.words.as_str(), format!("Search {}", b.name)),
+                None => (query, format!("Search {engine}")),
+            };
+            Some(Suggestion {
+                kind: Kind::Search,
+                title: title.to_owned(),
+                detail,
+                action: Command::Submit(typed.to_owned()),
+                text: typed.to_owned(),
+            })
+        }
         Some(Intent::Address(url)) => Some(Suggestion {
             kind: Kind::Address,
             title: readable(url.as_str()).0.to_owned(),

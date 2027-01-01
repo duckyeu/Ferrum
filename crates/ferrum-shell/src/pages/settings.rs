@@ -41,7 +41,7 @@ const ACCENTS: [(Accent, &str); 5] = [
     (Accent::Graphite, "Graphite"),
 ];
 
-const KEYS: [(&str, &str); 16] = [
+const KEYS: [(&str, &str); 17] = [
     ("New tab", "Ctrl+T"),
     ("Close tab", "Ctrl+W"),
     ("Reopen closed tab", "Ctrl+Shift+T"),
@@ -54,7 +54,8 @@ const KEYS: [(&str, &str); 16] = [
     ("Bookmark this page", "Ctrl+D"),
     ("Downloads", "Ctrl+J"),
     ("Zoom", "Ctrl++, Ctrl+−, Ctrl+0"),
-    ("Switch between tab layouts", "Ctrl+Shift+A"),
+    ("Search tabs", "Ctrl+Shift+A"),
+    ("Switch between tab layouts", "Ctrl+Shift+,"),
     ("Private window", "Ctrl+Shift+N"),
     ("Clear browsing data", "Ctrl+Shift+Del"),
     ("Menu", "F10"),
@@ -145,7 +146,7 @@ impl Shell {
         row(
             "Tabs",
             "Position",
-            "Changes at once. Ctrl+Shift+A switches between top and side.",
+            "Changes at once. Ctrl+Shift+, switches between top and side.",
             "layout vertical horizontal sidebar left right top",
             Control::Segments(vec![
                 pick("Top", layout(Layout::Horizontal)),
@@ -175,6 +176,7 @@ impl Shell {
                 self.with_settings(|s| s.restore_session ^= true),
             ),
         );
+        let own = Msg::Form(Subject::Search(self.view.search_template.to_string()));
         let engine = |engine| {
             (
                 s.search == engine,
@@ -190,7 +192,23 @@ impl Shell {
                 pick("DuckDuckGo", engine(SearchEngine::DuckDuckGo)),
                 pick("Google", engine(SearchEngine::Google)),
                 pick("Bing", engine(SearchEngine::Bing)),
+                (
+                    "Your own",
+                    s.search == SearchEngine::Custom,
+                    if self.view.search_template.is_empty() {
+                        own.clone()
+                    } else {
+                        self.with_settings(|s| s.search = SearchEngine::Custom)
+                    },
+                ),
             ]),
+        );
+        row(
+            "Search",
+            "Your own search engine",
+            "Any site with a search page. Words such as !w or !gh search one site directly.",
+            "custom template address bang shortcut",
+            Control::Button("Edit…", own),
         );
         row(
             "Downloads",

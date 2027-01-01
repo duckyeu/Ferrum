@@ -28,6 +28,7 @@ pub const ALL: &[Case] = &[
     ("library-files", library::files),
     ("library-clear", library::clear),
     ("library-exit", library::exit),
+    ("library-search", library::search),
     ("privacy-shield", privacy::shield),
     ("privacy-cookies", privacy::cookies),
     ("privacy-signal", privacy::signal),

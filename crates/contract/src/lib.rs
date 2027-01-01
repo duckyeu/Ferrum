@@ -70,6 +70,8 @@ pub enum SearchEngine {
     DuckDuckGo,
     Google,
     Bing,
+    /// Uses `Snapshot::search_template`.
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -258,6 +260,12 @@ pub struct Snapshot {
     pub profile: String,
     pub private: bool,
     pub can_reopen: bool,
+    /// Closed tabs that can be opened again, newest first.
+    pub closed: Arc<[ClosedTab]>,
+    /// Address of the user's own search engine with `%s` for the words, or nothing.
+    pub search_template: Arc<str>,
+    /// What a new tab page offers. Only kept up to date while one is shown.
+    pub sites: Arc<[Site]>,
     pub bookmarks: Arc<[Bookmark]>,
     pub history: History,
     /// Number of the current day at this place, for names such as "Today".
@@ -369,4 +377,13 @@ pub enum Command {
     ToggleProtection,
     /// Uses this DNS server from now on.
     SetDns(String),
+    ReopenClosed(u64),
+    /// Uses this search engine from now on. The address has `%s` for the words.
+    SetSearch(String),
+    /// Keeps a shortcut on the new tab page, or replaces the one with the first address.
+    PinSite {
+        old: Option<String>,
+        site: Link,
+    },
+    UnpinSite(String),
 }

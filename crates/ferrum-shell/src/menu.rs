@@ -199,7 +199,8 @@ impl Shell {
                 "F11",
                 send(Command::ToggleFullscreen),
             ),
-            Item::new(icon, label, "Ctrl+Shift+A", send(Command::ToggleLayout)),
+            Item::new(Icon::Tabs, "Search tabs…", "Ctrl+Shift+A", Msg::TabSearch),
+            Item::new(icon, label, "Ctrl+Shift+,", send(Command::ToggleLayout)),
             Item::new(
                 Icon::Settings,
                 "Settings",

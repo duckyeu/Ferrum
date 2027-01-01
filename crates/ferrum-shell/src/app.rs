@@ -5,6 +5,7 @@ use crate::form::{FORM, Form, Subject};
 use crate::menu::{Dialog, Menu};
 use crate::omnibox::Omnibox;
 use crate::tabs::Strip;
+use crate::tabsearch::{self, Found, TabSearch};
 use crate::theme::{Metrics, Palette, System};
 use ferrum_contract::{
     Bookmark, Command, CommandSink, Icon as Favicon, Layout, Motion, Page, PageVisit, Panel,
@@ -68,6 +69,10 @@ pub enum Msg {
     Window(Effect),
     Form(Subject),
     ShieldMenu,
+    TabSearch,
+    FoundTab(Found),
+    /// For a site on the new tab page.
+    SiteMenu(usize),
     /// Turns a choice of the form on or off.
     Check(usize),
     /// Save or cancel.
@@ -146,6 +151,7 @@ pub struct Shell {
     pub days: Lines<Arc<PageVisit>>,
     pub shelf: Lines<Bookmark>,
     pub form: Option<Form>,
+    pub tab_search: Option<TabSearch>,
     pub toast: Option<(u64, String)>,
     toasts: u64,
     /// Who fills the screen and how to leave. Messages of a page never replace it.
@@ -184,6 +190,7 @@ impl Shell {
             days: Lines::default(),
             shelf: Lines::default(),
             form: None,
+            tab_search: None,
             toast: None,
             toasts: 0,
             full_hint: None,
@@ -695,6 +702,13 @@ impl App for Shell {
                     self.open_menu(menu, cx);
                 }
             }
+            Msg::TabSearch => self.open_tab_search(cx),
+            Msg::FoundTab(found) => self.choose_tab(found),
+            Msg::SiteMenu(i) => {
+                if let Some(menu) = self.site_menu(i, cx) {
+                    self.open_menu(menu, cx);
+                }
+            }
             Msg::Check(i) => self.check(i),
             Msg::EndForm(save) => self.end_form(save, cx),
         }
@@ -710,6 +724,9 @@ impl App for Shell {
         }
         if self.form.is_some() {
             return self.form_key(key, cx);
+        }
+        if self.tab_search.is_some() {
+            return self.tab_search_key(key, cx);
         }
         match cx.focused() {
             ADDRESS => self.address_key(key, cx),
@@ -776,6 +793,10 @@ impl App for Shell {
             cx.send(Msg::Form(Subject::ClearData));
             return true;
         }
+        if command == Command::Show(Panel::TabSearch) {
+            cx.send(Msg::TabSearch);
+            return true;
+        }
         if command == Command::ShowFind && self.page() != Page::Web {
             // Lists and settings have their own search.
             cx.focus(SEARCH);
@@ -790,6 +811,7 @@ impl App for Shell {
             ADDRESS => Some(&mut self.address.editor),
             FIND => Some(&mut self.finder.editor),
             SEARCH => Some(&mut self.query),
+            tabsearch::FIELD => self.tab_search.as_mut().map(|t| &mut t.editor),
             _ => self.form_editor(id),
         }
     }
@@ -803,6 +825,7 @@ impl App for Shell {
                 match_case: self.finder.match_case,
             }),
             SEARCH => cx.scroll_to(PAGE, 0.0),
+            tabsearch::FIELD => self.tab_search_edited(cx),
             _ => {}
         }
     }
@@ -826,6 +849,7 @@ impl App for Shell {
             }
             DIALOG if cx.active() => cx.send(Msg::Answer(false)),
             FORM => self.form = None,
+            tabsearch::TABS => self.tab_search = None,
             _ => {}
         }
     }

@@ -3,7 +3,8 @@
 use crate::app::{Msg, Shell};
 use crate::theme::{BODY, HEADING, SMALL};
 use crate::widgets::{View, button, field_style, switch};
-use ferrum_contract::{Bookmark, ClearData, Command};
+use ferrum_contract::{Bookmark, ClearData, Command, Link};
+use ferrum_core::bangs;
 use ferrum_core::navigation::{Intent, understand};
 use ferrum_core::privacy::dns_server;
 use ferrum_ui::Id;
@@ -35,6 +36,10 @@ pub enum Subject {
     ClearData,
     /// The present address of the user's own DNS server.
     Dns(String),
+    /// The present address of the user's own search engine.
+    Search(String),
+    /// A shortcut on the new tab page that is changed, or a new one.
+    Shortcut(Option<Link>),
 }
 
 pub struct Choice {
@@ -74,6 +79,12 @@ impl Form {
                 add("Folder", "form.folder", &b.folder);
             }
             Subject::Dns(server) => add("Address", "form.address", server),
+            Subject::Search(template) => add("Address", "form.address", template),
+            Subject::Shortcut(link) => {
+                let link = link.clone().unwrap_or_default();
+                add("Name", "form.name", &link.title);
+                add("Address", "form.address", &link.url);
+            }
             Subject::ClearData => {
                 choices.extend(
                     [
@@ -104,7 +115,20 @@ impl Form {
         match self.subject {
             Subject::Bookmark(_) => "Edit bookmark",
             Subject::ClearData => "Clear browsing data",
+            Subject::Search(_) => "Your search engine",
+            Subject::Shortcut(None) => "Add shortcut",
+            Subject::Shortcut(Some(_)) => "Edit shortcut",
             Subject::Dns(_) => "Your DNS server",
+        }
+    }
+
+    fn note(&self) -> &'static str {
+        match self.subject {
+            Subject::Search(_) => {
+                "Open the search page of a site, search for a word and copy the address. \
+                 Put %s in the place of the word."
+            }
+            _ => "",
         }
     }
 
@@ -132,6 +156,19 @@ impl Form {
             Subject::Dns(_) => dns_server(self.text(0))
                 .map(Command::SetDns)
                 .ok_or("Enter an address that starts with https."),
+            Subject::Search(_) => bangs::custom(self.text(0))
+                .map(Command::SetSearch)
+                .ok_or("Enter a web address with %s behind the name of the server."),
+            Subject::Shortcut(old) => {
+                let url = address(self.text(1)).ok_or("Enter a web address.")?;
+                Ok(Command::PinSite {
+                    old: old.as_ref().map(|l| l.url.clone()),
+                    site: Link {
+                        title: self.text(0).into(),
+                        url,
+                    },
+                })
+            }
             Subject::ClearData => {
                 let on = |i: usize| self.choices[i].on;
                 let what = ClearData {
@@ -232,6 +269,9 @@ impl Shell {
                 })
                 .children(|ui| {
                     ui.text(form.title(), HEADING, c.text).done();
+                    if !form.note().is_empty() {
+                        ui.paragraph(form.note(), BODY, c.soft).done();
+                    }
                     for (i, (label, automation, editor)) in form.fields.iter().enumerate() {
                         let id = field(i);
                         let focused = ui.focused(id) && ui.active();

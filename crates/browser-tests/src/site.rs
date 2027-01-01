@@ -278,6 +278,9 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
             "<script>document.title='Signal '+(navigator.globalPrivacyControl||'off')</script>"
                 .into()
         }
+        _ if path.starts_with("/searched?") => "<script>document.title=\
+             'Searched '+new URLSearchParams(location.search).get('for')</script>"
+            .into(),
         "/post" => send_form("/receipt"),
         "/receipt" if method == "POST" => title("Posted"),
         "/receipt" => title("Replayed"),

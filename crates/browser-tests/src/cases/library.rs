@@ -1,9 +1,10 @@
 //! History, bookmarks and what is kept in files.
 use crate::Test;
-use crate::browser::{Browser, CTRL_SHIFT, Mouse, PLAIN, wait};
+use crate::browser::{Browser, CTRL, CTRL_SHIFT, Mouse, PLAIN, wait};
 use crate::uia::Element;
 use std::io::BufRead;
 use std::path::Path;
+use windows::Win32::UI::Accessibility::UIA_HyperlinkControlTypeId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 /// Bookmarks come from and go to the file every browser knows.
@@ -147,4 +148,48 @@ pub fn exit(test: &Test) {
     b.open(&test.site.url("/look"), "Found nothing");
     b.stop();
     assert_eq!(files_with(&folder, &address), [""; 0]);
+}
+
+/// A search engine of the user, the search for tabs, and the sites of a new tab.
+pub fn search(test: &Test) {
+    let b = test.browser(&["--profile", "test"]);
+    b.open("ferrum://settings", "Settings");
+    b.write("search", "own search engine");
+    b.click_named("Edit…");
+    b.write("form.address", &test.site.url("/searched?for=%s"));
+    b.click_named("Save");
+    b.key(VK_T, CTRL);
+    b.wait_page("New tab");
+    b.open("iron & rust", "Searched iron & rust");
+    b.open(&test.site.url("/one"), "First rendered");
+    b.key(VK_W, CTRL);
+    b.wait_page("Settings");
+
+    b.key(VK_A, CTRL_SHIFT);
+    b.write("tabs.search", "first rend");
+    test.picture(&b, "tabs");
+    b.key(VK_RETURN, PLAIN);
+    b.wait_page("First rendered");
+    b.key(VK_A, CTRL_SHIFT);
+    b.write("tabs.search", "settings");
+    b.key(VK_RETURN, PLAIN);
+    b.wait_page("Settings");
+
+    b.key(VK_T, CTRL);
+    b.wait_page("New tab");
+    let tile = |b: &Browser| {
+        let list = b.elements();
+        list.into_iter().find(|e| {
+            e.name == "First rendered" && e.id.is_empty() && e.kind == UIA_HyperlinkControlTypeId
+        })
+    };
+    wait("the site on the new tab", || tile(&b).is_some());
+    b.press(&tile(&b).unwrap(), Mouse::Right);
+    b.click_named("Keep here");
+    test.picture(&b, "sites");
+    wait("the saved shortcut", || {
+        test.state("test")
+            .is_some_and(|s| s["pins"][0]["title"] == "First rendered")
+    });
+    b.stop();
 }

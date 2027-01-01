@@ -1,6 +1,7 @@
 //! Browser-owned tab metadata survives the lifetime of a Chromium browser.
 //! There is one selected tab. A pinned prefix is preserved across every edit.
 use crate::{
+    bangs,
     bookmarks::{self, MAX_BOOKMARKS},
     history,
     navigation::{
@@ -9,12 +10,13 @@ use crate::{
     },
     privacy::{dns_server, downgrade, upgrade},
     profile::{MAX_TABS, MAX_TRAIL, MAX_UNPROTECTED, ProfileData, SavedTab, validated_settings},
+    sites::{MAX_PINS, sites},
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Bookmark, ClearData, Command, DAY, Download, DownloadAction, DownloadId, FindState, History,
-    Icon, Layout, Lifecycle, Page, PageAction, PageVisit, Panel, SecureDns, Security, Settings,
-    Snapshot, Tab, TabId,
+    Bookmark, ClearData, ClosedTab, Command, DAY, Download, DownloadAction, DownloadId, FindState,
+    History, Icon, Layout, Lifecycle, Link, Page, PageAction, PageVisit, Panel, SearchEngine,
+    SecureDns, Security, Settings, Snapshot, Tab, TabId,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -231,7 +233,11 @@ pub struct Tabs {
     view: Snapshot,
     next_id: u64,
     trails: HashMap<TabId, Trail>,
-    closed: VecDeque<SavedTab>,
+    closed: VecDeque<(u64, SavedTab)>,
+    next_closed: u64,
+    /// The last tab opened behind the selected one. The next one follows it.
+    last_child: Option<TabId>,
+    pins: Vec<Link>,
     initial_acceleration: bool,
     dirty: bool,
     /// Seconds since 1970 on the local clock.
@@ -262,12 +268,16 @@ impl Tabs {
                     data.history
                 },
                 dns_template: data.dns_template.into(),
+                search_template: data.search_template.into(),
                 today: history::utc_clock().div_euclid(DAY),
                 ..Default::default()
             },
             next_id: 1,
             trails: HashMap::new(),
             closed: VecDeque::new(),
+            next_closed: 1,
+            last_child: None,
+            pins: if private { Vec::new() } else { data.pins },
             initial_acceleration: data.settings.hardware_acceleration,
             dirty: false,
             clock: history::utc_clock,
@@ -308,6 +318,7 @@ impl Tabs {
     pub fn set_history(&mut self, history: History) {
         if !self.view.private {
             self.view.history = history;
+            self.refresh_sites();
         }
     }
 
@@ -353,7 +364,12 @@ impl Tabs {
         self.view.tabs.iter().position(|t| t.id == id)
     }
 
+    /// Adds a tab at the end.
     fn insert(&mut self, item: SavedTab) -> TabId {
+        self.insert_at(item, usize::MAX)
+    }
+
+    fn insert_at(&mut self, item: SavedTab, index: usize) -> TabId {
         let id = TabId(self.next_id);
         self.next_id += 1;
         let mut tab = if let Some(url) = WebUrl::parse(&item.url) {
@@ -389,10 +405,11 @@ impl Tabs {
         };
         tab.pinned = item.pinned;
         tab.muted = item.muted;
+        let pinned = self.view.tabs.partition_point(|t| t.pinned);
         let index = if tab.pinned {
-            self.view.tabs.partition_point(|t| t.pinned)
+            pinned
         } else {
-            self.view.tabs.len()
+            index.clamp(pinned, self.view.tabs.len())
         };
         self.view.tabs.insert(index, tab);
         self.dirty = true;
@@ -432,6 +449,8 @@ impl Tabs {
         data.settings = self.view.settings;
         data.history = self.view.history.clone();
         data.bookmarks = self.view.bookmarks.clone();
+        data.search_template = self.view.search_template.to_string();
+        data.pins = self.pins.clone();
         data.dns_template = self.view.dns_template.to_string();
         data.unprotected = self.unprotected.iter().cloned().collect();
         data.unprotected.sort_unstable();
@@ -450,6 +469,7 @@ impl Tabs {
     fn select(&mut self, id: TabId) {
         let Some(index) = self.index(id) else { return };
         self.view.hovered_url = None;
+        self.last_child = None;
         if let Some(previous) = self.index(self.view.active) {
             let old = &mut self.view.tabs[previous];
             if old.lifecycle == Lifecycle::Active {
@@ -463,6 +483,56 @@ impl Tabs {
             _ => Lifecycle::Active,
         };
         self.dirty = true;
+        self.refresh_sites();
+    }
+
+    /// Counting a long history takes a moment, so it only happens when it is shown.
+    fn refresh_sites(&mut self) {
+        let shown = self.view.selected().is_some_and(|t| t.page == Page::NewTab);
+        if shown && !self.view.private {
+            self.view.sites = sites(
+                &self.pins,
+                &self.view.history,
+                &self.view.bookmarks,
+                self.view.today,
+            )
+            .into();
+        }
+    }
+
+    fn pin_site(&mut self, old: Option<String>, site: Link) {
+        let Some(url) = WebUrl::parse(&site.url).map(WebUrl::into_string) else {
+            self.set_status("A shortcut needs a web address.");
+            return;
+        };
+        let pin = Link {
+            title: clean_title(&site.title),
+            url,
+        };
+        let at = |url: &str| self.pins.iter().position(|p| p.url == url);
+        let place = old.as_deref().and_then(at);
+        if at(&pin.url).is_some_and(|i| Some(i) != place) {
+            self.set_status("There is already a shortcut to this address.");
+            return;
+        }
+        match place {
+            Some(i) => self.pins[i] = pin,
+            None if self.pins.len() == MAX_PINS => {
+                self.set_status("Shortcut limit reached. Remove one to add another.");
+                return;
+            }
+            None => self.pins.push(pin),
+        }
+        self.dirty = true;
+        self.refresh_sites();
+    }
+
+    /// Next to the selected tab, or behind those that were opened from it.
+    fn next_place(&self) -> usize {
+        self.last_child
+            .and_then(|id| self.index(id))
+            .or_else(|| self.index(self.active()))
+            .map_or(usize::MAX, |i| i + 1)
     }
 
     fn add(&mut self, item: SavedTab) -> Effect {
@@ -470,14 +540,10 @@ impl Tabs {
             self.set_status("Tab limit reached. Close a tab to open another.");
             return Effect::None;
         }
-        let id = self.insert(item);
+        let next = self.index(self.active()).map_or(usize::MAX, |i| i + 1);
+        let id = self.insert_at(item, next);
         self.select(id);
-        if self
-            .view
-            .tabs
-            .last()
-            .is_some_and(|t| t.id == id && t.page == Page::NewTab)
-        {
+        if self.tab(id).is_some_and(|t| t.page == Page::NewTab) {
             Effect::FocusAddress
         } else {
             Effect::FocusContent
@@ -518,7 +584,8 @@ impl Tabs {
         if background {
             if self.view.tabs.len() < MAX_TABS {
                 // A link opened in the background is lazy until selected.
-                self.insert(item);
+                let id = self.insert_at(item, self.next_place());
+                self.last_child = Some(id);
             }
             Effect::None
         } else {
@@ -527,7 +594,8 @@ impl Tabs {
     }
 
     fn submit(&mut self, input: &str) -> Effect {
-        match resolve(input, self.view.settings.search) {
+        let template = self.view.search_template.clone();
+        match resolve(input, self.view.settings.search, &template) {
             Some(Destination::Native(page)) => self.open_native(page),
             Some(Destination::Web(url)) => {
                 let typed = url;
@@ -657,9 +725,10 @@ impl Tabs {
             if self.closed.len() == CLOSED_LIMIT {
                 self.closed.pop_front();
             }
-            self.closed.push_back(saved);
+            self.closed.push_back((self.next_closed, saved));
+            self.next_closed += 1;
         }
-        self.view.can_reopen = !self.closed.is_empty();
+        self.closed_changed();
         self.trails.remove(&id);
         self.upgraded.remove(&id);
         if self.view.tabs.is_empty() {
@@ -669,6 +738,35 @@ impl Tabs {
             self.select(self.view.tabs[index.min(self.view.tabs.len() - 1)].id);
         }
         self.dirty = true;
+    }
+
+    fn closed_changed(&mut self) {
+        self.view.can_reopen = !self.closed.is_empty();
+        self.view.closed = self
+            .closed
+            .iter()
+            .rev()
+            .map(|(id, tab)| ClosedTab {
+                id: *id,
+                title: if tab.title.is_empty() {
+                    internal_page(&tab.url)
+                        .map_or(String::new(), |page| native(TabId(0), page).title)
+                } else {
+                    tab.title.clone()
+                },
+                url: tab.url.clone(),
+            })
+            .collect();
+    }
+
+    fn reopen(&mut self, index: Option<usize>) -> Effect {
+        if self.view.tabs.len() < MAX_TABS
+            && let Some((_, item)) = index.and_then(|i| self.closed.remove(i))
+        {
+            self.closed_changed();
+            return self.add(item);
+        }
+        Effect::None
     }
 
     pub fn can_discard(&self, id: TabId) -> bool {
@@ -755,6 +853,9 @@ impl Tabs {
 
     fn set_settings(&mut self, settings: Settings) {
         self.view.settings = validated_settings(settings);
+        if settings.search == SearchEngine::Custom && self.view.search_template.is_empty() {
+            self.view.settings.search = SearchEngine::default();
+        }
         self.view.restart_required = self.initial_acceleration != settings.hardware_acceleration
             || self.initial_signal != settings.privacy_signal;
         self.dirty = true;
@@ -856,7 +957,8 @@ impl Tabs {
         if what.history {
             self.view.history = Default::default();
             self.closed.clear();
-            self.view.can_reopen = false;
+            self.closed_changed();
+            self.refresh_sites();
             self.dirty = true;
         }
         Effect::Clear { what, origins }
@@ -927,10 +1029,26 @@ impl Tabs {
             Discard(id) if self.can_discard(id) => return Effect::ConfirmDiscard(id),
             Discard(_) => self.set_status("Only loaded, unpinned background pages with a recoverable address can be discarded."),
             Reopen => {
-                if self.view.tabs.len() < MAX_TABS && let Some(item) = self.closed.pop_back() {
-                    self.view.can_reopen = !self.closed.is_empty();
-                    return self.add(item);
+                return self.reopen(self.closed.len().checked_sub(1));
+            }
+            ReopenClosed(id) => {
+                return self.reopen(self.closed.iter().position(|c| c.0 == id));
+            }
+            SetSearch(template) => {
+                if let Some(template) = bangs::custom(&template) {
+                    self.view.search_template = template.into();
+                    let mut settings = self.view.settings;
+                    settings.search = SearchEngine::Custom;
+                    self.set_settings(settings);
+                } else {
+                    self.set_status("A search address needs %s behind the name of the server.");
                 }
+            }
+            PinSite { old, site } => self.pin_site(old, site),
+            UnpinSite(url) => {
+                self.pins.retain(|p| p.url != url);
+                self.dirty = true;
+                self.refresh_sites();
             }
             Duplicate(id) => {
                 if let Some(mut item) = self.tab(id).and_then(|t| self.saved(t)) {

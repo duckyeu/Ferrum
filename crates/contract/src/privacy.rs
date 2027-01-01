@@ -21,6 +21,7 @@ impl ClearData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
     ClearData,
+    TabSearch,
 }
 
 /// Who learns the names of visited servers.

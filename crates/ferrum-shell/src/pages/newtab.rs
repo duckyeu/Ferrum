@@ -1,19 +1,21 @@
 //! A field, the sites the user goes to, and nothing else.
 use crate::app::{Msg, PAGE, Shell};
+use crate::form::Subject;
+use crate::menu::{Item, Menu};
 use crate::omnibox::host;
 use crate::tabs::monogram;
 use crate::theme::{BODY, DISPLAY, radius};
 use crate::widgets::View;
-use ferrum_contract::{Command, Link, PageVisit, Snapshot};
+use ferrum_contract::{Command, Link, Site};
 use ferrum_core::navigation::clean_title;
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
 use ferrum_ui::geom::Edges;
 use ferrum_ui::layout::{Align, FILL, Justify, X};
+use ferrum_ui::runtime::Cx;
+use ferrum_ui::scene::Side;
+use ferrum_ui::shape::Icon;
 use ferrum_ui::win::system;
-use std::collections::HashMap;
-
-const TILES: usize = 8;
 const GAP: f32 = 8.0;
 const DAYS: [&str; 7] = [
     "Sunday",
@@ -38,39 +40,6 @@ const MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
-
-/// Bookmarks first, then the sites that were visited on most pages.
-pub fn frequent(view: &Snapshot) -> Vec<Link> {
-    let mut sites: Vec<Link> = Vec::new();
-    let mut add = |link: Link| {
-        if sites.len() < TILES && sites.iter().all(|s| host(&s.url) != host(&link.url)) {
-            sites.push(link);
-        }
-    };
-    for b in view.bookmarks.iter().take(TILES * 4) {
-        add(Link {
-            title: b.title.clone(),
-            url: b.url.clone(),
-        });
-    }
-    let mut visits: HashMap<&str, (usize, usize, &PageVisit)> = HashMap::new();
-    for (age, link) in view.history.iter().map(|v| &**v).enumerate() {
-        let entry = visits.entry(host(&link.url)).or_insert((0, age, link));
-        entry.0 += 1;
-        if link.url.len() < entry.2.url.len() {
-            entry.2 = link;
-        }
-    }
-    let mut visits: Vec<_> = visits.into_values().collect();
-    visits.sort_by_key(|&(count, age, _)| (std::cmp::Reverse(count), age));
-    for (_, _, link) in visits {
-        add(Link {
-            title: link.title.to_string(),
-            url: link.url.to_string(),
-        });
-    }
-    sites
-}
 
 impl Shell {
     pub fn new_tab_page(&mut self, ui: &mut View) {
@@ -119,7 +88,7 @@ impl Shell {
                         });
                     return;
                 }
-                let sites = frequent(&self.view);
+                let sites = self.view.sites.clone();
                 if sites.is_empty() {
                     return;
                 }
@@ -147,7 +116,53 @@ impl Shell {
             });
     }
 
-    fn site(&self, ui: &mut View, index: usize, link: &Link, width: f32) {
+    /// Right click or the menu key on a site.
+    pub fn site_menu(&self, index: usize, cx: &Cx<Msg>) -> Option<Menu> {
+        let site = self.view.sites.get(index)?;
+        let link = Link {
+            title: site.title.clone(),
+            url: site.url.clone(),
+        };
+        let add = Item::new(
+            Icon::Plus,
+            "Add shortcut…",
+            "",
+            Msg::Form(Subject::Shortcut(None)),
+        );
+        let items = if site.pinned {
+            vec![
+                Item::new(
+                    Icon::Edit,
+                    "Edit shortcut…",
+                    "",
+                    Msg::Form(Subject::Shortcut(Some(link))),
+                ),
+                Item::new(
+                    Icon::Trash,
+                    "Remove shortcut",
+                    "",
+                    Msg::Do(Command::UnpinSite(site.url.clone())),
+                ),
+                add,
+            ]
+        } else {
+            let pin = Command::PinSite {
+                old: None,
+                site: link,
+            };
+            vec![Item::new(Icon::Pin, "Keep here", "", Msg::Do(pin)), add]
+        };
+        let origin = Id::new("site").with(index as u64);
+        Some(Menu {
+            label: "Site menu",
+            items,
+            anchor: self.menu_anchor(cx, origin),
+            side: Side::Bottom,
+            origin,
+        })
+    }
+
+    fn site(&self, ui: &mut View, index: usize, link: &Site, width: f32) {
         let c = self.c;
         let id = Id::new("site").with(index as u64);
         let name = host(&link.url);
@@ -169,6 +184,7 @@ impl Shell {
             .fill(fill)
             .justify(Justify::Start)
             .on_click(Msg::Do(Command::Submit(link.url.clone())))
+            .on_menu(Msg::SiteMenu(index))
             .hint(&format!("{label}\n{name}"))
             .stop(index == 0)
             .ring(-1.0)
@@ -176,6 +192,7 @@ impl Shell {
                 a.role = Role::Link;
                 a.label = Some(label.into());
                 a.index = Some(index);
+                a.description = link.pinned.then_some("Shortcut".into());
             })
             .children(|ui| {
                 match known.and_then(|t| self.icons.get(&t.id)) {
@@ -183,48 +200,12 @@ impl Shell {
                     None => monogram(ui, &c, name, 18.0, c.soft),
                 }
                 let short = name.strip_prefix("www.").unwrap_or(name);
+                let text = if link.pinned { label } else { short };
                 let ink = if ui.hot(id) { c.text } else { c.soft };
-                ui.text(short, BODY, ink).w(FILL).done();
+                ui.text(text, BODY, ink).w(FILL).done();
+                if link.pinned {
+                    ui.icon(Icon::Pin, 12.0, c.faint).done();
+                }
             });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sites_are_unique_and_ordered_by_visits() {
-        let link = |url: &str| ferrum_contract::Bookmark {
-            title: url.into(),
-            url: url.into(),
-            folder: String::new(),
-        };
-        let view = Snapshot {
-            bookmarks: vec![link("https://mark.test/a"), link("https://mark.test/b")].into(),
-            history: [
-                "https://once.test/",
-                "https://often.test/x",
-                "https://often.test/",
-                "https://mark.test/c",
-            ]
-            .map(|url| {
-                std::sync::Arc::new(PageVisit {
-                    url: url.into(),
-                    ..Default::default()
-                })
-            })
-            .into(),
-            ..Snapshot::default()
-        };
-        let urls: Vec<String> = frequent(&view).into_iter().map(|l| l.url).collect();
-        assert_eq!(
-            urls,
-            [
-                "https://mark.test/a",
-                "https://often.test/",
-                "https://once.test/"
-            ]
-        );
     }
 }

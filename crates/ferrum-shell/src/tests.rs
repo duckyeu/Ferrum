@@ -5,9 +5,9 @@ use crate::menu::Dialog;
 use crate::tabs;
 use crate::theme::System;
 use ferrum_contract::{
-    Accent, Bookmark, ClearData, Command, DAY, FindState, History, Icon, Layout, Lifecycle,
-    Metrics, Motion, Page, PageAction, PageMenu, PageVisit, Reading, Sample, Security, Settings,
-    Snapshot, Tab, TabId, Theme,
+    Accent, Bookmark, ClearData, ClosedTab, Command, DAY, FindState, History, Icon, Layout,
+    Lifecycle, Metrics, Motion, Page, PageAction, PageMenu, PageVisit, Reading, Sample, Security,
+    Settings, Site, Snapshot, Tab, TabId, Theme,
 };
 use ferrum_ui::Id;
 use ferrum_ui::color::Color;
@@ -440,6 +440,8 @@ fn the_menu_opens_at_its_button_and_is_usable_with_the_keyboard() {
     assert_eq!(b.take(), [Command::Open(Page::History)]);
     assert!(!b.has(MENU.with(1)));
     b.key(Key::plain(vk::F10));
+    // The first one is "Search tabs".
+    b.key(Key::plain(u32::from(b'S')));
     b.key(Key::plain(u32::from(b'S')));
     b.key(Key::plain(vk::RETURN));
     assert_eq!(b.take(), [Command::Open(Page::Settings)]);
@@ -894,7 +896,12 @@ fn long_lists_only_build_visible_rows() {
 fn a_new_tab_has_exactly_one_address_field() {
     let mut view = four();
     view.tabs[1] = own(2, Page::NewTab, "New tab");
-    view.bookmarks = links(&[("Iron", "https://en.wikipedia.org/wiki/Iron")]);
+    view.sites = vec![Site {
+        title: "Iron".into(),
+        url: "https://en.wikipedia.org/wiki/Iron".into(),
+        pinned: false,
+    }]
+    .into();
     let mut b = Bench::new(view);
     let field = b.rect(ADDRESS_BOX);
     assert!(field.y > b.rt.app.frame.toolbar.bottom());
@@ -906,6 +913,80 @@ fn a_new_tab_has_exactly_one_address_field() {
         b.take(),
         [Command::Submit("https://en.wikipedia.org/wiki/Iron".into())]
     );
+    // The menu of a tile keeps the site there.
+    let at = b.rect(Id::new("site").with(0)).center();
+    b.press(at, Button::Right);
+    b.key(Key::plain(vk::RETURN));
+    assert!(matches!(
+        &b.take()[..],
+        [Command::PinSite { old: None, site }] if site.title == "Iron"
+    ));
+}
+
+#[test]
+fn tabs_are_found_by_words_and_closed_ones_come_back() {
+    use crate::tabsearch::{FIELD, Found, find};
+    let mut view = four();
+    view.closed = vec![ClosedTab {
+        id: 7,
+        title: "Rust by example".into(),
+        url: "https://closed.test/".into(),
+    }]
+    .into();
+    let open = |id| Found::Open(TabId(id));
+    assert_eq!(find(&view, "rust"), [open(2), Found::Closed(7)]);
+    assert_eq!(find(&view, "test router"), [open(3)]);
+    assert_eq!(find(&view, "").len(), 5);
+    let mut b = Bench::new(view);
+    b.activate();
+    let search = Key::plain(u32::from(b'A')).ctrl().shift();
+    b.key(search);
+    assert!(b.rt.is_modal());
+    assert_eq!(b.focused(), FIELD);
+    b.key(Key::plain(vk::DOWN));
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::Select(TabId(3))], "starts at this tab");
+    assert!(!b.rt.is_modal());
+    // Also while another field has the keyboard.
+    b.rt.with(|app, cx| app.focus_address(cx));
+    b.key(search);
+    b.write("example");
+    b.key(Key::plain(vk::UP));
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::ReopenClosed(7)]);
+    b.key(search);
+    b.write("nothing like this");
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), []);
+    b.key(Key::plain(vk::ESCAPE));
+    assert!(!b.rt.is_modal());
+}
+
+#[test]
+fn an_own_search_engine_and_shortcuts_are_entered_in_forms() {
+    use crate::form::{FORM, Subject};
+    let mut b = Bench::new(four());
+    b.activate();
+    let open = |b: &mut Bench, subject| {
+        b.rt.with(|app, cx| ferrum_ui::runtime::App::update(app, Msg::Form(subject), cx));
+        b.settle();
+    };
+    open(&mut b, Subject::Search(String::new()));
+    b.write("https://find.test/?q=%s");
+    b.key(Key::plain(vk::RETURN));
+    let template = "https://find.test/?q=%s".to_owned();
+    assert_eq!(b.take(), [Command::SetSearch(template)]);
+    open(&mut b, Subject::Shortcut(None));
+    b.write("Mine");
+    b.click(FORM.with(2));
+    assert_eq!(b.take(), [], "there is no address yet");
+    b.click(FORM.with(11));
+    b.write("mine.test");
+    b.key(Key::plain(vk::RETURN));
+    assert!(matches!(
+        &b.take()[..],
+        [Command::PinSite { old: None, site }] if site.url == "https://mine.test/"
+    ));
 }
 
 #[test]

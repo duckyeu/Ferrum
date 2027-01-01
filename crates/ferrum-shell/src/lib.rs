@@ -14,6 +14,7 @@ mod pages;
 mod shield;
 mod sidebar;
 mod tabs;
+mod tabsearch;
 #[cfg(test)]
 mod tests;
 mod theme;

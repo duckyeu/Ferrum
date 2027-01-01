@@ -14,7 +14,8 @@ use ferrum_contract::{
     ClearData, Command, DownloadAction, DownloadId, Lifecycle, Page, PageAction, Reading, TabId,
 };
 use ferrum_core::{
-    navigation::{WebUrl, origin, search_url},
+    bangs,
+    navigation::{WebUrl, origin},
     profile::{Profile, Writer},
     tabs::{Effect, Tabs},
 };
@@ -760,8 +761,9 @@ impl Application {
             }
             Wish::Open { url, background } => (url, background),
             Wish::Search(text) => {
-                let engine = self.tabs.snapshot().settings.search;
-                let Some(url) = search_url(&text, engine) else {
+                let view = self.tabs.snapshot();
+                let (engine, own) = (view.settings.search, &view.search_template);
+                let Some(url) = bangs::search(engine, own, &text) else {
                     return false;
                 };
                 (url, false)
