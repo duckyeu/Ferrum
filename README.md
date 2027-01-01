@@ -28,4 +28,4 @@ The first build downloads the pinned CEF archive and checks it against the SHA-2
 | `crates/ferrum-shell` | The browser's interface |
 | `crates/browser-tests` | Tests that drive the real browser |
 
-[ARCHITECTURE.md](ARCHITECTURE.md) explains the boundaries, [docs/testing.md](docs/testing.md) the tests, [ROADMAP.md](ROADMAP.md) what is planned.
+[Using Ferrum](docs/guide.md) is the guide for users, [TASKS.md](TASKS.md) lists what works and what is missing. [ARCHITECTURE.md](ARCHITECTURE.md) explains the boundaries, [docs/testing.md](docs/testing.md) the tests, [ROADMAP.md](ROADMAP.md) what is planned.

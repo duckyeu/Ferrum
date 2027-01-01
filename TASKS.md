@@ -1,17 +1,16 @@
-# Milestone ledger
+# State of the work
 
-| Owner | Scope | Dependency | State |
-| --- | --- | --- | --- |
-| Codex | Inspect Windows, Rust, native SDK and Chromium options | Local toolchain | Inspected |
-| Codex | Lock CEF and prove sandbox bootstrap, page load, input and orderly exit | SHA-256 verified SDK | In progress |
-| Codex | Contract, controller, secure navigation, persistence and host | CEF probe, shared types | In progress |
-| Claude | Native toolkit, shell, layouts, local pages, design system, keyboard support | Contract and window ownership | Assigned |
-| Codex 2 | Rust resource policy, process tree sampler and focused tests | Contract types | Assigned |
-| Codex + Claude | Review integrated shell and test native input and accessibility | Tested worktree commits | Pending |
-| Codex | Locked release build, real multiprocess smoke and handoff | Integrated shell | Pending |
+What is done is merged and covered by tests ([docs/testing.md](docs/testing.md)). Everything else is open.
 
-## Resource contract
+| Area | Done | Open |
+| --- | --- | --- |
+| Engine | Sandboxed CEF, verified SDK, crash and failure pages, developer tools | Extensions are not supported |
+| Interface | Top and side tabs, groups, themes, accents, density, motion, accessibility tree | Workspaces, split view, Mica, first launch |
+| Library | History, bookmarks with folders, HTML import and export, tab search, new tab sites | Import from the profiles of other browsers, after the user agrees |
+| Web | Downloads, page menu, full screen, find, zoom, print | Permission requests, site information, dialogs of pages, audio state |
+| Privacy | Trackers, third-party cookies, Global Privacy Control, HTTPS first, secure DNS, clearing data | Filter lists with updates |
+| Memory | Sleep on request with measured savings, lazy session restore | Automatic rest of background tabs, cost of each tab |
+| Passwords | Nothing. Ferrum stores none | Encrypted store with Windows Hello, CSV import |
+| Release | Local package with licence check | Notices for two crates, signing, installer, secure updates, Windows 10 tests, security review |
 
-Package ferrum-resources in crates/resources depends on ferrum-contract. Expose Sampler::new() and sample(&mut self) -> Metrics for the current process and its own descendants. Keep CPU utilization normalized to the whole machine, never expose unrelated processes or aggregate duplicate PIDs. Do not set timings or graph samples owned by the controller. Tests must cover unavailable data, process churn and first sample behavior.
-
-Expose a pure policy with monotonic time, pressure, profile, protection evidence and LRU ordering. Disabled means no automatic actions. Treat unknown protection signals as protected. Return recommendations only. No process management or synthetic success. Document your concrete API for the host. A missing CEF capability blocks a transition regardless of the policy recommendation.
+Who works on what is agreed between the threads and not recorded here. [AGENTS.md](AGENTS.md) has the rules.
