@@ -247,9 +247,11 @@ impl Shell {
         self.view.settings.layout != Layout::Horizontal
     }
 
-    /// A small window narrows the sidebar, so all of the toolbar stays usable.
+    /// A small window narrows the sidebar, so all of the toolbar stays usable. Without
+    /// room for titles and its buttons only icons are left.
     fn side_target(&self) -> f32 {
         let s = &self.view.settings;
+        let least = crate::tabs::WIDTHS.0;
         let most = (self.wide - TOOLBAR).max(RAIL);
         let width = if s.layout == Layout::Horizontal {
             0.0
@@ -258,9 +260,13 @@ impl Shell {
         } else if s.sidebar_collapsed {
             RAIL
         } else {
-            f32::from(s.sidebar_width)
+            f32::from(s.sidebar_width).max(least)
         };
-        width.min(most)
+        if width > most && most < least {
+            RAIL
+        } else {
+            width.min(most)
+        }
     }
 
     /// Recomputes the frame and tells the host when the page has to move.

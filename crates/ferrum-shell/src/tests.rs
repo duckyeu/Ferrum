@@ -1337,7 +1337,7 @@ fn a_small_window_narrows_the_sidebar_and_a_maximized_one_has_no_frame() {
     assert_eq!(b.rect(SIDEBAR).w, 480.0);
     b.rt.set_window(size(640.0, 430.0), 1.0, rect(0.0, 0.0, 1200.0, 800.0));
     b.settle();
-    assert_eq!(b.rect(SIDEBAR).w, 120.0);
+    assert_eq!(b.rect(SIDEBAR).w, crate::app::RAIL);
     assert!(b.rect(ADDRESS).w > 90.0, "the host can be read");
     b.rt.set_window(size(1200.0, 800.0), 1.0, rect(0.0, 0.0, 1200.0, 800.0));
     b.rt.set_maximized(true);

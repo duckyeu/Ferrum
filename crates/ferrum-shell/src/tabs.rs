@@ -31,7 +31,8 @@ const SEAM: f32 = 2.0;
 /// Left of the first tab, in line with the page below.
 const START: f32 = 6.0;
 /// Smallest and largest sidebar.
-pub const WIDTHS: (f32, f32) = (160.0, 480.0);
+/// The narrowest holds the row of buttons below the tabs.
+pub const WIDTHS: (f32, f32) = (192.0, 480.0);
 const LETTER: TextStyle = TextStyle::new(Family::Text, 10.0, 600, 16.0);
 
 pub fn id(tab: TabId) -> Id {

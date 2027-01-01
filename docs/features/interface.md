@@ -36,5 +36,5 @@ To review the look without opening a window, set `FERRUM_GALLERY` to a folder an
 - Private windows are always dark.
 - A Windows contrast theme overrides theme and accent.
 - The memory in the sidebar is missing until the first measurement and in the icons-only sidebar.
-- The smallest window is 640 by 430. The sidebar becomes narrower there than its saved width. Beside the sidebar of such a window the address field leaves out the star, the number of blocked requests and the words “Not secure”, so the host stays readable. Ctrl+D, the menu of the shield and the warning sign remain.
+- The smallest window is 640 by 430. The sidebar becomes narrower in small windows than its saved width, and shows icons only in windows below about 710 pixels. Beside the sidebar of such a window the address field leaves out the star, the number of blocked requests and the words “Not secure”, so the host stays readable. Ctrl+D, the menu of the shield and the warning sign remain.
 - Web pages are not animated when tabs change.
