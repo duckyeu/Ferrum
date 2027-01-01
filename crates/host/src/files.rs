@@ -23,7 +23,15 @@ pub enum Outcome {
     Exported(io::Result<usize>),
 }
 
-fn pick(owner: isize, save: bool) -> Option<PathBuf> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Import,
+    Export,
+    Passwords,
+}
+
+fn pick(owner: isize, purpose: Purpose) -> Option<PathBuf> {
+    let save = purpose == Purpose::Export;
     let mut path = [0u16; 4096];
     if save {
         for (to, from) in path.iter_mut().zip("bookmarks.html".encode_utf16()) {
@@ -33,13 +41,17 @@ fn pick(owner: isize, save: bool) -> Option<PathBuf> {
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner as HWND,
-        lpstrFilter: w!("Bookmark files\0*.html;*.htm\0All files\0*.*\0"),
+        lpstrFilter: if purpose == Purpose::Passwords {
+            w!("Password exports\0*.csv\0")
+        } else {
+            w!("Bookmark files\0*.html;*.htm\0All files\0*.*\0")
+        },
         lpstrFile: path.as_mut_ptr(),
         nMaxFile: path.len() as u32,
-        lpstrTitle: if save {
-            w!("Export bookmarks")
-        } else {
-            w!("Import bookmarks")
+        lpstrTitle: match purpose {
+            Purpose::Export => w!("Export bookmarks"),
+            Purpose::Import => w!("Import bookmarks"),
+            Purpose::Passwords => w!("Import passwords"),
         },
         lpstrDefExt: if save { w!("html") } else { null() },
         Flags: OFN_EXPLORER
@@ -85,7 +97,14 @@ fn ask(owner: isize, bus: Events, save: Option<Arc<[Bookmark]>>) {
     let started = std::thread::Builder::new()
         .name("bookmark-file".into())
         .spawn(move || {
-            let path = pick(owner, save.is_some());
+            let path = pick(
+                owner,
+                if save.is_some() {
+                    Purpose::Export
+                } else {
+                    Purpose::Import
+                },
+            );
             OPEN.store(false, Ordering::Release);
             let Some(path) = path else { return };
             let outcome = match save {
@@ -100,6 +119,28 @@ fn ask(owner: isize, bus: Events, save: Option<Arc<[Bookmark]>>) {
     if started.is_err() {
         OPEN.store(false, Ordering::Release);
     }
+}
+
+/// Asks for a file with passwords without opening it. Returns false if it cannot ask.
+pub fn choose_passwords(
+    owner: isize,
+    chosen: impl FnOnce(Option<PathBuf>) + Send + 'static,
+) -> bool {
+    if OPEN.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let started = std::thread::Builder::new()
+        .name("password-file".into())
+        .spawn(move || {
+            let path = pick(owner, Purpose::Passwords);
+            OPEN.store(false, Ordering::Release);
+            chosen(path);
+        })
+        .is_ok();
+    if !started {
+        OPEN.store(false, Ordering::Release);
+    }
+    started
 }
 
 pub fn import(owner: isize, bus: Events) {

@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod asks;
+mod passwords;
 
 struct NoClipboard;
 
@@ -95,6 +96,13 @@ impl Bench {
                 // buttons have a key on the tab or row they belong to.
                 let other = node.role() == ferrum_ui::access::Role::ListBoxOption
                     || ["Close tab", "Edit bookmark", "Remove from history"].contains(&&*name)
+                    || [
+                        "Show password",
+                        "Copy password",
+                        "Edit account",
+                        "Delete account",
+                    ]
+                    .contains(&&*name)
                     || name.starts_with("Remove bookmark");
                 assert!(node.is_focusable(&every) || other, "no key reaches {name}");
             }
@@ -2177,6 +2185,39 @@ fn gallery() {
             1.0,
             |v| open(v, Page::Settings, "Settings"),
             |b| b.click(Id::new("section").with(Id::new("Privacy").0)),
+        ),
+        (
+            "passwords-dark",
+            1.0,
+            |v| *v = passwords::vault(),
+            |b| b.hover(crate::pages::library::row(1)),
+        ),
+        (
+            "passwords-shown-light",
+            1.0,
+            |v| {
+                *v = passwords::vault();
+                v.settings.theme = Theme::Light;
+            },
+            |b| {
+                let text = "synthetic-Pa55-l0O1I";
+                b.rt.with(|app, cx| app.show_password(2, text, cx));
+            },
+        ),
+        (
+            "passwords-form",
+            1.0,
+            |v| *v = passwords::vault(),
+            |b| {
+                b.click(Id::new("password.add"));
+                b.rt.with(|app, _| app.fill_password("synthetic"));
+            },
+        ),
+        (
+            "passwords-import",
+            1.0,
+            |v| *v = passwords::vault(),
+            |b| b.click(Id::new("import")),
         ),
     ];
     for (name, scale, change, act) in shots {

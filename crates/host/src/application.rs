@@ -1,5 +1,8 @@
 mod asks;
+mod passwords;
 mod rest;
+
+pub use passwords::Outcome as Vaulted;
 
 use crate::{
     context::{Context, Wish},
@@ -61,6 +64,7 @@ pub struct Application {
     /// What to clear after Chromium has ended.
     last: Rc<Cell<ClearData>>,
     sound: sound::Ears,
+    passwords: passwords::Keeper,
 }
 
 /// An empty page that only exists to reach the storage of Chromium.
@@ -80,6 +84,7 @@ pub fn open(
         tabs.snapshot(),
         Arc::new(move |cmd| ui.send(Event::Shell(cmd))),
     )?;
+    let home = profile.as_ref().map(ferrum_vault::Home::from_profile);
     let disk = bus.clone();
     let writer = profile
         .map(|p| p.writer(move || disk.send(Event::WriteFailed)))
@@ -107,6 +112,7 @@ pub fn open(
         clearing: None,
         last: last.clone(),
         sound: sound::Ears::default(),
+        passwords: passwords::Keeper::new(home),
     };
     app.window.show();
     app.tabs.metrics_mut().startup_ms = Reading::Measured(monitor::elapsed(start));
@@ -202,6 +208,8 @@ impl Application {
                 );
                 self.tabs.set_status(text);
             }
+            Event::Vault(outcome) => self.passwords_done(outcome),
+            Event::PasswordFile(path) => self.password_file(path),
             Event::Cleared(report) => {
                 if report.part == Part::SiteData {
                     erase::release();
@@ -640,6 +648,7 @@ impl Application {
             Effect::Answer(id, answer) => focus = self.answer(id, &answer),
             Effect::ResetPermission(what) => self.reset_permission(what),
             Effect::Copy(text) => self.window.copy(&text),
+            Effect::Passwords(action) => self.act_on_passwords(action),
             Effect::InPage(action) => focus = self.act_on_page(action),
             Effect::Download(id, action) => self.act_on_download(id, action),
             Effect::ClearDownloads => {
@@ -833,6 +842,7 @@ impl Application {
         if page == Some(Page::Downloads) && self.downloads.see() {
             self.show_downloads();
         }
+        self.follow_passwords(page);
         self.window.update(self.tabs.snapshot());
         self.place_views();
         self.listen();
@@ -892,6 +902,7 @@ impl Application {
             self.tabs.dispatch(Command::ClearHistory);
         }
         self.downloads.clean_up();
+        self.passwords.finish();
         self.save();
         self.monitor.take();
         if let Some(mut writer) = self.writer.take()

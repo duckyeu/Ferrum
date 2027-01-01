@@ -59,6 +59,12 @@ fn encrypted_edit_delete_and_isolation_on_windows() {
     vault
         .show(&vault.db.records[0], |value| assert!(value == "new"))
         .unwrap();
+    // Another name for the same account keeps the password, which is sealed again.
+    vault.move_to(id, "https://moved.test", "renamed").unwrap();
+    assert_eq!(vault.entries().next().unwrap().origin, "https://moved.test");
+    vault
+        .show(&vault.db.records[0], |value| assert!(value == "new"))
+        .unwrap();
     vault.delete(id).unwrap();
     assert_eq!(vault.delete(id), Err(Error::Missing));
     drop(vault);
@@ -113,7 +119,15 @@ fn public_operations_fail_closed_before_unsealing_or_touching_an_export() {
         Err(Error::Denied)
     );
     assert_eq!(
-        vault.update(0, id, "https://a.test", "c", secret()),
+        vault.update(0, id, "https://a.test", "c", Some(secret())),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        vault.update(0, id, "https://a.test", "c", None),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        vault.copy(0, id, |_| panic!("unexpected copy")),
         Err(Error::Denied)
     );
     assert_eq!(vault.remove(0, id), Err(Error::Denied));

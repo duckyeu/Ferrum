@@ -183,12 +183,12 @@ impl<M: Clone + 'static> Builder<'_, M> {
 
     fn text_of(&self, i: usize, out: &mut String) {
         if let Content::Text { layout, .. } = &self.ui.items[i].content
-            && !layout.text().is_empty()
+            && !layout.spoken().is_empty()
         {
             if !out.is_empty() {
                 out.push(' ');
             }
-            out.push_str(layout.text());
+            out.push_str(layout.spoken());
         }
         let mut child = self.ui.nodes[i].first;
         while child != NONE {
@@ -223,9 +223,9 @@ impl<M: Clone + 'static> Builder<'_, M> {
         let rect = self.ui.nodes[i].rect();
         let Some(a) = &item.access else {
             if let Content::Text { layout, .. } = &item.content {
-                if !named && !layout.text().is_empty() {
+                if !named && !layout.spoken().is_empty() {
                     let mut node = Node::new(Role::Label);
-                    node.set_value(layout.text());
+                    node.set_value(layout.spoken());
                     node.set_bounds(self.bounds(rect));
                     let id = self.unique(item.id, parent, i);
                     self.nodes.push((id, node));

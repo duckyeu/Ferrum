@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{BOOL, HSTRING, Result};
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
@@ -50,12 +51,22 @@ pub struct TextLayout {
     text: Box<str>,
     style: TextStyle,
     width: Option<u32>,
+    /// Only drawn: never cached, printed or read out.
+    secret: bool,
     pub size: Size,
 }
 
 impl std::fmt::Debug for TextLayout {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?} {:?}", self.text, self.size)
+        write!(f, "{:?} {:?}", self.spoken(), self.size)
+    }
+}
+
+impl Drop for TextLayout {
+    fn drop(&mut self) {
+        if self.secret {
+            self.text.zeroize();
+        }
     }
 }
 
@@ -68,6 +79,15 @@ impl PartialEq for TextLayout {
 impl TextLayout {
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn style(&self) -> TextStyle {
+        self.style
+    }
+
+    /// What may leave the window by other ways than its picture.
+    pub(crate) fn spoken(&self) -> &str {
+        if self.secret { "" } else { &self.text }
     }
 
     pub(crate) fn ink(&self, at: Point) -> Rect {
@@ -249,6 +269,18 @@ impl TextSystem {
         layout
     }
 
+    /// Text that is shown for a moment. This copy is wiped with the last reference, the
+    /// one that DirectWrite keeps is only freed.
+    pub fn secret(&self, text: &str, style: TextStyle, width: f32) -> Rc<TextLayout> {
+        let cache = &mut *self.cache.borrow_mut();
+        cache.created += 1;
+        let mut layout = self
+            .create(cache, text, style, Some(width.to_bits()))
+            .expect("DirectWrite could not lay out text");
+        layout.secret = true;
+        Rc::new(layout)
+    }
+
     fn create(
         &self,
         cache: &mut Cache,
@@ -295,7 +327,9 @@ impl TextSystem {
                 cache.formats.entry(key).or_insert(format)
             }
         };
-        let units: Vec<u16> = text.encode_utf16().collect();
+        // At most one unit for each byte.
+        let mut units = Zeroizing::new(Vec::with_capacity(text.len()));
+        units.extend(text.encode_utf16());
         let limit = width.map_or(f32::MAX, f32::from_bits);
         let mut metrics = DWRITE_TEXT_METRICS::default();
         // SAFETY: The slice carries its length and the output is a live local.
@@ -317,9 +351,11 @@ impl TextSystem {
             text: text.into(),
             style,
             width,
+            secret: false,
             size: size(
                 // Rounding up keeps a label that exactly fits from fading.
-                (metrics.widthIncludingTrailingWhitespace * 64.0).ceil() / 64.0,
+                // The space at the end of a wrapped line may hang over, which is not too wide.
+                ((metrics.widthIncludingTrailingWhitespace * 64.0).ceil() / 64.0).min(limit),
                 metrics.lineCount.max(1) as f32 * style.line,
             ),
         })
@@ -349,6 +385,16 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_is_not_kept_or_printed() {
+        let system = TextSystem::new().unwrap();
+        let shown = system.secret(&"synthetic".repeat(20), BODY, 120.0);
+        assert!(shown.size.w <= 120.0 && shown.size.h > 18.0);
+        assert!(system.cache.borrow().layouts.is_empty());
+        assert!(!format!("{shown:?}").contains("synth"));
+        assert_eq!(Rc::strong_count(&shown), 1);
+    }
+
+    #[test]
     fn wrapping_uses_whole_lines() {
         let system = TextSystem::new().unwrap();
         let text = "Iron oxide forms where water meets the surface.";
@@ -356,6 +402,10 @@ mod tests {
         assert_eq!(line.h, 18.0);
         let block = system.layout(text, BODY, Some(100.0));
         assert!(block.size.w <= 100.0);
+        for width in 60..200 {
+            let width = width as f32;
+            assert!(system.layout(text, BODY, Some(width)).size.w <= width);
+        }
         assert!(block.size.h >= 54.0 && block.size.h % 18.0 == 0.0);
         assert_eq!(system.measure("", BODY).h, 18.0);
     }

@@ -2,7 +2,7 @@
 
 `tools/build.ps1 -Smoke` builds Ferrum and runs `crates/browser-tests` against it. The driver starts every case as a process of its own on a desktop of its own, so no window appears on the desktop of the person running it and up to three cases run at the same time. Each case has a fresh profile, a fresh temporary folder and a web server on a random loopback port (`site.rs`). Nothing leaves the machine and no profile of a user is touched. A job object ends every process of a case with it.
 
-The driver uses the browser the way people and screen readers do. It finds controls through UI Automation, presses them with mouse messages, types into the window that has the keyboard and reads window titles, the saved profile and the requests that reached its server. It opens no debugging port. A case that fails leaves a picture of the window, the list of its controls and its log under `target/browser-tests`.
+The driver uses the browser the way people and screen readers do. It finds controls through UI Automation, presses them with mouse messages, types into the window that has the keyboard and reads window titles, the saved profile and the requests that reached its server. It opens no debugging port. Windows Hello never appears: debug browsers get its answer from the test, and no case confirms anything in a release browser. No case copies, because all desktops share the clipboard of the user. A case that fails leaves a picture of the window, the list of its controls and its log under `target/browser-tests`.
 
 ```
 cargo run -p browser-tests                       every case, debug browser
@@ -21,6 +21,7 @@ cargo run -p browser-tests -- --keep             keeps pictures of every step
 | privacy | Refused tracker requests and exceptions, cookies of a framed site, Global Privacy Control, HTTPS first with the way back, an own DNS server, clearing one site |
 | session | Tab groups, every tab layout with a live page, window resizing, lazy session restore, settings, separate profiles, private windows that leave nothing behind |
 | lifecycle | Hidden pages that stop, automatic freezing and closing, what protects a page from it, the command that frees memory, sleep and waking with measured memory, forms that are never sent twice, pages that keep the window open |
+| passwords | Adding, editing, deleting and showing accounts, import of an exported file, a search for the password in every file and every control, refusal without Windows Hello, no way in for websites and private windows, no test answers in release builds |
 
 `cargo test --workspace` covers the parts without a browser. Each test of the shell also reads the whole interface through the accessibility consumer, which refuses broken references and controls without a name.
 

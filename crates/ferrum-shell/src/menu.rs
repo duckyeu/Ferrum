@@ -3,7 +3,7 @@
 use crate::app::{DIALOG, MENU, Msg, Shell};
 use crate::theme::{BODY, HEADING, SMALL, radius};
 use crate::widgets::{View, button};
-use ferrum_contract::{Command, Lifecycle, Page, TabId};
+use ferrum_contract::{Command, Lifecycle, Page, PasswordAction, TabId};
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
 use ferrum_ui::color::Color;
@@ -96,6 +96,8 @@ fn entry(i: usize) -> Id {
 pub enum Dialog {
     ClearHistory,
     RemoveDay(i64),
+    /// The account with this number and its password.
+    DeleteLogin(u64),
 }
 
 impl Dialog {
@@ -103,6 +105,7 @@ impl Dialog {
         match self {
             Self::ClearHistory => Command::ClearHistory,
             Self::RemoveDay(day) => Command::RemoveDay(day),
+            Self::DeleteLogin(id) => Command::Passwords(PasswordAction::Delete(id)),
         }
     }
 
@@ -117,6 +120,11 @@ impl Dialog {
                 "Remove this day?",
                 "This removes every page of that day from the history. Cookies and open tabs stay in place.",
                 "Remove",
+            ),
+            Self::DeleteLogin(_) => (
+                "Delete this account?",
+                "Ferrum forgets the password for good. The account at the site stays as it is.",
+                "Delete",
             ),
         }
     }
@@ -168,6 +176,14 @@ impl Shell {
             ),
             Item::Line,
         ];
+        if !self.view.private {
+            // In front of the performance page and the line.
+            let passwords = send(Command::Open(Page::Passwords));
+            items.insert(
+                items.len() - 2,
+                Item::new(Icon::Key, "Passwords", "", passwords),
+            );
+        }
         if web {
             items.extend([
                 Item::Zoom,
@@ -448,6 +464,10 @@ impl Shell {
         let Some(dialog) = self.dialog else { return };
         let c = self.c;
         let (title, text, action) = dialog.text();
+        let about = match dialog {
+            Dialog::DeleteLogin(id) => self.login_named(id),
+            _ => None,
+        };
         let window = ui.window();
         let width = 400.0_f32.min(window.w - 24.0);
         let place = Place::Popup {
@@ -467,10 +487,16 @@ impl Shell {
                 .a11y(|a| {
                     a.role = Role::AlertDialog;
                     a.label = Some(title.into());
-                    a.description = Some(text.into());
+                    a.description = Some(match &about {
+                        Some(about) => format!("{about}. {text}").into(),
+                        None => text.into(),
+                    });
                 })
                 .children(|ui| {
                     ui.text(title, HEADING, c.text).done();
+                    if let Some(about) = &about {
+                        ui.paragraph(about, BODY, c.text).done();
+                    }
                     ui.paragraph(text, BODY, c.soft).done();
                     ui.row()
                         .pad(Edges::new(0.0, 12.0, 0.0, 0.0))

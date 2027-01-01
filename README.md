@@ -24,7 +24,7 @@ The first build downloads the pinned CEF archive and checks it against the SHA-2
 | `crates/core` | Tabs, navigation rules, profiles |
 | `crates/host` | Chromium: web views, handlers, start and shutdown |
 | `crates/migration` | Reading bookmarks and history of other browsers |
-| `crates/vault` | Encrypted passwords, not connected yet |
+| `crates/vault` | Encrypted passwords |
 | `crates/resources` | Process measurements and memory policy |
 | `crates/ferrum-ui` | The toolkit: layout, painting, motion, accessibility |
 | `crates/ferrum-shell` | The browser's interface |

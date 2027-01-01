@@ -11,6 +11,7 @@ accesskit = "0.25.2"
 accesskit_windows = "0.35.3"
 unicode-segmentation = "1.13"
 windows-numerics = "0.3.1"
+zeroize = "1.9"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",

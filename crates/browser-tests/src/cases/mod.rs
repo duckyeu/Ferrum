@@ -6,6 +6,7 @@ mod keyboard;
 mod library;
 mod lifecycle;
 mod pages;
+mod passwords;
 mod privacy;
 mod security;
 mod session;
@@ -69,4 +70,10 @@ pub const ALL: &[Case] = &[
     ("asks-leave", asks::leave),
     ("asks-files", asks::files),
     ("asks-sound", asks::sound),
+    ("passwords-keep", passwords::keep),
+    ("passwords-refused", passwords::refused),
+    ("passwords-missing", passwords::missing),
+    ("passwords-import", passwords::import),
+    ("passwords-closed", passwords::closed),
+    ("passwords-release", passwords::release),
 ];

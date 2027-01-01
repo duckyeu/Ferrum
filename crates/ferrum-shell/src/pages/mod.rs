@@ -3,8 +3,9 @@
 mod downloads;
 mod error;
 mod history;
-mod library;
+pub mod library;
 mod newtab;
+pub mod passwords;
 mod performance;
 pub mod settings;
 
@@ -31,6 +32,7 @@ impl Shell {
             Page::Bookmarks => self.library_page(ui),
             Page::Downloads => self.downloads_page(ui),
             Page::Performance => self.performance_page(ui),
+            Page::Passwords => self.passwords_page(ui),
             Page::Error => self.error_page(ui),
         }
     }

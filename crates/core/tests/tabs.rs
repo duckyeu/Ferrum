@@ -958,3 +958,21 @@ fn an_import_needs_a_known_browser_and_is_never_private() {
         assert_eq!(matches!(effect, Effect::None), private);
     }
 }
+
+#[test]
+fn a_private_window_has_no_passwords() {
+    use ferrum_contract::{Logins, PasswordAction, Passwords as State};
+    for private in [false, true] {
+        let mut t = Tabs::new("test".into(), private, Default::default());
+        t.dispatch(Open(Page::Passwords));
+        assert_eq!(t.snapshot().selected().unwrap().page, Page::Passwords);
+        let effect = t.dispatch(Passwords(PasswordAction::Show(1)));
+        assert_eq!(matches!(effect, Effect::None), private);
+        t.set_passwords(State {
+            list: Logins::Opening,
+            ..State::default()
+        });
+        let empty = t.snapshot().passwords == State::default();
+        assert_eq!(empty, private);
+    }
+}

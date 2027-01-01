@@ -15,6 +15,7 @@ ferrum-contract.workspace = true
 ferrum-migration = { path = "../migration" }
 ferrum-resources = { path = "../resources" }
 ferrum-shell = { path = "../ferrum-shell" }
+ferrum-vault = { path = "../vault" }
 serde_json.workspace = true
 tempfile = "3"
 cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }

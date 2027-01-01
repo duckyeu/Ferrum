@@ -131,6 +131,7 @@ impl<A: App> Window<A> {
                 Box::new(Clipboard {
                     hwnd: HWND::default(),
                     private: options.private,
+                    secret: false,
                 }),
             )),
             stage: RefCell::default(),
@@ -205,6 +206,13 @@ impl<A: App> Window<A> {
         self.0.rt.borrow_mut().copy(text);
     }
 
+    /// Copies a secret for a while. False means that nothing was copied.
+    pub fn copy_secret(&self, text: &str, keep: Duration) -> bool {
+        let copied = self.0.rt.borrow_mut().copy_secret(text, keep);
+        self.0.after();
+        copied
+    }
+
     /// Size of the client area in device-independent pixels, and the scale factor.
     pub fn client(&self) -> (Size, f32) {
         (self.0.rt.borrow().ui.window(), self.0.scale.get())
@@ -243,6 +251,8 @@ impl<A: App> Window<A> {
     pub fn destroy(&self) {
         let hwnd = self.0.hwnd.get();
         if !hwnd.is_invalid() {
+            // Windows would keep a copied secret, and no longer say whose it was.
+            self.0.rt.borrow_mut().forget_secret();
             // SAFETY: Only this object destroys the window, on its own thread.
             let _ = unsafe { DestroyWindow(hwnd) };
         }
@@ -586,7 +596,7 @@ impl<A: App> Host<A> {
                 frames,
                 rt.is_moving(),
                 rt.next_wake(),
-                editing,
+                rt.composes(),
                 editing.then(|| rt.ui.caret_rect()).flatten(),
             )
         };

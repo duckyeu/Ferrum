@@ -198,18 +198,22 @@ impl Vault {
         self.put(None, url, username, secret.expose())
     }
 
+    /// Without a secret the saved password stays, and never leaves this function.
     pub fn update(
         &mut self,
         owner: isize,
         id: u64,
         url: &str,
         username: &str,
-        secret: Secret,
+        secret: Option<Secret>,
     ) -> Result<()> {
         self.db.index(id)?;
-        hello::verify(owner, "Replace a saved password in Ferrum")?;
-        self.put(Some(id), url, username, secret.expose())
-            .map(|_| ())
+        hello::verify(owner, "Change a saved password in Ferrum")?;
+        match secret {
+            Some(secret) => self.put(Some(id), url, username, secret.expose()),
+            None => self.move_to(id, url, username),
+        }
+        .map(|_| ())
     }
 
     pub fn remove(&mut self, owner: isize, id: u64) -> Result<()> {
@@ -222,6 +226,13 @@ impl Vault {
         let row = &self.db.records[self.db.index(id)?];
         hello::verify(owner, "Show one saved password in Ferrum")?;
         self.show(row, show)
+    }
+
+    /// The same as `reveal`, with a question that says what happens next.
+    pub fn copy(&self, owner: isize, id: u64, take: impl FnOnce(&str)) -> Result<()> {
+        let row = &self.db.records[self.db.index(id)?];
+        hello::verify(owner, "Copy one saved password from Ferrum")?;
+        self.show(row, take)
     }
 
     pub fn import_csv(&mut self, owner: isize, path: &Path) -> Result<ImportReport> {
@@ -277,6 +288,15 @@ impl Vault {
         }
         self.commit(db)?;
         Ok(id)
+    }
+
+    /// The site and the name are part of what protects a password, so it is sealed again.
+    fn move_to(&mut self, id: u64, url: &str, username: &str) -> Result<u64> {
+        // Room for every valid password, so that no copy is left behind by growing.
+        let mut kept = Zeroizing::new(String::with_capacity(4096));
+        let row = &self.db.records[self.db.index(id)?];
+        self.show(row, |value| kept.push_str(value))?;
+        self.put(Some(id), url, username, &kept)
     }
 
     fn delete(&mut self, id: u64) -> Result<()> {

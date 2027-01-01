@@ -92,6 +92,9 @@ pub enum Event {
     WriteFailed,
     Files(crate::files::Outcome),
     Import(crate::imports::Found),
+    Vault(crate::application::Vaulted),
+    /// The file with passwords that the user chose, or none.
+    PasswordFile(Option<std::path::PathBuf>),
     Cleared(crate::erase::Report),
 }
 

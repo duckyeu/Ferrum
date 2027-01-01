@@ -6,6 +6,10 @@ use ferrum_contract::{Bounds, CommandSink, PageMenu, Panel, Snapshot};
 use ferrum_ui::geom::size;
 use ferrum_ui::win::{self, Appearance, Options, w};
 use std::io;
+use std::time::Duration;
+
+/// How long a copied password stays on the clipboard.
+const COPIED: Duration = Duration::from_secs(30);
 
 pub struct Window(win::Window<Shell>);
 
@@ -85,6 +89,26 @@ impl Window {
 
     pub fn copy(&self, text: &str) {
         self.0.copy(text);
+    }
+
+    /// Shows a password that Windows agreed to, for a short time.
+    pub fn show_password(&self, id: u64, text: &str) {
+        self.0.with(|app, cx| app.show_password(id, text, cx));
+    }
+
+    /// Nothing is copied, and the answer is false, if Windows could keep or upload it.
+    pub fn copy_password(&self, text: &str) -> bool {
+        self.0.copy_secret(text, COPIED)
+    }
+
+    /// Lends the password in the open form of an account. It is part of no command.
+    pub fn typed_password<R>(&self, take: impl FnOnce(&str) -> R) -> Option<R> {
+        self.0.read(|app| app.typed_password(take))
+    }
+
+    /// Writes a new password into that form.
+    pub fn fill_password(&self, text: &str) {
+        self.0.with(|app, _| app.fill_password(text));
     }
 
     /// Gives the keyboard to a page of our own.

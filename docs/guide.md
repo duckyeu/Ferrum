@@ -21,7 +21,21 @@ Run `Ferrum.exe` from its folder and keep all files of the folder together. Only
 
 Ferrum finds Brave, Chrome, Edge, Vivaldi, Opera, Opera GX, Arc, Chromium, Firefox and Zen. It changes nothing in the other browser, and importing twice adds nothing twice. If your browser is missing, export its bookmarks as an HTML file and choose **From a file…**.
 
-Passwords, cookies and extensions cannot be imported yet, so you have to sign in to websites again. Do not export your passwords for Ferrum: such a file is readable by anyone.
+Cookies and extensions cannot be imported, so you have to sign in to websites again.
+
+## Passwords
+
+**Menu → Passwords** keeps sites, user names and passwords, encrypted for your Windows account. Ferrum does not fill them into websites yet: show or copy a password there and paste it yourself. A copied password leaves the clipboard after 30 seconds, a shown one leaves the screen after 20.
+
+Windows Hello asks who you are before a password is saved, changed, deleted, shown, copied or imported. Set it up first in the Windows settings under **Accounts → Sign-in options**. A PIN is enough.
+
+To bring your passwords along:
+
+1. Export them in the other browser. Brave, Chrome, Edge and Firefox offer that in their password settings and write a CSV file. Save it in an ordinary folder, not in a cloud folder.
+2. In Ferrum, open **Menu → Passwords → Import…**, confirm the notice and choose the file.
+3. **Delete the file**, also from the recycle bin. Anyone who opens it can read all your passwords. Ferrum does not delete it for you.
+
+Keep another copy of passwords you cannot replace, for example in the old browser. They cannot be recovered after a new Windows installation, and Ferrum has no export yet.
 
 ## Tabs
 

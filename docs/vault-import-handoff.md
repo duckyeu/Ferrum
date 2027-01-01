@@ -1,5 +1,7 @@
 # Vault and browser import boundary
 
+Both libraries are connected now: [library.md](features/library.md) and [passwords.md](features/passwords.md) describe the result. Since then `vault.update` takes an optional secret and keeps the saved password without one. `vault.copy` is `vault.reveal` with a question of its own.
+
 The integration base is develop/interface at 9b7ccdf. Codex implements the two Rust libraries in develop/core. The shell and host integration are separate. No password, secret-bearing command, CSV path, profile path, browser database, native handle or authorization token belongs in ferrum-contract. Neither library registers a URL, script bridge, service or network endpoint.
 
 ## Saved passwords

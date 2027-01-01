@@ -5,11 +5,12 @@ use crate::editor::{Editor, Outcome, Preedit, Unit};
 use crate::element::{Content, Drag, Phase, Region, SCROLL, Stop, Ui};
 use crate::geom::{Point, Rect, Size, point};
 use crate::layout::{NONE, X, Y, children};
-use crate::text::TextSystem;
+use crate::text::{TextLayout, TextStyle, TextSystem};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 /// Windows virtual key codes the toolkit itself understands.
 pub mod vk {
@@ -36,6 +37,8 @@ pub mod vk {
 const HINT_DELAY: Duration = Duration::from_millis(550);
 /// Moving on to a neighbour shows its hint at once.
 const HINT_GRACE: Duration = Duration::from_millis(300);
+/// Another program holds the clipboard.
+const FORGET_RETRY: Duration = Duration::from_secs(1);
 const CARET_REST: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,6 +119,15 @@ pub enum Event {
 pub trait Clipboard {
     fn read(&mut self) -> Option<String>;
     fn write(&mut self, text: &str);
+    /// Keeps the text out of the clipboard history and the cloud. Without that promise
+    /// nothing is copied and the answer is false.
+    fn write_secret(&mut self, _text: &str) -> bool {
+        false
+    }
+    /// Takes a secret away if it is still there. False asks to try again.
+    fn forget_secret(&mut self) -> bool {
+        true
+    }
     /// The window that will own copied text.
     fn attach(&mut self, _hwnd: isize) {}
 }
@@ -178,6 +190,11 @@ impl<M: Clone + 'static> Cx<'_, M> {
 
     pub fn effect(&mut self, effect: Effect) {
         self.effects.push(effect);
+    }
+
+    /// Lays out a secret for `Ui::secret`.
+    pub fn secret(&self, text: &str, style: TextStyle, width: f32) -> Rc<TextLayout> {
+        self.ui.text.secret(text, style, width)
     }
 
     /// Where an element was in the last frame, in window coordinates.
@@ -272,6 +289,8 @@ pub struct Runtime<A: App> {
     queue: VecDeque<A::Msg>,
     effects: Vec<Effect>,
     timers: Vec<(Instant, A::Msg)>,
+    /// When a copied secret leaves the clipboard.
+    forget_due: Option<Instant>,
     asks: Asks,
     press: Option<Press>,
     aux: Option<(Button, Id)>,
@@ -297,6 +316,7 @@ impl<A: App> Runtime<A> {
             queue: VecDeque::new(),
             effects: Vec::new(),
             timers: Vec::new(),
+            forget_due: None,
             asks: Asks::default(),
             press: None,
             aux: None,
@@ -339,6 +359,21 @@ impl<A: App> Runtime<A> {
     /// Puts text on the clipboard that did not come from a field.
     pub fn copy(&mut self, text: &str) {
         self.clipboard.write(text);
+    }
+
+    /// Copies a secret for a while. False means that nothing was copied.
+    pub fn copy_secret(&mut self, text: &str, keep: Duration) -> bool {
+        let copied = self.clipboard.write_secret(text);
+        if copied {
+            self.forget_due = Some(Instant::now().max(self.now) + keep);
+        }
+        copied
+    }
+
+    pub fn forget_secret(&mut self) {
+        if self.forget_due.take().is_some() && !self.clipboard.forget_secret() {
+            self.forget_due = Some(self.now + FORGET_RETRY);
+        }
     }
 
     pub fn invalidate(&mut self) {
@@ -522,6 +557,7 @@ impl<A: App> Runtime<A> {
             .map(|t| t.0)
             .chain(self.caret_due)
             .chain(self.hint_due)
+            .chain(self.forget_due)
             .min()
     }
 
@@ -542,6 +578,9 @@ impl<A: App> Runtime<A> {
             self.hint_due = None;
             self.show_hint();
         }
+        if self.forget_due.is_some_and(|due| due <= now) {
+            self.forget_secret();
+        }
         let due: Vec<_> = self.timers.extract_if(.., |t| t.0 <= now).collect();
         for (_, message) in due {
             self.send(message);
@@ -560,6 +599,12 @@ impl<A: App> Runtime<A> {
     pub fn is_editing(&mut self) -> bool {
         let id = self.ui.input.focus;
         id != Id::NONE && self.app.editor(id).is_some()
+    }
+
+    /// An input method would show and remember what is typed into a hidden field.
+    pub(crate) fn composes(&mut self) -> bool {
+        let id = self.ui.input.focus;
+        id != Id::NONE && self.app.editor(id).is_some_and(|e| !e.is_hidden())
     }
 
     fn set_focus(&mut self, id: Id, visible: bool) {
@@ -793,11 +838,11 @@ impl<A: App> Runtime<A> {
                 editor.cut()
             }
             V if command => match self.clipboard.read() {
-                Some(text) => editor.insert(&text),
+                Some(text) => editor.insert(&Zeroizing::new(text)),
                 None => Outcome::Ignored,
             },
             vk::INSERT if key.shift => match self.clipboard.read() {
-                Some(text) => editor.insert(&text),
+                Some(text) => editor.insert(&Zeroizing::new(text)),
                 None => Outcome::Ignored,
             },
             Z if command && key.shift => editor.redo(),
@@ -1710,6 +1755,17 @@ mod tests {
         fn write(&mut self, text: &str) {
             text.clone_into(&mut self.0.borrow_mut());
         }
+        fn write_secret(&mut self, text: &str) -> bool {
+            self.write(text);
+            true
+        }
+        fn forget_secret(&mut self) -> bool {
+            // Busy at the first attempt.
+            let mut board = self.0.borrow_mut();
+            let busy = board.starts_with("secret");
+            *board = if busy { "again" } else { "" }.into();
+            !busy
+        }
     }
 
     struct Rig {
@@ -1845,6 +1901,37 @@ mod tests {
         assert_eq!(r.rt.app.editor.text(), "steel");
         assert_eq!(r.rt.app.edits, 3);
         assert!(!r.key(Key::plain(b'L'.into()).ctrl()), "not an editing key");
+    }
+
+    #[test]
+    fn a_copied_secret_goes_away_by_itself() {
+        let mut r = Rig::new();
+        let start = Instant::now().max(r.now);
+        assert!(r.rt.copy_secret("secret", Duration::from_secs(30)));
+        r.rt.tick(start + Duration::from_secs(29));
+        assert_eq!(*r.board.0.borrow(), "secret");
+        // The clipboard is busy once, so there is another attempt.
+        r.rt.tick(start + Duration::from_secs(40));
+        assert_eq!(*r.board.0.borrow(), "again");
+        assert!(r.rt.next_wake().is_some());
+        r.rt.tick(start + Duration::from_secs(42));
+        assert_eq!(*r.board.0.borrow(), "");
+        assert!(r.rt.forget_due.is_none());
+    }
+
+    #[test]
+    fn hidden_fields_take_no_input_method_and_give_nothing_away() {
+        let mut r = Rig::new();
+        r.click(FIELD);
+        assert!(r.rt.is_editing() && r.rt.composes());
+        r.rt.app.editor.hide();
+        r.rt.text("synthetic");
+        r.key(Key::plain(b'A'.into()).ctrl());
+        r.key(Key::plain(b'C'.into()).ctrl());
+        assert_eq!(*r.board.0.borrow(), "");
+        assert!(r.rt.is_editing() && !r.rt.composes());
+        r.settle();
+        assert!(!format!("{:?}", r.rt.access_tree("")).contains("synthetic"));
     }
 
     #[test]

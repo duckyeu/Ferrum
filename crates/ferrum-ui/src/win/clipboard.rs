@@ -4,11 +4,39 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::core::{PCWSTR, Result, w};
+use zeroize::Zeroizing;
 
 pub(crate) struct Clipboard {
     pub hwnd: HWND,
     /// Text of private windows stays out of the clipboard history and the cloud.
     pub private: bool,
+    /// The last text that this window copied is a secret.
+    pub secret: bool,
+}
+
+const NO_HISTORY: [PCWSTR; 2] = [
+    w!("CanIncludeInClipboardHistory"),
+    w!("CanUploadToCloudClipboard"),
+];
+/// Programs that watch the clipboard leave its content alone.
+const NO_MONITORS: PCWSTR = w!("ExcludeClipboardContentFromMonitorProcessing");
+
+/// Marks the content with a format whose value is zero. The clipboard has to be open.
+fn mark(name: PCWSTR) -> Result<()> {
+    // SAFETY: The name is a terminated constant.
+    let format = unsafe { RegisterClipboardFormatW(name) };
+    if format == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
+    put(format, &[0, 0])
+}
+
+/// The clipboard has to be open. A secret is only put on it after all marks.
+fn put_secret(units: &[u16]) -> Result<()> {
+    for name in NO_HISTORY.into_iter().chain([NO_MONITORS]) {
+        mark(name)?;
+    }
+    put(CF_UNICODETEXT.0.into(), units)
 }
 
 struct Open;
@@ -89,18 +117,46 @@ impl crate::runtime::Clipboard for Clipboard {
             if EmptyClipboard().is_err() || put(CF_UNICODETEXT.0.into(), &units).is_err() {
                 return;
             }
-            if self.private {
-                let names: [PCWSTR; 2] = [
-                    w!("CanIncludeInClipboardHistory"),
-                    w!("CanUploadToCloudClipboard"),
-                ];
-                for name in names {
-                    let format = RegisterClipboardFormatW(name);
-                    if format != 0 {
-                        let _ = put(format, &[0, 0]);
-                    }
-                }
+        }
+        self.secret = false;
+        if self.private {
+            for name in NO_HISTORY {
+                let _ = mark(name);
             }
         }
+    }
+
+    fn write_secret(&mut self, text: &str) -> bool {
+        let Some(_open) = Open::new(self.hwnd) else {
+            return false;
+        };
+        let mut units = Zeroizing::new(Vec::with_capacity(text.len() + 1));
+        units.extend(text.encode_utf16().chain([0]));
+        // SAFETY: The clipboard is open.
+        if unsafe { EmptyClipboard() }.is_err() {
+            return false;
+        }
+        self.secret = true;
+        if put_secret(&units).is_err() {
+            // SAFETY: The clipboard is still open. Half of the marks is not enough.
+            let _ = unsafe { EmptyClipboard() };
+            self.secret = false;
+        }
+        self.secret
+    }
+
+    fn forget_secret(&mut self) -> bool {
+        if !self.secret {
+            return true;
+        }
+        let Some(_open) = Open::new(self.hwnd) else {
+            return false;
+        };
+        // Nobody can copy in between, because the clipboard is open.
+        // SAFETY: Both calls only concern the open clipboard.
+        let gone =
+            unsafe { GetClipboardOwner().ok() != Some(self.hwnd) || EmptyClipboard().is_ok() };
+        self.secret = !gone;
+        gone
     }
 }

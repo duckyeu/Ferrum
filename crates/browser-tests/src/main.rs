@@ -56,6 +56,9 @@ impl Test {
             .env("TEMP", &temp)
             .env("TMP", &temp)
             .env("FERRUM_TEST_DOWNLOADS", self.downloads())
+            // Windows Hello must never ask whoever runs the tests. Release browsers do
+            // not know this, so no case confirms anything in them.
+            .env("FERRUM_TEST_VERIFIER", "cancel")
             .creation_flags(NO_WINDOW);
         command
     }
@@ -88,7 +91,19 @@ impl Test {
         Some(Browser::launch(command))
     }
 
-    fn is_debug(&self) -> bool {
+    /// A browser where Windows always gives this answer to the question who is there:
+    /// `allow`, `cancel` or `missing`.
+    pub fn verified(&self, answer: &str) -> Option<Browser> {
+        if !self.is_debug() {
+            self.note("not tested: release builds always ask with Windows Hello");
+            return None;
+        }
+        let mut command = self.command(&["--profile", "test"]);
+        command.env("FERRUM_TEST_VERIFIER", answer);
+        Some(Browser::launch(command))
+    }
+
+    pub fn is_debug(&self) -> bool {
         self.exe.parent().is_some_and(|dir| dir.ends_with("debug"))
     }
 
