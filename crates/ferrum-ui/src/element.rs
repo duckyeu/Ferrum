@@ -197,7 +197,8 @@ pub enum Place {
     /// Drawn above the page, invisible to the pointer.
     Overlay(Rect),
     /// A child window above the page that takes pointer input.
-    Panel(Rect),
+    /// The window is cut to corners of this radius, since nothing below shines through it.
+    Panel(Rect, f32),
     /// An own window next to `anchor`, sized to its content.
     Popup {
         anchor: Rect,
@@ -693,7 +694,7 @@ impl<M: Clone + 'static> Ui<M> {
 
     fn solve(&mut self, layer: &Layer) {
         let (origin, size) = match layer.place {
-            Place::Base(r) | Place::Overlay(r) | Place::Panel(r) => {
+            Place::Base(r) | Place::Overlay(r) | Place::Panel(r, _) => {
                 (point(r.x, r.y), [Some(r.w), Some(r.h)])
             }
             Place::Popup { .. } => (Point::default(), [None, None]),

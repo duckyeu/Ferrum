@@ -222,91 +222,100 @@ impl Shell {
         } else {
             format!("{} of {}", find.current, find.matches)
         };
-        ui.layer(FIND_BAR, Place::Panel(at), |ui| {
-            ui.row()
-                .size(FILL, FILL)
-                .radius(radius::SURFACE)
-                .fill(c.raised)
-                .border(1.0, c.outline)
-                .pad(Edges::new(13.0, 0.0, 6.0, 0.0))
-                .gap(2.0)
-                .a11y(|a| {
-                    a.role = Role::Search;
-                    a.label = Some("Find on page".into());
-                })
-                .children(|ui| {
-                    ui.icon(Icon::Search, 16.0, c.faint).done();
-                    ui.row().w(8.0).done();
-                    ui.field(
-                        FIND,
-                        &self.finder.editor,
-                        field_style(&c, BODY),
-                        "Find on page",
-                    )
+        ui.layer(FIND_BAR, Place::Panel(at, radius::SURFACE), |ui| {
+            // Its edge continues into the corners, which the window cuts off.
+            let edge = c.raised.mix(c.text, 0.18);
+            ui.row().size(FILL, FILL).fill(edge).children(|ui| {
+                ui.row()
+                    .size(FILL, FILL)
+                    .radius(radius::SURFACE)
+                    .fill(c.raised)
+                    .border(1.0, c.outline)
+                    .pad(Edges::new(13.0, 0.0, 6.0, 0.0))
+                    .gap(2.0)
                     .a11y(|a| {
+                        a.role = Role::Search;
                         a.label = Some("Find on page".into());
-                        a.automation = Some("find");
                     })
-                    .done();
-                    let ink = if find.matches == 0 { c.warn } else { c.soft };
-                    ui.text(&count, SMALL, ink)
-                        .pad(Edges::xy(6.0, 0.0))
+                    .children(|ui| {
+                        ui.icon(Icon::Search, 16.0, c.faint).done();
+                        ui.row().w(8.0).done();
+                        ui.field(
+                            FIND,
+                            &self.finder.editor,
+                            field_style(&c, BODY),
+                            "Find on page",
+                        )
                         .a11y(|a| {
-                            a.role = Role::Status;
-                            a.live = true;
-                            a.automation = Some("find.count");
+                            a.label = Some("Find on page".into());
+                            a.automation = Some("find");
                         })
                         .done();
-                    ui.row().size(1.0, 18.0).fill(c.line).done();
-                    let step = |icon, label, keys, automation| IconButton {
-                        keys,
-                        enabled: !empty,
-                        width: 28.0,
-                        height: 28.0,
-                        glyph: 14.0,
-                        ..IconButton::new(icon, label, automation)
-                    };
-                    let case = FIND_BAR.with(1);
-                    let on = self.finder.match_case;
-                    let rest = if on { c.chosen } else { Color::CLEAR };
-                    let fill = ui.tint(case, rest, c.hover, c.press);
-                    ui.stack()
-                        .id(case)
-                        .size(28.0, 28.0)
-                        .radius(radius::CONTROL)
-                        .fill(fill)
-                        .border(1.0, if on { c.outline } else { Color::CLEAR })
-                        .on_click(Msg::MatchCase)
-                        .hint("Match case")
-                        .stop(true)
-                        .a11y(|a| {
-                            a.role = Role::CheckBox;
-                            a.label = Some("Match case".into());
-                            a.toggled = Some(on);
-                        })
-                        .children(|ui| {
-                            ui.text("Aa", SMALL, if on { c.text } else { c.soft })
-                                .done();
-                        });
-                    step(
-                        Icon::ChevronUp,
-                        "Previous match",
-                        "Shift+F3",
-                        "find.previous",
-                    )
-                    .show(ui, &c, FIND_BAR.with(2), Msg::Find(false));
-                    step(Icon::ChevronDown, "Next match", "F3", "find.next").show(
-                        ui,
-                        &c,
-                        FIND_BAR.with(3),
-                        Msg::Find(true),
-                    );
-                    IconButton {
-                        enabled: true,
-                        ..step(Icon::Close, "Close", "Esc", "find.close")
-                    }
-                    .show(ui, &c, FIND_BAR.with(4), Msg::Do(Command::StopFind));
-                });
+                        let ink = if find.matches == 0 { c.warn } else { c.soft };
+                        ui.text(&count, SMALL, ink)
+                            .pad(Edges::xy(6.0, 0.0))
+                            .a11y(|a| {
+                                a.role = Role::Status;
+                                a.live = true;
+                                a.automation = Some("find.count");
+                            })
+                            .done();
+                        ui.row().size(1.0, 18.0).fill(c.line).done();
+                        let step = |icon, label, keys, automation| IconButton {
+                            keys,
+                            enabled: !empty,
+                            width: 28.0,
+                            height: 28.0,
+                            glyph: 14.0,
+                            ..IconButton::new(icon, label, automation)
+                        };
+                        let case = FIND_BAR.with(1);
+                        let on = self.finder.match_case;
+                        let rest = if on { c.chosen } else { Color::CLEAR };
+                        let fill = ui.tint(case, rest, c.hover, c.press);
+                        ui.stack()
+                            .id(case)
+                            .size(28.0, 28.0)
+                            .radius(radius::CONTROL)
+                            .fill(fill)
+                            .border(1.0, if on { c.outline } else { Color::CLEAR })
+                            .on_click(Msg::MatchCase)
+                            .hint("Match case")
+                            .stop(true)
+                            .a11y(|a| {
+                                a.role = Role::CheckBox;
+                                a.label = Some("Match case".into());
+                                a.toggled = Some(on);
+                            })
+                            .children(|ui| {
+                                ui.text("Aa", SMALL, if on { c.text } else { c.soft })
+                                    .done();
+                            });
+                        step(
+                            Icon::ChevronUp,
+                            "Previous match",
+                            "Shift+F3",
+                            "find.previous",
+                        )
+                        .show(ui, &c, FIND_BAR.with(2), Msg::Find(false));
+                        step(Icon::ChevronDown, "Next match", "F3", "find.next").show(
+                            ui,
+                            &c,
+                            FIND_BAR.with(3),
+                            Msg::Find(true),
+                        );
+                        IconButton {
+                            enabled: true,
+                            ..step(Icon::Close, "Close", "Esc", "find.close")
+                        }
+                        .show(
+                            ui,
+                            &c,
+                            FIND_BAR.with(4),
+                            Msg::Do(Command::StopFind),
+                        );
+                    })
+            });
         });
         ui.ease_layer(point(0.0, -12.0));
     }
