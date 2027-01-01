@@ -63,6 +63,7 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
     };
     let mut length = 0;
     let mut start = 0;
+    let mut signal = false;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? <= 2 {
@@ -81,11 +82,15 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
         {
             length = value.trim().parse::<u64>().unwrap_or(0).min(1024);
         }
+        signal |= header.to_ascii_lowercase().trim_end() == "sec-gpc: 1";
     }
     std::io::copy(&mut reader.by_ref().take(length), &mut std::io::sink())?;
     let nth = {
         let mut counts = counts.lock().unwrap();
         *counts.entry(format!("{method} {path}")).or_default() += 1;
+        if signal {
+            *counts.entry(format!("signal {path}")).or_default() += 1;
+        }
         let n = counts.entry(path.to_owned()).or_default();
         *n += 1;
         *n
@@ -239,6 +244,42 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
         }
         "/storage" => "<script>document.title=localStorage.test||'Isolated storage';\
                        localStorage.test='Saved storage'</script>"
+            .into(),
+        // Everything a page can store. Chromium cannot create the cache below a very long
+        // path, as the folders of the tests sometimes are. The name is what a search in the profile looks for.
+        "/store" => "<script>(async()=>{document.cookie='jar=ferrumcrumb;max-age=9000';\
+             localStorage.jar='ferrumcrumb';\
+             try{let c=await caches.open('ferrumcrumb');\
+             await c.put('/x',new Response('ferrumcrumb'))}catch{}\
+             let o=indexedDB.open('ferrumcrumb');\
+             o.onupgradeneeded=()=>o.result.createObjectStore('ferrumcrumb').put('ferrumcrumb',1);\
+             o.onsuccess=()=>{o.result.close();document.title='Stored'}})().catch(e=>document.title=''+e)</script>"
+            .into(),
+        "/look" => "<script>(async()=>{let n=[];if(document.cookie)n.push('cookie');\
+             if(localStorage.jar)n.push('local');if((await indexedDB.databases()).length)n.push('database');\
+             if((await caches.keys()).length)n.push('cache');\
+             document.title=n.length?'Found '+n.join(' '):'Found nothing'})()</script>"
+            .into(),
+        "/tracked" => "<script>let n=0;const ask=i=>{const p=new Image();p.onerror=()=>{\
+             if(++n==3)document.title='Tracked 3'};\
+             p.src='http://www.google-analytics.com:1/'+i};for(let i=0;i<3;i++)ask(i)</script>"
+            .into(),
+        "/framed" => {
+            let other = origin.replace("127.0.0.1", "localhost");
+            format!(
+                "<script>onmessage=e=>{{document.title='Third '+e.data}}</script>\
+                 <iframe src='{other}/third'></iframe>"
+            )
+        }
+        "/third" => "<script>document.cookie='third=1;SameSite=None;Secure';\
+             parent.postMessage(document.cookie?'kept':'refused','*')</script>"
+            .into(),
+        "/signal" => {
+            "<script>document.title='Signal '+(navigator.globalPrivacyControl||'off')</script>"
+                .into()
+        }
+        _ if path.starts_with("/searched?") => "<script>document.title=\
+             'Searched '+new URLSearchParams(location.search).get('for')</script>"
             .into(),
         "/post" => send_form("/receipt"),
         "/receipt" if method == "POST" => title("Posted"),

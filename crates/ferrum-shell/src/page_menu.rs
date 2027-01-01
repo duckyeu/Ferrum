@@ -2,7 +2,7 @@
 use crate::app::{Msg, Shell};
 use crate::menu::{Item, Menu};
 use ferrum_contract::{Command, Media, PageAction, PageMenu};
-use ferrum_core::navigation::search_name;
+use ferrum_core::bangs;
 use ferrum_ui::Id;
 use ferrum_ui::geom::rect;
 use ferrum_ui::scene::Side;
@@ -85,7 +85,7 @@ impl Shell {
             );
         }
         if let Some(text) = &page.selection {
-            let engine = search_name(self.view.settings.search);
+            let engine = bangs::name(self.view.settings.search, &self.view.search_template);
             let label = format!("Search {engine} for “{text}”");
             groups.push(vec![item(Icon::Search, &label, "", PageAction::Search)]);
         }

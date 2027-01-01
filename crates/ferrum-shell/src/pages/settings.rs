@@ -1,10 +1,10 @@
 //! Settings. Every row changes something that works, and all of them can be found by
 //! typing.
 use crate::app::{Msg, PAGE, SEARCH, Shell};
-use crate::menu::Dialog;
+use crate::form::Subject;
 use crate::theme::{BODY, HEADING, SMALL, accent_seed, hue_color, radius};
 use crate::widgets::{View, button, search, segments, switch};
-use ferrum_contract::{Accent, Layout, Motion, SearchEngine, Theme};
+use ferrum_contract::{Accent, Layout, Motion, SearchEngine, SecureDns, Theme};
 use ferrum_ui::Id;
 use ferrum_ui::access::{Numeric, Role};
 use ferrum_ui::color::Color;
@@ -41,7 +41,7 @@ const ACCENTS: [(Accent, &str); 5] = [
     (Accent::Graphite, "Graphite"),
 ];
 
-const KEYS: [(&str, &str); 15] = [
+const KEYS: [(&str, &str); 17] = [
     ("New tab", "Ctrl+T"),
     ("Close tab", "Ctrl+W"),
     ("Reopen closed tab", "Ctrl+Shift+T"),
@@ -54,8 +54,10 @@ const KEYS: [(&str, &str); 15] = [
     ("Bookmark this page", "Ctrl+D"),
     ("Downloads", "Ctrl+J"),
     ("Zoom", "Ctrl++, Ctrl+−, Ctrl+0"),
-    ("Switch between tab layouts", "Ctrl+Shift+A"),
+    ("Search tabs", "Ctrl+Shift+A"),
+    ("Switch between tab layouts", "Ctrl+Shift+,"),
     ("Private window", "Ctrl+Shift+N"),
+    ("Clear browsing data", "Ctrl+Shift+Del"),
     ("Menu", "F10"),
 ];
 
@@ -144,7 +146,7 @@ impl Shell {
         row(
             "Tabs",
             "Position",
-            "Changes at once. Ctrl+Shift+A switches between top and side.",
+            "Changes at once. Ctrl+Shift+, switches between top and side.",
             "layout vertical horizontal sidebar left right top",
             Control::Segments(vec![
                 pick("Top", layout(Layout::Horizontal)),
@@ -174,6 +176,7 @@ impl Shell {
                 self.with_settings(|s| s.restore_session ^= true),
             ),
         );
+        let own = Msg::Form(Subject::Search(self.view.search_template.to_string()));
         let engine = |engine| {
             (
                 s.search == engine,
@@ -189,7 +192,23 @@ impl Shell {
                 pick("DuckDuckGo", engine(SearchEngine::DuckDuckGo)),
                 pick("Google", engine(SearchEngine::Google)),
                 pick("Bing", engine(SearchEngine::Bing)),
+                (
+                    "Your own",
+                    s.search == SearchEngine::Custom,
+                    if self.view.search_template.is_empty() {
+                        own.clone()
+                    } else {
+                        self.with_settings(|s| s.search = SearchEngine::Custom)
+                    },
+                ),
             ]),
+        );
+        row(
+            "Search",
+            "Your own search engine",
+            "Any site with a search page. Words such as !w or !gh search one site directly.",
+            "custom template address bang shortcut",
+            Control::Button("Edit…", own),
         );
         row(
             "Downloads",
@@ -203,11 +222,109 @@ impl Shell {
         );
         row(
             "Privacy",
-            "History",
-            "Clears the history list and recently closed tabs. Cookies stay.",
-            "clear delete browsing data",
-            Control::Button("Clear…", Msg::Ask(Dialog::ClearHistory)),
+            "Block trackers",
+            "Uses a small list of well-known trackers. It is not an ad blocker. The shield in the address field turns it off for a site.",
+            "tracking protection shield advertising",
+            Control::Switch(
+                s.block_trackers,
+                self.with_settings(|s| s.block_trackers ^= true),
+            ),
         );
+        row(
+            "Privacy",
+            "Block third-party cookies",
+            "Embedded parts of other sites cannot recognize you by cookies.",
+            "tracking cross-site",
+            Control::Switch(
+                s.block_third_party_cookies,
+                self.with_settings(|s| s.block_third_party_cookies ^= true),
+            ),
+        );
+        row(
+            "Privacy",
+            "Encrypted connections first",
+            "Typed addresses use HTTPS. Ferrum asks before it opens a site without it.",
+            "https http secure only",
+            Control::Switch(s.https_first, self.with_settings(|s| s.https_first ^= true)),
+        );
+        row(
+            "Privacy",
+            "Ask sites not to sell data",
+            if self.view.restart_required {
+                "Changes when you restart Ferrum."
+            } else {
+                "Sends the Global Privacy Control signal. Sites decide if they respect it. Needs a restart."
+            },
+            "gpc global privacy control do not track",
+            Control::Switch(
+                s.privacy_signal,
+                self.with_settings(|s| s.privacy_signal ^= true),
+            ),
+        );
+        let dns = |dns| {
+            (
+                s.secure_dns == dns,
+                self.with_settings(|s| s.secure_dns = dns),
+            )
+        };
+        let server = Msg::Form(Subject::Dns(self.view.dns_template.to_string()));
+        row(
+            "Privacy",
+            "Secure DNS",
+            match s.secure_dns {
+                SecureDns::Off => "Your network can see the names of the sites you visit.",
+                SecureDns::Automatic => "Encrypts lookups if the DNS server of your network can.",
+                SecureDns::Custom => "All lookups go to your server. Without it no site opens.",
+                _ => "All lookups go to this provider. Without it no site opens.",
+            },
+            "dns over https doh cloudflare quad9 provider lookup",
+            Control::Segments(vec![
+                pick("Off", dns(SecureDns::Off)),
+                pick("Automatic", dns(SecureDns::Automatic)),
+                pick("Cloudflare", dns(SecureDns::Cloudflare)),
+                pick("Quad9", dns(SecureDns::Quad9)),
+                ("Your own", s.secure_dns == SecureDns::Custom, server),
+            ]),
+        );
+        row(
+            "Privacy",
+            "Browsing data",
+            "History, cookies, stored site data and cached files.",
+            "clear delete history cookies cache",
+            Control::Button("Clear…", Msg::Form(Subject::ClearData)),
+        );
+        if !self.view.private {
+            row(
+                "Privacy",
+                "Clear history on exit",
+                "Forgets visited pages whenever Ferrum closes.",
+                "delete browsing data close",
+                Control::Switch(
+                    s.clear_on_exit.history,
+                    self.with_settings(|s| s.clear_on_exit.history ^= true),
+                ),
+            );
+            row(
+                "Privacy",
+                "Clear cookies on exit",
+                "Also removes other data of sites. You have to sign in again every time.",
+                "delete browsing data close site storage",
+                Control::Switch(
+                    s.clear_on_exit.cookies,
+                    self.with_settings(|s| s.clear_on_exit.cookies ^= true),
+                ),
+            );
+            row(
+                "Privacy",
+                "Clear cached files on exit",
+                "Frees disk space. Pages load more slowly the next time.",
+                "delete browsing data close cache",
+                Control::Switch(
+                    s.clear_on_exit.cache,
+                    self.with_settings(|s| s.clear_on_exit.cache ^= true),
+                ),
+            );
+        }
         row(
             "Performance",
             "Hardware acceleration",

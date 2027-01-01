@@ -1,5 +1,6 @@
 //! Windowed Alloy browser. Each page has a disposable native viewport so the
 //! page's close sequence never destroys the application's top-level window.
+use crate::shield::Shield;
 use crate::{
     client::{PageClient, Target, zoom_percent},
     events::{Events, Key},
@@ -23,6 +24,7 @@ pub enum Closing {
 }
 
 pub struct WebView {
+    pub shield: Arc<Shield>,
     pub key: Key,
     pub closing: Option<Closing>,
     pub restoring: Option<Instant>,
@@ -45,7 +47,7 @@ impl WebView {
         parent: isize,
         bus: Events,
         bounds: Bounds,
-        url: &WebUrl,
+        url: &str,
         restore: bool,
     ) -> Option<Self> {
         let start = restore.then(Instant::now);
@@ -89,6 +91,7 @@ impl WebView {
         let retired = Arc::new(AtomicBool::new(false));
         let fullscreen = Arc::new(AtomicBool::new(false));
         let find_requests = Arc::new(Mutex::new(FindRequests::default()));
+        let shield = Arc::new(Shield::default());
         let target = Target {
             key,
             parent,
@@ -102,6 +105,7 @@ impl WebView {
             retired: retired.clone(),
             menu_key: Default::default(),
             fullscreen: fullscreen.clone(),
+            shield: shield.clone(),
         };
         let info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
@@ -119,7 +123,7 @@ impl WebView {
         let Some(browser) = browser_host_create_browser_sync(
             Some(&info),
             Some(&mut PageClient::new(target.clone())),
-            Some(&CefString::from(url.as_str())),
+            Some(&CefString::from(url)),
             Some(&BrowserSettings::default()),
             None,
             None,
@@ -131,6 +135,7 @@ impl WebView {
             return None;
         };
         Some(Self {
+            shield,
             key,
             viewport,
             browser,
@@ -148,7 +153,7 @@ impl WebView {
         })
     }
 
-    fn host(&self) -> Option<BrowserHost> {
+    pub fn host(&self) -> Option<BrowserHost> {
         if self.viewport.is_null() || self.browser.is_valid() == 0 {
             None
         } else {
