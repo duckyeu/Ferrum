@@ -82,6 +82,18 @@ impl Color {
         }
     }
 
+    /// A colour by perceived lightness, colourfulness and hue in degrees.
+    pub fn oklch(l: f32, chroma: f32, hue: f32) -> Self {
+        let (sin, cos) = hue.to_radians().sin_cos();
+        Self::from_lab([l, chroma * cos, chroma * sin], 1.0)
+    }
+
+    /// Hue in degrees, from 0 to 360.
+    pub fn hue(self) -> f32 {
+        let [_, a, b] = self.lab();
+        b.atan2(a).to_degrees().rem_euclid(360.0)
+    }
+
     /// Perceived lightness, 0 (black) to 1 (white).
     pub fn lightness(self) -> f32 {
         self.lab()[0]
@@ -158,6 +170,14 @@ impl Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hues_can_be_chosen_and_read_back() {
+        for hue in [0.0, 75.0, 180.0, 359.0] {
+            let c = Color::oklch(0.72, 0.09, hue);
+            assert!((c.hue() - hue).abs() < 0.5, "{hue} {}", c.hue());
+        }
+    }
 
     #[test]
     fn round_trips_through_oklab() {

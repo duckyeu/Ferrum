@@ -125,6 +125,23 @@ fn window_of(process: u32, class: &str) -> Option<HWND> {
     None
 }
 
+/// Class and title of everything a process shows.
+fn windows_of(process: u32) -> Vec<(HWND, String)> {
+    let (mut found, mut last) = (Vec::new(), None);
+    // SAFETY: Plain queries of windows. The output is a live local.
+    unsafe {
+        while let Ok(next) = FindWindowExW(None, last, PCWSTR::null(), PCWSTR::null()) {
+            let mut owner = 0;
+            GetWindowThreadProcessId(next, Some(&mut owner));
+            if owner == process && IsWindowVisible(next).as_bool() {
+                found.push((next, format!("{} '{}'", class_of(next), title_of(next))));
+            }
+            last = Some(next);
+        }
+    }
+    found
+}
+
 /// Menus, lists and hints of a browser window.
 fn popups(window: HWND) -> Vec<HWND> {
     let (mut found, mut last) = (Vec::new(), None);
@@ -191,10 +208,50 @@ fn post(window: HWND, message: u32, wp: usize, lp: isize) {
         .expect("the window is gone");
 }
 
+/// Sends input to the thread of a window while it believes that exactly these modifier keys
+/// are held. Windows also tells a thread on a private desktop about the keys that the person
+/// at the computer holds, when a queue starts and whenever queues are attached or detached.
+fn with_modifiers(target: HWND, mods: Mods, send: impl FnOnce()) {
+    const SETS: [[VIRTUAL_KEY; 3]; 3] = [
+        [VK_CONTROL, VK_LCONTROL, VK_RCONTROL],
+        [VK_SHIFT, VK_LSHIFT, VK_RSHIFT],
+        [VK_MENU, VK_LMENU, VK_RMENU],
+    ];
+    // SAFETY: The attachment ends below. The state array has 256 bytes.
+    unsafe {
+        let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(target, None));
+        assert!(AttachThreadInput(me, other, true).as_bool());
+        let mut keys = [0u8; 256];
+        let _ = GetKeyboardState(&mut keys);
+        let before = keys;
+        for (on, [both, left, right]) in [mods.ctrl, mods.shift, mods.alt].into_iter().zip(SETS) {
+            let state = if on { 0x80 } else { 0 };
+            keys[usize::from(both.0)] = state;
+            keys[usize::from(left.0)] = state;
+            keys[usize::from(right.0)] = 0;
+        }
+        let _ = SetKeyboardState(&keys);
+        send();
+        // The thread reads the state while it handles the input.
+        std::thread::sleep(Duration::from_millis(120));
+        let _ = SetKeyboardState(&before);
+        let _ = AttachThreadInput(me, other, false);
+    }
+}
+
 /// Screenshot and controls of a browser that did not do what a case expected.
 pub fn evidence(root: &Path) {
     let Some(window) = CURRENT.get() else { return };
     save(window, root, "failure");
+    let mut process = 0;
+    // SAFETY: The output is a live local.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    for (i, (other, name)) in windows_of(process).into_iter().enumerate() {
+        println!("window {i}: {name}");
+        if other != window {
+            save(other, root, &format!("window{i}"));
+        }
+    }
     if let Ok(list) = Automation::new().and_then(|a| a.elements(window)) {
         let lines: Vec<String> = list
             .iter()
@@ -299,12 +356,12 @@ impl Browser {
 
     #[track_caller]
     pub fn wait_end(&mut self) {
-        CURRENT.set(None);
         let mut status = None;
         wait("the end of the browser", || {
             status = self.process.try_wait().ok().flatten();
             status.is_some()
         });
+        CURRENT.set(None);
         let status = status.unwrap_or_default();
         assert!(status.success(), "the browser ended with {status}");
     }
@@ -333,6 +390,39 @@ impl Browser {
         .expect("the window cannot be moved");
     }
 
+    pub fn maximize(&self) {
+        // SAFETY: Changes the test's own window.
+        let _ = unsafe { ShowWindow(self.window, SW_MAXIMIZE) };
+        wait("a maximized window", || self.is_maximized());
+    }
+
+    pub fn is_maximized(&self) -> bool {
+        // SAFETY: A plain query.
+        unsafe { IsZoomed(self.window) }.as_bool()
+    }
+
+    /// Left, top, right and bottom on the screen.
+    pub fn area(&self) -> [i32; 4] {
+        let mut r = RECT::default();
+        // SAFETY: The output is a live local.
+        let _ = unsafe { GetWindowRect(self.window, &mut r) };
+        [r.left, r.top, r.right, r.bottom]
+    }
+
+    pub fn monitor(&self) -> [i32; 4] {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The structure is live and carries its size.
+        unsafe {
+            let monitor = MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST);
+            let _ = GetMonitorInfoW(monitor, &mut info);
+        }
+        let r = info.rcMonitor;
+        [r.left, r.top, r.right, r.bottom]
+    }
+
     pub fn title(&self) -> String {
         title_of(self.window)
     }
@@ -347,6 +437,31 @@ impl Browser {
             "timed out: the page '{title}', the window shows '{}'",
             self.title()
         );
+    }
+
+    /// The window with the developer tools.
+    pub fn tools(&self) -> Option<HWND> {
+        window_of(self.id(), "Ferrum.Tools")
+    }
+
+    /// False while the window is still one colour.
+    pub fn saves_picture_of(&self, window: HWND, folder: &Path, name: &str) -> bool {
+        let Some(picture) = picture(window) else {
+            return false;
+        };
+        let pixels = picture.bgra.as_chunks::<4>().0;
+        let _ = picture.save_png(&folder.join(format!("{name}.png")));
+        pixels.iter().any(|p| p != &pixels[0])
+    }
+
+    pub fn is_in(&self, inner: HWND, outer: Option<HWND>) -> bool {
+        // SAFETY: Compares two window handles.
+        outer.is_some_and(|o| inner == o || unsafe { IsChild(o, inner) }.as_bool())
+    }
+
+    /// Number of windows that people can see.
+    pub fn windows(&self) -> usize {
+        windows_of(self.id()).len()
     }
 
     /// A Chromium window inside this one.
@@ -492,6 +607,13 @@ impl Browser {
     }
 
     #[track_caller]
+    pub fn click_switch(&self, name: &str) {
+        let what = format!("switch '{name}'");
+        let switch = self.need_where(&what, |e| e.name == name && e.is_on().is_ok());
+        self.press(&switch, Mouse::Left);
+    }
+
+    #[track_caller]
     pub fn click_tab(&self, title: &str, button: Mouse) {
         let tab = self.need_where(&format!("tab '{title}'"), |e| {
             e.kind == UIA_TabItemControlTypeId && e.name == title
@@ -500,7 +622,16 @@ impl Browser {
     }
 
     pub fn press(&self, element: &Element, button: Mouse) {
-        let area = element.area;
+        // Controls slide to their place and closed menus fade out. Positions are published
+        // every 120 ms while something moves.
+        let mut area = element.area;
+        loop {
+            std::thread::sleep(Duration::from_millis(140));
+            let now = element.place().unwrap_or(area);
+            if std::mem::replace(&mut area, now) == now {
+                break;
+            }
+        }
         let at = POINT {
             x: (area.left + area.right) / 2,
             y: (area.top + area.bottom) / 2,
@@ -554,43 +685,16 @@ impl Browser {
         } else {
             focused
         };
-        let modified = mods.ctrl || mods.shift || mods.alt;
         let alt = if mods.alt { 0x2000_0000 } else { 0 };
         let (down, up) = if mods.alt {
             (WM_SYSKEYDOWN, WM_SYSKEYUP)
         } else {
             (WM_KEYDOWN, WM_KEYUP)
         };
-        let send = || {
+        with_modifiers(target, mods, || {
             post(target, down, code.0.into(), 1 | alt);
             post(target, up, code.0.into(), 0xc000_0001 | alt);
-        };
-        if !modified {
-            send();
-            return;
-        }
-        // SAFETY: The attachment ends below. The state arrays have 256 bytes.
-        unsafe {
-            let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(target, None));
-            assert!(AttachThreadInput(me, other, true).as_bool());
-            let mut before = [0u8; 256];
-            let _ = GetKeyboardState(&mut before);
-            let mut keys = before;
-            for (on, codes) in [
-                (mods.ctrl, [VK_CONTROL, VK_LCONTROL]),
-                (mods.shift, [VK_SHIFT, VK_LSHIFT]),
-                (mods.alt, [VK_MENU, VK_LMENU]),
-            ] {
-                if on {
-                    codes.iter().for_each(|c| keys[usize::from(c.0)] = 0x80);
-                }
-            }
-            let _ = SetKeyboardState(&keys);
-            send();
-            std::thread::sleep(Duration::from_millis(120));
-            let _ = SetKeyboardState(&before);
-            let _ = AttachThreadInput(me, other, false);
-        }
+        });
     }
 
     /// Replaces the text of a field that gets the keyboard first.
@@ -624,9 +728,10 @@ impl Browser {
         window_of(self.id(), "#32770")
     }
 
-    /// Chooses a file in the open or save dialog of Windows.
+    /// Chooses a file in the open or save dialog of Windows. An empty path cancels it.
     #[track_caller]
-    pub fn choose_file(&self, path: &Path) {
+    pub fn choose_file(&self, path: impl AsRef<Path>) {
+        let path = path.as_ref();
         // The name field of the dialog. It appears after the dialog itself.
         let field = |dialog| {
             let mut found = None;
@@ -645,14 +750,20 @@ impl Browser {
             edit.is_some()
         });
         let (dialog, edit) = (self.dialog().unwrap_or_default(), edit.unwrap_or_default());
-        let text = HSTRING::from(path);
-        wait("the file name", || {
-            // SAFETY: The text outlives the call, which copies it.
-            unsafe { SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize))) };
-            title_of_control(edit) == path.to_string_lossy()
-        });
-        // SAFETY: Looks up the main button of a live dialog.
-        let button = unsafe { GetDlgItem(Some(dialog), IDOK.0) }.expect("no button");
+        let empty = path.as_os_str().is_empty();
+        if !empty {
+            let text = HSTRING::from(path);
+            wait("the file name", || {
+                // SAFETY: The text outlives the call, which copies it.
+                unsafe {
+                    SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize)))
+                };
+                title_of_control(edit) == path.to_string_lossy()
+            });
+        }
+        let id = if empty { IDCANCEL } else { IDOK };
+        // SAFETY: Looks up a button of a live dialog.
+        let button = unsafe { GetDlgItem(Some(dialog), id.0) }.expect("no button");
         post(button, BM_CLICK, 0, 0);
         wait("the end of the file dialog", || self.dialog().is_none());
     }
@@ -679,7 +790,9 @@ fn press_at(window: HWND, at: POINT, button: Mouse) {
         Mouse::Right => (WM_RBUTTONDOWN, 2),
         Mouse::Middle => (WM_MBUTTONDOWN, 16),
     };
-    post(window, WM_MOUSEMOVE, 0, place);
-    post(window, down, held, place);
-    post(window, down + 1, 0, place);
+    with_modifiers(window, PLAIN, || {
+        post(window, WM_MOUSEMOVE, 0, place);
+        post(window, down, held, place);
+        post(window, down + 1, 0, place);
+    });
 }

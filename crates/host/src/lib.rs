@@ -5,14 +5,18 @@ mod application;
 mod bootstrap;
 mod client;
 mod clock;
+mod context;
+mod downloads;
 mod erase;
 mod events;
 mod files;
+mod folders;
 mod icons;
 mod launch;
 mod monitor;
 mod prefs;
 mod probe;
+mod tools;
 mod web;
 
 use cef::*;

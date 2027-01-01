@@ -34,6 +34,7 @@ pub const MENU: Id = Id::new("menu");
 pub const DIALOG: Id = Id::new("dialog");
 
 const TOAST: Duration = Duration::from_secs(6);
+const FULL_HINT: Duration = Duration::from_secs(5);
 /// Width of the sidebar when only icons are shown.
 pub const RAIL: f32 = 48.0;
 
@@ -46,6 +47,9 @@ pub enum Msg {
     DragTab(TabId, Drag),
     DragSidebar(Drag),
     ResetSidebar,
+    PressHue(Id),
+    DragHue(Id, Drag),
+    Hue(f64),
     AppMenu,
     TabMenu(TabId),
     /// Something was chosen in a menu.
@@ -54,9 +58,13 @@ pub enum Msg {
     Ask(Dialog),
     Answer(bool),
     ClearField(Id),
+    /// Scrolls the page to one of its headings.
+    Section(Id),
     Find(bool),
     MatchCase,
     ToastDone(u64),
+    /// The hint how to leave the full screen was visible long enough.
+    FullDone(u64),
     Window(Effect),
     Form(Subject),
     /// Turns a choice of the form on or off.
@@ -73,6 +81,9 @@ pub struct Finder {
     texts: HashMap<TabId, String>,
 }
 
+/// Room the toolbar keeps beside the sidebar.
+const TOOLBAR: f32 = 440.0;
+
 /// Where the parts of the window are, in device-independent pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Frame {
@@ -83,30 +94,37 @@ pub struct Frame {
     pub content: Rect,
 }
 
+/// The page is a card in the frame. A maximized window has no gap around it, so its
+/// scroll bar reaches the edge of the screen.
 pub fn frame(window: Size, maximized: bool, m: &Metrics, layout: Layout, side: f32) -> Frame {
+    let gap = if maximized { 0.0 } else { m.gap };
     if layout == Layout::Horizontal {
-        let strip = m.tab + if maximized { 0.0 } else { m.above };
+        let strip = m.tab + if maximized { 4.0 } else { m.above };
         let top = strip + m.toolbar;
         return Frame {
             strip: rect(0.0, 0.0, window.w, strip),
             toolbar: rect(0.0, strip, window.w, m.toolbar),
             side: Rect::default(),
-            content: rect(0.0, top, window.w, (window.h - top).max(0.0)),
+            content: rect(
+                gap,
+                top,
+                window.w - gap * 2.0,
+                (window.h - top - gap).max(0.0),
+            ),
         };
     }
     let top = m.toolbar + if maximized { 0.0 } else { 2.0 };
-    let side = side.min(window.w * 0.5);
     let height = (window.h - top).max(0.0);
     let (at, content) = if layout == Layout::Left {
         (0.0, side)
     } else {
-        (window.w - side, 0.0)
+        (window.w - side, gap)
     };
     Frame {
         strip: Rect::default(),
         toolbar: rect(0.0, 0.0, window.w, top),
         side: rect(at, top, side, height),
-        content: rect(content, top, window.w - side, height),
+        content: rect(content, top, window.w - side - gap, (height - gap).max(0.0)),
     }
 }
 
@@ -129,10 +147,18 @@ pub struct Shell {
     pub form: Option<Form>,
     pub toast: Option<(u64, String)>,
     toasts: u64,
+    /// Who fills the screen and how to leave. Messages of a page never replace it.
+    pub full_hint: Option<(u64, String)>,
     /// Width of the sidebar while it is dragged.
     pub drag_side: Option<f32>,
+    /// The accent to go back to when choosing another one is cancelled.
+    hue_before: Option<ferrum_contract::Accent>,
     /// Width the page currently makes room for.
     room: f32,
+    /// Width of the window, unknown before the first frame.
+    wide: f32,
+    /// Width of the sidebar in this frame, on its way to `room`.
+    pub side: f32,
     pub frame: Frame,
     maximized: bool,
     scale: f32,
@@ -159,8 +185,12 @@ impl Shell {
             form: None,
             toast: None,
             toasts: 0,
+            full_hint: None,
             drag_side: None,
+            hue_before: None,
             room: 0.0,
+            wide: f32::INFINITY,
+            side: 0.0,
             frame: Frame::default(),
             maximized: false,
             scale: 1.0,
@@ -206,9 +236,11 @@ impl Shell {
         self.view.settings.layout != Layout::Horizontal
     }
 
+    /// A small window narrows the sidebar, so all of the toolbar stays usable.
     fn side_target(&self) -> f32 {
         let s = &self.view.settings;
-        if s.layout == Layout::Horizontal {
+        let most = (self.wide - TOOLBAR).max(RAIL);
+        let width = if s.layout == Layout::Horizontal {
             0.0
         } else if let Some(width) = self.drag_side {
             width
@@ -216,20 +248,28 @@ impl Shell {
             RAIL
         } else {
             f32::from(s.sidebar_width)
-        }
+        };
+        width.min(most)
     }
 
     /// Recomputes the frame and tells the host when the page has to move.
     fn place(&mut self, window: Size, maximized: bool, scale: f32) {
         self.maximized = maximized;
         self.scale = scale;
-        let next = frame(
-            window,
-            self.maximized,
-            &self.m,
-            self.view.settings.layout,
-            self.room,
-        );
+        let next = if self.view.fills_screen() {
+            Frame {
+                content: rect(0.0, 0.0, window.w, window.h),
+                ..Frame::default()
+            }
+        } else {
+            frame(
+                window,
+                self.maximized,
+                &self.m,
+                self.view.settings.layout,
+                self.room,
+            )
+        };
         let moved = self.pixels(next.content) != self.pixels(self.frame.content);
         self.frame = next;
         if moved {
@@ -274,6 +314,7 @@ impl Shell {
         let switched = old.active != self.view.active;
         self.restyle();
         self.refresh_icons();
+        self.leave_ghosts(&old, cx);
         if old.settings.layout != self.view.settings.layout {
             // A different layout is a new arrangement, not a movement.
             self.room = self.side_target();
@@ -315,10 +356,30 @@ impl Shell {
         } else if self.view.status.is_none() && switched {
             self.toast = None;
         }
+        if !self.view.fills_screen() {
+            self.full_hint = None;
+        } else if !old.fills_screen()
+            || switched
+            || old.selected().map(|t| t.fullscreen) != self.selected().map(|t| t.fullscreen)
+        {
+            self.toasts += 1;
+            self.full_hint = Some((self.toasts, self.full_text()));
+            cx.send_after(FULL_HINT, Msg::FullDone(self.toasts));
+        }
         if self.side_target() < self.room {
             self.room = self.side_target();
         }
         self.place(cx.window(), cx.maximized(), cx.scale());
+    }
+
+    fn full_text(&self) -> String {
+        match self.selected().filter(|t| t.fullscreen) {
+            Some(tab) => {
+                let (text, host) = crate::omnibox::readable(&tab.url);
+                format!("{} fills the screen. Press Esc to leave.", &text[host])
+            }
+            None => "Press F11 to leave the full screen.".into(),
+        }
     }
 
     pub fn focus_find(&mut self, cx: &mut Cx<Msg>) {
@@ -338,7 +399,7 @@ impl Shell {
     pub fn focus_content(&mut self, cx: &mut Cx<Msg>) {
         match self.page() {
             Page::NewTab => cx.focus(ADDRESS),
-            Page::Settings | Page::History | Page::Bookmarks => cx.focus(SEARCH),
+            Page::Settings | Page::History | Page::Bookmarks | Page::Downloads => cx.focus(SEARCH),
             _ => {
                 cx.blur();
                 cx.effect(Effect::TakeKeyboard);
@@ -349,10 +410,14 @@ impl Shell {
     // Menus and dialogs
 
     pub fn open_menu(&mut self, menu: Menu, cx: &mut Cx<Msg>) {
+        self.open_menu_from_page(menu, cx.pointer().is_none(), cx);
+    }
+
+    /// The pointer is above the page, so the page knows whether it opened the menu.
+    pub fn open_menu_from_page(&mut self, menu: Menu, keyboard: bool, cx: &mut Cx<Msg>) {
         self.address.close();
         self.lent = !cx.active();
         let first = menu.first();
-        let keyboard = cx.pointer().is_none();
         self.menu = Some(menu);
         if let Some(first) = first {
             if keyboard {
@@ -409,7 +474,8 @@ impl Shell {
             vk::UP | vk::DOWN if !key.ctrl && !key.shift && !key.alt => {
                 self.address.step(key.code == vk::DOWN)
             }
-            vk::RETURN if !key.ctrl && !key.shift => {
+            // Shift is often still down after a capital letter or a question mark.
+            vk::RETURN if !key.ctrl => {
                 self.submit(key.alt);
                 true
             }
@@ -461,6 +527,25 @@ impl Shell {
         self.place(cx.window(), cx.maximized(), cx.scale());
     }
 
+    /// The whole interface shows the colour while it is chosen. It is saved once.
+    fn drag_hue(&mut self, id: Id, drag: Drag, cx: &mut Cx<Msg>) {
+        let Some(area) = cx.rect(id) else { return };
+        let part = ((drag.at.x - area.x) / area.w.max(1.0)).clamp(0.0, 1.0);
+        let now = self.view.settings.accent;
+        let before = *self.hue_before.get_or_insert(now);
+        self.view.settings.accent = if drag.phase == Phase::Cancel {
+            self.hue_before = None;
+            before
+        } else {
+            crate::theme::accent_of_hue(part * 360.0)
+        };
+        if drag.phase == Phase::End {
+            self.hue_before = None;
+            self.send(Command::SetSettings(self.view.settings));
+        }
+        self.restyle();
+    }
+
     pub fn with_settings(&self, change: impl FnOnce(&mut Settings)) -> Msg {
         let mut settings = self.view.settings;
         change(&mut settings);
@@ -477,8 +562,9 @@ impl App for Shell {
         ui.thumb = self.c.text.alpha(0.35);
         // A growing sidebar slides over the page, which then resizes once. A shrinking
         // one gives its space back at once and slides out above the page.
+        let resized = std::mem::replace(&mut self.wide, ui.window().w) != ui.window().w;
         let target = self.side_target();
-        let side = if self.drag_side.is_some() || !self.strip.ready {
+        let side = if resized || self.drag_side.is_some() || !self.strip.ready {
             ui.place(SIDEBAR, 0, target)
         } else {
             ui.animate(SIDEBAR, 0, target, CALM)
@@ -486,11 +572,12 @@ impl App for Shell {
         if target < self.room || side == target {
             self.room = target;
         }
+        self.side = side;
         self.place(ui.window(), ui.maximized(), ui.scale());
         let window = ui.window();
         let whole = rect(0.0, 0.0, window.w, window.h);
         ui.layer(Id::new("window"), Place::Base(whole), |ui| {
-            self.base(ui, side);
+            self.base(ui);
         });
         self.overlays(ui);
         self.strip.ready = true;
@@ -512,6 +599,19 @@ impl App for Shell {
                 let mut settings = self.view.settings;
                 settings.sidebar_width = Settings::default().sidebar_width;
                 settings.sidebar_collapsed = false;
+                self.send(Command::SetSettings(settings));
+            }
+            Msg::PressHue(id) => {
+                if let (Some(at), Some(area)) = (cx.pointer(), cx.rect(id)) {
+                    let part = f64::from((at.x - area.x) / area.w.max(1.0));
+                    cx.send(Msg::Hue(part.clamp(0.0, 1.0) * 360.0));
+                }
+            }
+            Msg::DragHue(id, drag) => self.drag_hue(id, drag, cx),
+            Msg::Hue(hue) => {
+                let accent = crate::theme::accent_of_hue(hue as f32);
+                let mut settings = self.view.settings;
+                settings.accent = accent;
                 self.send(Command::SetSettings(settings));
             }
             Msg::AppMenu => {
@@ -551,6 +651,12 @@ impl App for Shell {
                 self.edited(id, cx);
                 cx.focus(id);
             }
+            Msg::Section(id) => {
+                if let (Some(page), Some(at)) = (cx.rect(PAGE), cx.rect(id)) {
+                    let (now, _) = cx.scroll_view(PAGE);
+                    cx.scroll_to(PAGE, now + at.y - page.y);
+                }
+            }
             Msg::Find(forward) => {
                 // A click on a button of the bar leaves the keyboard in the field.
                 if cx.pointer().is_some() || self.finder.editor.text().is_empty() {
@@ -574,6 +680,11 @@ impl App for Shell {
             Msg::ToastDone(n) => {
                 if self.toast.as_ref().is_some_and(|t| t.0 == n) {
                     self.toast = None;
+                }
+            }
+            Msg::FullDone(n) => {
+                if self.full_hint.as_ref().is_some_and(|h| h.0 == n) {
+                    self.full_hint = None;
                 }
             }
             Msg::Window(effect) => cx.effect(effect),

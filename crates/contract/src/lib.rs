@@ -4,10 +4,14 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod downloads;
 mod library;
+mod page;
 mod privacy;
 mod shortcuts;
+pub use downloads::{Download, DownloadAction, DownloadId, DownloadState};
 pub use library::*;
+pub use page::{Media, PageAction, PageMenu};
 pub use privacy::*;
 pub use shortcuts::shortcut;
 
@@ -93,6 +97,8 @@ pub struct Settings {
     pub memory: MemoryProfile,
     pub hardware_acceleration: bool,
     pub clear_on_exit: ClearData,
+    /// Asks for a folder and a name before each download.
+    pub ask_download: bool,
 }
 
 impl Default for Settings {
@@ -110,6 +116,7 @@ impl Default for Settings {
             memory: MemoryProfile::Disabled,
             hardware_acceleration: true,
             clear_on_exit: ClearData::default(),
+            ask_download: false,
         }
     }
 }
@@ -123,6 +130,7 @@ pub enum Page {
     Performance,
     History,
     Bookmarks,
+    Downloads,
     Error,
 }
 
@@ -181,6 +189,10 @@ pub struct Tab {
     pub security: Security,
     pub zoom_percent: u16,
     pub error: Option<String>,
+    /// Downloads that this page started and that still run.
+    pub transfers: u32,
+    /// The page fills the screen, for example with a video.
+    pub fullscreen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -237,11 +249,20 @@ pub struct Snapshot {
     /// Temporary link preview for the active page. Must not change viewport bounds.
     pub hovered_url: Option<String>,
     pub restart_required: bool,
+    /// Newest first. Kept in memory only.
+    pub downloads: Arc<[Download]>,
+    /// The window fills the screen because the user wants that for every page.
+    pub fullscreen: bool,
 }
 
 impl Snapshot {
     pub fn selected(&self) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == self.active)
+    }
+
+    /// Only the page is visible.
+    pub fn fills_screen(&self) -> bool {
+        self.fullscreen || self.selected().is_some_and(|t| t.fullscreen)
     }
 }
 
@@ -292,6 +313,15 @@ pub enum Command {
     Print,
     NewPrivateWindow,
     Discard(TabId),
+    Download(DownloadId, DownloadAction),
+    /// Removes everything that has ended from the list. Files stay.
+    ClearDownloads,
+    /// Something from the menu of the page, for the place where it was opened.
+    InPage(PageAction),
+    /// Leaves the full screen of a page, or changes that of the window.
+    ToggleFullscreen,
+    /// Opens or closes the developer tools of the selected page.
+    ToggleTools,
     LayoutChanged,
     CloseWindow,
     /// Forgets one page on one day.

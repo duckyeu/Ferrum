@@ -8,8 +8,9 @@ use crate::{
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Bookmark, ClearData, Command, DAY, FindState, History, Icon, Layout, Lifecycle, Page,
-    PageVisit, Panel, Security, Settings, Snapshot, Tab, TabId,
+    Bookmark, ClearData, Command, DAY, Download, DownloadAction, DownloadId, FindState, History,
+    Icon, Layout, Lifecycle, Page, PageAction, PageVisit, Panel, Security, Settings, Snapshot, Tab,
+    TabId,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -48,6 +49,12 @@ pub enum Effect {
     NewPrivateWindow,
     Close(TabId),
     ConfirmDiscard(TabId),
+    Download(DownloadId, DownloadAction),
+    ClearDownloads,
+    InPage(PageAction),
+    /// The page in front gives the screen back.
+    LeaveFullscreen,
+    ToggleTools,
     CloseWindow,
     ImportBookmarks,
     ExportBookmarks,
@@ -190,6 +197,7 @@ fn native(id: TabId, page: Page) -> Tab {
     let title = match page {
         Page::Settings => "Settings",
         Page::Bookmarks => "Bookmarks",
+        Page::Downloads => "Downloads",
         Page::History => "History",
         Page::Performance => "Performance",
         _ => "New tab",
@@ -293,6 +301,22 @@ impl Tabs {
     }
     pub fn metrics_mut(&mut self) -> &mut ferrum_contract::Metrics {
         &mut self.view.metrics
+    }
+
+    pub fn set_downloads(&mut self, list: Arc<[Download]>, running: impl Fn(TabId) -> u32) {
+        self.view.downloads = list;
+        for tab in &mut self.view.tabs {
+            tab.transfers = running(tab.id);
+        }
+    }
+
+    /// The tab never showed a page, for example because its address was a download.
+    pub fn is_blank(&self, id: TabId) -> bool {
+        self.tab(id).is_some_and(|t| t.page == Page::Web)
+            && self
+                .trails
+                .get(&id)
+                .is_some_and(|t| t.document.is_none() && t.back.is_empty() && t.forward.is_empty())
     }
 
     fn index(&self, id: TabId) -> Option<usize> {
@@ -604,6 +628,7 @@ impl Tabs {
             return;
         }
         tab.find = None;
+        tab.fullscreen = false;
         tab.lifecycle = if id == self.view.active {
             Lifecycle::Restoring
         } else {
@@ -822,7 +847,22 @@ impl Tabs {
             Back => return self.travel(Direction::Back),
             Forward => return self.travel(Direction::Forward),
             FocusContent => return Effect::FocusContent,
-            FocusAddress => return Effect::FocusAddress,
+            FocusAddress => {
+                // The field is part of the bars, which are hidden.
+                let full = self.tab(active).is_some_and(|t| t.fullscreen);
+                self.view.fullscreen &= self.tab(active).is_some_and(|t| t.page == Page::NewTab);
+                if full {
+                    self.set_fullscreen(active, false);
+                }
+                return Effect::FocusAddress;
+            }
+            ToggleTools => return Effect::ToggleTools,
+            ToggleFullscreen => {
+                if self.tab(active).is_some_and(|t| t.fullscreen) {
+                    return Effect::LeaveFullscreen;
+                }
+                self.view.fullscreen ^= true;
+            }
             ShowMenu => return Effect::ShowMenu,
             ShowFind | FindNext { .. } | StopFind | Find { .. } => {
                 let Some(i) = self.index(active) else { return Effect::None };
@@ -875,6 +915,9 @@ impl Tabs {
                 }
             }
             Show(panel) => return Effect::Show(panel),
+            Download(id, action) => return Effect::Download(id, action),
+            ClearDownloads => return Effect::ClearDownloads,
+            InPage(action) => return Effect::InPage(action),
             LayoutChanged => {}
             RemoveVisit { url, day } => {
                 self.forget(|v| v.day() == day && *v.url == *url);
@@ -998,6 +1041,13 @@ impl Tabs {
         }
     }
 
+    pub fn set_fullscreen(&mut self, id: TabId, on: bool) {
+        if let Some(index) = self.index(id) {
+            let tab = &mut self.view.tabs[index];
+            tab.fullscreen = on && tab.page == Page::Web;
+        }
+    }
+
     pub fn set_zoom(&mut self, id: TabId, percent: u16) {
         if let Some(index) = self.index(id) {
             self.view.tabs[index].zoom_percent = percent;
@@ -1066,6 +1116,7 @@ impl Tabs {
         // Never reuse the previous tab URL as a fallback for an unsafe failure.
         tab.url = retry.map(WebUrl::into_string).unwrap_or_default();
         tab.page = Page::Error;
+        tab.fullscreen = false;
         tab.find = None;
         tab.favicon = None;
         if self.view.active == id {

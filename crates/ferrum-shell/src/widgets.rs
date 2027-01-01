@@ -1,9 +1,10 @@
 //! Controls shared by the toolbar, lists and pages. Every one is a real control with a
 //! name, a role and keyboard operation.
 use crate::app::Msg;
-use crate::theme::{BODY, Palette, SMALL, STRONG};
+use crate::theme::{BODY, Palette, SMALL, STRONG, radius};
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
+use ferrum_ui::color::Color;
 use ferrum_ui::editor::Editor;
 use ferrum_ui::element::{Cursor, FieldStyle, Ui};
 use ferrum_ui::geom::{Edges, point};
@@ -26,6 +27,10 @@ pub struct IconButton<'a> {
     pub width: f32,
     pub height: f32,
     pub glyph: f32,
+    /// Shows that this is where the user is.
+    pub on: bool,
+    /// Ends in half circles, for buttons inside a pill.
+    pub round: bool,
 }
 
 impl<'a> IconButton<'a> {
@@ -40,18 +45,21 @@ impl<'a> IconButton<'a> {
             width: 32.0,
             height: 30.0,
             glyph: 16.0,
+            on: false,
+            round: false,
         }
     }
 
     pub fn show(self, ui: &mut View, c: &Palette, id: Id, message: Msg) {
+        let rest = if self.on { c.chosen } else { Color::CLEAR };
         let fill = if self.enabled {
-            ui.tint(id, ferrum_ui::color::Color::CLEAR, c.hover, c.press)
+            ui.tint(id, rest, if self.on { c.chosen } else { c.hover }, c.press)
         } else {
-            ferrum_ui::color::Color::CLEAR
+            Color::CLEAR
         };
         let ink = if !self.enabled {
             c.faint.fade(0.55)
-        } else if ui.hot(id) {
+        } else if self.on || ui.hot(id) {
             c.text
         } else {
             c.soft
@@ -65,7 +73,11 @@ impl<'a> IconButton<'a> {
             .stack()
             .id(id)
             .size(self.width, self.height)
-            .radius(5.0)
+            .radius(if self.round {
+                self.height / 2.0
+            } else {
+                radius::CONTROL
+            })
             .fill(fill)
             .on_click(message)
             .hint(&hint);
@@ -94,20 +106,16 @@ pub fn button(ui: &mut View, c: &Palette, id: Id, label: &str, primary: bool, me
             c.on_accent,
         )
     } else {
-        (ferrum_ui::color::Color::CLEAR, c.hover, c.press, c.text)
+        (Color::CLEAR, c.hover, c.press, c.text)
     };
     let fill = ui.tint(id, rest, hover, press);
-    let border = if primary {
-        ferrum_ui::color::Color::CLEAR
-    } else {
-        c.outline
-    };
+    let border = if primary { Color::CLEAR } else { c.outline };
     ui.stack()
         .id(id)
         .h(30.0)
         .pad(Edges::xy(14.0, 0.0))
         .min_w(72.0)
-        .radius(5.0)
+        .radius(radius::ROW)
         .fill(fill)
         .border(1.0, border)
         .on_click(message)
@@ -117,13 +125,32 @@ pub fn button(ui: &mut View, c: &Palette, id: Id, label: &str, primary: bool, me
         .children(|ui| ui.text(label, BODY, ink).done());
 }
 
-/// A choice between a few values, all visible.
+/// A choice between a few values, all visible. The mark slides to the chosen one.
 pub fn segments(ui: &mut View, c: &Palette, id: Id, label: &str, options: &[(&str, bool, Msg)]) {
+    // The wider of both weights, so nothing moves when the choice changes.
+    let widths: Vec<f32> = options
+        .iter()
+        .map(|o| {
+            ui.measure(o.0, STRONG)
+                .w
+                .max(ui.measure(o.0, BODY).w)
+                .ceil()
+                + 24.0
+        })
+        .collect();
+    let mut mark = None;
+    let mut x = 2.0;
+    for (width, option) in widths.iter().zip(options) {
+        if option.1 {
+            mark = Some((x, *width));
+        }
+        x += width + 2.0;
+    }
     ui.row()
         .id(id)
         .arrows(X)
         .h(30.0)
-        .radius(6.0)
+        .radius(radius::ROW)
         .border(1.0, c.line)
         .fill(c.field)
         .pad(Edges::all(2.0))
@@ -134,26 +161,26 @@ pub fn segments(ui: &mut View, c: &Palette, id: Id, label: &str, options: &[(&st
             a.count = Some(options.len());
         })
         .children(|ui| {
+            if let Some((x, width)) = mark {
+                let x = ui.animate(id, 0, x, SMOOTH);
+                let width = ui.animate(id, 1, width, SMOOTH);
+                ui.row()
+                    .pin(point(0.0, 0.0), point(x, 2.0))
+                    .size(width, 26.0)
+                    .radius(radius::CONTROL)
+                    .fill(c.tab)
+                    .border(1.0, c.outline)
+                    .done();
+            }
             for (i, (text, on, message)) in options.iter().enumerate() {
                 let id = id.with(i as u64 + 1);
-                let rest = if *on {
-                    c.chosen
-                } else {
-                    ferrum_ui::color::Color::CLEAR
-                };
-                let fill = ui.tint(id, rest, if *on { c.chosen } else { c.hover }, c.press);
-                let edge = if *on {
-                    c.outline
-                } else {
-                    ferrum_ui::color::Color::CLEAR
-                };
+                let hover = if *on { Color::CLEAR } else { c.hover };
+                let fill = ui.tint(id, Color::CLEAR, hover, c.press);
                 ui.stack()
                     .id(id)
-                    .h(26.0)
-                    .pad(Edges::xy(12.0, 0.0))
-                    .radius(4.0)
+                    .size(widths[i], 26.0)
+                    .radius(radius::CONTROL)
                     .fill(fill)
-                    .border(1.0, edge)
                     .on_click(message.clone())
                     .stop(*on)
                     .ring(1.0)
@@ -219,7 +246,7 @@ pub fn search(ui: &mut View, c: &Palette, id: Id, editor: &Editor, label: &'stat
         .id(id.with(1))
         .h(34.0)
         .w(FILL)
-        .radius(6.0)
+        .radius(radius::ROW)
         .fill(c.field)
         .border(width, border)
         .pad(Edges::xy(10.0, 0.0))
@@ -246,10 +273,10 @@ pub fn search(ui: &mut View, c: &Palette, id: Id, editor: &Editor, label: &'stat
 }
 
 /// A small label with a border, for states such as "Not secure" or a zoom level.
-pub fn chip(ui: &mut View, c: &Palette, text: &str, ink: ferrum_ui::color::Color) {
+pub fn chip(ui: &mut View, c: &Palette, text: &str, ink: Color) {
     ui.row()
         .h(20.0)
-        .radius(4.0)
+        .radius(radius::MARK)
         .border(1.0, c.line)
         .pad(Edges::xy(6.0, 0.0))
         .align(Align::Center)

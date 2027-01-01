@@ -212,6 +212,22 @@ impl Canvas<'_> {
         }
     }
 
+    /// Covers what lies outside of a round corner. `at` is the corner and the signs of
+    /// `dx` and `dy` point into the rounded shape.
+    pub fn corner(&mut self, at: Point, dx: f32, dy: f32, color: Color) {
+        use crate::shape::Cmd;
+        let to = [point(at.x + dx, at.y), point(at.x, at.y + dy)];
+        let bounds = rect(at.x.min(to[0].x), at.y.min(to[1].y), dx.abs(), dy.abs());
+        let clockwise = dx * dy < 0.0;
+        let path = vec![
+            Cmd::Move(at),
+            Cmd::Line(to[0]),
+            Cmd::Arc(dx.abs(), false, clockwise, to[1]),
+            Cmd::Close,
+        ];
+        self.shape(Shape(path), bounds, color, None);
+    }
+
     pub fn text(&mut self, layout: Rc<TextLayout>, at: Point, color: Color) {
         self.prims.push(Prim::Text {
             layout,

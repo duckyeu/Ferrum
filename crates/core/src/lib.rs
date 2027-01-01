@@ -1,6 +1,7 @@
 //! Engine-independent browser state. No renderer objects or native handles.
 #![forbid(unsafe_code)]
 pub mod bookmarks;
+pub mod files;
 pub mod find;
 pub mod history;
 pub mod navigation;

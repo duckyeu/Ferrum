@@ -515,7 +515,9 @@ mod tests {
         let (tell, told) = mpsc::channel();
         writer
             .save_then(record.clone(), move |ok| {
-                let left = fs::read_to_string(path).unwrap().contains("gone.test");
+                // Nothing was ever written if both revisions became one.
+                let left = fs::read_to_string(path).unwrap_or_default();
+                let left = left.contains("gone.test");
                 tell.send((ok, left)).unwrap();
             })
             .unwrap();

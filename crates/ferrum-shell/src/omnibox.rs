@@ -56,10 +56,11 @@ fn bare(url: &str) -> &str {
     text.strip_prefix("www.").unwrap_or(text)
 }
 
-pub const PAGES: [(Page, &str); 4] = [
+pub const PAGES: [(Page, &str); 5] = [
     (Page::Settings, "Settings"),
     (Page::History, "History"),
     (Page::Bookmarks, "Bookmarks"),
+    (Page::Downloads, "Downloads"),
     (Page::Performance, "Performance"),
 ];
 
@@ -252,9 +253,10 @@ pub struct Omnibox {
 }
 
 impl Omnibox {
-    /// Shows a page address without the focus.
+    /// Shows a page address without the focus, and the name of a page of our own.
     pub fn rest(&mut self, url: &str) {
-        self.reset(readable(url).0);
+        let own = PAGES.iter().find(|p| internal_url(p.0) == Some(url));
+        self.reset(own.map_or(readable(url).0, |p| p.1));
     }
 
     /// Shows the whole address, selected and ready to be replaced or copied.

@@ -7,7 +7,7 @@ Ferrum is a Windows-first Rust browser. The current milestone is a working nativ
 - Start concurrent work from a committed base in an isolated T3 Git worktree. No generated SDKs, copied browser profiles, credentials or build output in Git.
 - Codex owns develop/core, workspace manifests and lockfile, crates/contract, crates/host, crates/core, the Windows build, tests and integration. Codex 2 owns crates/resources in its prepared worktree. Claude owns develop/interface, crates/ferrum-ui, crates/ferrum-shell, DESIGN.md and CLAUDE.md.
 - Coordinate contract changes first. Keep native types and renderer handles out of ferrum-contract. Each component owns its implementation. Use a short worktree handoff under docs/ for cross-team changes. The integrator merges those notes into the shared logs.
-- Commit small tested units. Send the commit hash, checks, behavior changes and remaining risks to the integrator. Only the integrator updates the canonical Cargo.lock during parallel work. No push or publication without authorization.
+- Commit small tested units. Send the commit hash, checks, behavior changes and remaining risks to the integrator. Only the integrator updates the canonical Cargo.lock during parallel work. No push or publication without authorization. The public repository gets commits only through tools/publish.sh, which removes private author addresses. Never push a branch to it directly.
 
 ## Engineering rules
 

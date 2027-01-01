@@ -135,7 +135,7 @@ icons! {
     Copy Stroke "M5.5 5.5H13.5V13.5H5.5Z M10.5 5.5V2.5H2.5V10.5H5.5",
     Trash Stroke "M2.5 4.5H13.5 M5.5 4.5V2.5H10.5V4.5 M4 4.5L4.5 13.5H11.5L12 4.5 M6.5 7V11 M9.5 7V11",
     Frozen Stroke "M7.5 2V13 M2.7 4.7L12.3 10.3 M12.3 4.7L2.7 10.3",
-    Discarded Stroke "M3.5 6V3.5H6 M10 3.5H12.5V6 M12.5 10V12.5H10 M6 12.5H3.5V10",
+    Discarded Stroke "M12.9 9.4A5.3 1 1 6.6 3.1A4.8 0 0 12.9 9.4Z",
     Private Stroke "M2.5 6.5C5 10.2 11 10.2 13.5 6.5 M8 9.4V12.2 M4.6 8.7L3.2 11 M11.4 8.7L12.8 11",
     Print Stroke "M4.5 5.5V2.5H11.5V5.5 M4.5 11.5H2.5V5.5H13.5V11.5H11.5 M4.5 9.5H11.5V13.5H4.5Z",
     Shield Stroke "M8 2.4L12.5 4V8C12.5 10.8 10.6 12.6 8 13.6C5.4 12.6 3.5 10.8 3.5 8V4Z",
@@ -147,6 +147,9 @@ icons! {
     Tabs Stroke "M2.5 5.5H10.5V13.5H2.5Z M5.5 5.5V2.5H13.5V10.5H10.5",
     Edit Stroke "M10.5 3L13 5.5L5.5 13H3V10.5Z M9 4.5L11.5 7",
     Window Stroke "M2.5 3.5H13.5V12.5H2.5Z M2.5 5.5H13.5",
+    Pause Stroke "M5.5 3.5V12.5 M10.5 3.5V12.5",
+    Play Stroke "M5 3L12.5 8L5 13Z",
+    Folder Stroke "M2.5 12.5V3.5H6.5L8.5 5.5H13.5V12.5Z",
 }
 
 #[cfg(test)]

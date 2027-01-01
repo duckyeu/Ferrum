@@ -8,6 +8,8 @@ pub fn shortcut(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Command>
             FocusAddress
         }
         (false, false, false, 0x79) | (false, false, true, 0x46) => ShowMenu,
+        (false, false, false, 0x7b) | (true, true, false, 0x49) => ToggleTools,
+        (false, false, false, 0x7a) => ToggleFullscreen,
         (true, false, false, 0x54) => NewTab,
         (true, false, false, 0x46) => ShowFind,
         (false, _, false, 0x72) => FindNext { forward: !shift },
@@ -23,6 +25,7 @@ pub fn shortcut(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Command>
         (false, false, true, 0x25) => Back,
         (false, false, true, 0x27) => Forward,
         (true, false, false, 0x44) => ToggleBookmark,
+        (true, false, false, 0x4a) => Open(Page::Downloads),
         (true, false, false, 0x48) => Open(Page::History),
         (true, true, false, 0x4f) => Open(Page::Bookmarks),
         (true, false, false, 0xbc) => Open(Page::Settings),
