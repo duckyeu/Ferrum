@@ -194,7 +194,11 @@ impl Shell {
             .cursor(Cursor::Text)
             .children(|ui| {
                 let size = if large { 18.0 } else { 15.0 };
-                ui.icon(lead.0, size, lead.1).done();
+                if focused || large || tab.page != Page::Web {
+                    ui.icon(lead.0, size, lead.1).done();
+                } else {
+                    self.site_button(ui, lead, size);
+                }
                 if !focused && !large && tab.page == Page::Web && tab.security == Security::Http {
                     ui.text("Not secure", SMALL, c.warn).done();
                     ui.row().size(1.0, 14.0).fill(c.line).done();

@@ -88,11 +88,22 @@ pub fn unload(test: &Test) {
     b.click_page(80, 80, Mouse::Left);
     b.wait_page("Edited");
     b.close();
-    b.answer(IDNO);
+    b.need_named("Changes you made may not be saved.");
+    test.picture(&b, "leave");
+    b.click_named("Stay");
     b.wait_page("Edited");
     assert!(!b.has_ended());
     assert_eq!(test.site.count("/dirty"), 1, "the page was loaded again");
+    // The question comes to the front, wherever its tab is.
+    b.click("new-tab");
+    b.wait_page("New tab");
+    b.click_tab("Edited", Mouse::Middle);
+    b.click_named("Stay");
+    b.wait_page("Edited");
+    b.key(VK_F5, PLAIN);
+    b.click_named("Stay");
+    b.wait_page("Edited");
     b.close();
-    b.answer(IDYES);
+    b.click_named("Leave");
     b.wait_end();
 }

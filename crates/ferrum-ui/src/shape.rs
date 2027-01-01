@@ -150,6 +150,10 @@ icons! {
     Pause Stroke "M5.5 3.5V12.5 M10.5 3.5V12.5",
     Play Stroke "M5 3L12.5 8L5 13Z",
     Folder Stroke "M2.5 12.5V3.5H6.5L8.5 5.5H13.5V12.5Z",
+    Camera Stroke "M2.5 4.5H10.5V11.5H2.5Z M10.5 7L13.5 5V11L10.5 9",
+    Microphone Stroke "M6 7.5V4.5A2 0 1 10 4.5V7.5A2 0 1 6 7.5Z M4 7.5A4 0 0 12 7.5 M8 11.5V13.5",
+    Location Stroke "M8 13.5C5.5 10.5 4 8.6 4 6.5A4 0 1 12 6.5C12 8.6 10.5 10.5 8 13.5Z O8 6.5 1.5",
+    Bell Stroke "M4.5 10.5V7A3.5 0 1 11.5 7V10.5L13 12.5H3Z M6.5 14H9.5",
 }
 
 #[cfg(test)]

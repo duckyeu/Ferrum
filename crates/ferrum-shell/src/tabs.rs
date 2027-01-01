@@ -694,6 +694,10 @@ impl Shell {
                 let mut notes = Vec::new();
                 notes.extend(tab.pinned.then_some("Pinned"));
                 notes.extend(tab.muted.then_some("Muted"));
+                notes.extend(tab.audible.then_some("Plays sound"));
+                let captures = "Uses camera, microphone or screen";
+                notes.extend(tab.capturing.then_some(captures));
+                notes.extend(tab.question.is_some().then_some("Asks something"));
                 notes.extend(tab.loading.then_some("Loading"));
                 notes.extend(state(tab));
                 a.description = (!notes.is_empty()).then(|| notes.join(", ").into());
@@ -758,11 +762,34 @@ impl Shell {
             });
     }
 
+    fn mute_button(&self, ui: &mut View, tab: &Tab) {
+        let (icon, label) = if tab.muted {
+            (Icon::Muted, "Unmute tab")
+        } else {
+            (Icon::Sound, "Mute tab")
+        };
+        let button = IconButton {
+            width: 20.0,
+            height: 20.0,
+            glyph: 13.0,
+            stop: false,
+            ..IconButton::new(icon, label, "mute-tab")
+        };
+        let message = Msg::Do(Command::ToggleMute(tab.id));
+        button.show(ui, &self.c, id(tab.id).with(3), message);
+    }
+
     /// Mute and lifecycle marks. Shapes tell them apart, never colour alone.
     fn badge(&self, ui: &mut View, tab: &Tab, corner: bool) {
         let c = self.c;
         let mark = match tab.lifecycle {
+            _ if tab.question.is_some() && tab.id != self.view.active => {
+                Some((Icon::Info, "Asks something"))
+            }
+            _ if tab.capturing => Some((Icon::Camera, "Uses camera, microphone or screen")),
+            _ if (tab.muted || tab.audible) && !corner => return self.mute_button(ui, tab),
             _ if tab.muted => Some((Icon::Muted, "Muted")),
+            _ if tab.audible => Some((Icon::Sound, "Plays sound")),
             Lifecycle::Discarded => Some((Icon::Discarded, "Asleep")),
             Lifecycle::Frozen => Some((Icon::Frozen, "Frozen")),
             _ => None,

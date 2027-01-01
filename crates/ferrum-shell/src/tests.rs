@@ -20,6 +20,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod asks;
+
 struct NoClipboard;
 
 impl Clipboard for NoClipboard {
@@ -487,6 +489,7 @@ fn a_tab_menu_offers_what_the_tab_can_do() {
             "Pin tab",
             "Duplicate tab",
             "Mute tab",
+            "Copy address",
             "Put tab to sleep…",
             "Add to new group…",
             "Close tab",
@@ -495,7 +498,7 @@ fn a_tab_menu_offers_what_the_tab_can_do() {
         ]
     );
     // "Close other tabs" spares the pinned one.
-    let index = 7;
+    let index = 8;
     b.click(MENU.with(index + 1));
     assert_eq!(
         b.take(),
@@ -592,6 +595,7 @@ fn a_bookmark_is_edited_in_a_form() {
 fn clearing_offers_choices_and_needs_one() {
     let mut b = Bench::new(four());
     b.activate();
+    b.click(crate::app::ADDRESS);
     b.key(Key::plain(vk::DELETE).ctrl().shift());
     assert!(b.rt.is_modal());
     let choice = |i: u64| crate::form::FORM.with(50 + i);

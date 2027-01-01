@@ -49,7 +49,9 @@ wrap_app! {
                 return;
             }
             if let Some(cmd) = command_line {
-                for flag in ["site-per-process", "disable-background-networking", "disable-sync", "disable-logging", "no-first-run"] {
+                for flag in ["site-per-process", "disable-background-networking", "disable-sync", "disable-logging", "no-first-run",
+                    // Otherwise Chromium shows its own sign-in, which has no place in this window.
+                    "disable-chrome-login-prompt"] {
                     cmd.append_switch(Some(&CefString::from(flag)));
                 }
                 if self.privacy_signal {

@@ -8,8 +8,8 @@ use crate::tabs::Strip;
 use crate::tabsearch::{self, Found, TabSearch};
 use crate::theme::{Metrics, Palette, System};
 use ferrum_contract::{
-    Bookmark, Command, CommandSink, GroupColor, GroupId, Icon as Favicon, Layout, Motion, Page,
-    PageVisit, Panel, Settings, Snapshot, Tab, TabId, shortcut,
+    Answer, Bookmark, Command, CommandSink, GroupColor, GroupId, Icon as Favicon, Layout, Motion,
+    Page, PageVisit, Panel, Settings, Snapshot, Tab, TabId, shortcut,
 };
 use ferrum_ui::Id;
 use ferrum_ui::editor::Editor;
@@ -80,6 +80,11 @@ pub enum Msg {
     Check(usize),
     /// Save or cancel.
     EndForm(bool),
+    /// For the question of the page. Nothing means yes, with what was typed.
+    Reply(Option<Answer>),
+    /// A permission was visible long enough to be decided.
+    QuestionReady(u64),
+    SiteInfo,
 }
 
 #[derive(Default)]
@@ -155,6 +160,7 @@ pub struct Shell {
     pub shelf: Lines<Bookmark>,
     pub form: Option<Form>,
     pub tab_search: Option<TabSearch>,
+    pub reply: crate::question::Reply,
     pub toast: Option<(u64, String)>,
     toasts: u64,
     /// Who fills the screen and how to leave. Messages of a page never replace it.
@@ -194,6 +200,7 @@ impl Shell {
             shelf: Lines::default(),
             form: None,
             tab_search: None,
+            reply: Default::default(),
             toast: None,
             toasts: 0,
             full_hint: None,
@@ -377,6 +384,7 @@ impl Shell {
             self.full_hint = Some((self.toasts, self.full_text()));
             cx.send_after(FULL_HINT, Msg::FullDone(self.toasts));
         }
+        self.follow_question(&old, cx);
         if self.side_target() < self.room {
             self.room = self.side_target();
         }
@@ -406,11 +414,12 @@ impl Shell {
         cx.focus(ADDRESS);
     }
 
-    /// Focus after navigation to a page of our own.
+    /// Focus after navigation to a page of our own, or to one that waits for an answer.
     pub fn focus_content(&mut self, cx: &mut Cx<Msg>) {
         match self.page() {
             Page::NewTab => cx.focus(ADDRESS),
             Page::Settings | Page::History | Page::Bookmarks | Page::Downloads => cx.focus(SEARCH),
+            _ if self.question_waits() => self.focus_question(cx),
             _ => {
                 cx.blur();
                 cx.effect(Effect::TakeKeyboard);
@@ -724,6 +733,13 @@ impl App for Shell {
             }
             Msg::Check(i) => self.check(i),
             Msg::EndForm(save) => self.end_form(save, cx),
+            Msg::Reply(answer) => self.reply(answer),
+            Msg::QuestionReady(id) => self.question_ready(id),
+            Msg::SiteInfo => {
+                if let Some(menu) = self.site_info(cx) {
+                    self.open_menu(menu, cx);
+                }
+            }
         }
     }
 
@@ -740,6 +756,9 @@ impl App for Shell {
         }
         if self.tab_search.is_some() {
             return self.tab_search_key(key, cx);
+        }
+        if self.question_key(key, cx) {
+            return true;
         }
         match cx.focused() {
             ADDRESS => self.address_key(key, cx),
@@ -825,6 +844,7 @@ impl App for Shell {
             FIND => Some(&mut self.finder.editor),
             SEARCH => Some(&mut self.query),
             tabsearch::FIELD => self.tab_search.as_mut().map(|t| &mut t.editor),
+            _ if self.form.is_none() => self.question_editor(id),
             _ => self.form_editor(id),
         }
     }
@@ -871,7 +891,8 @@ impl App for Shell {
         match event {
             Event::CloseRequested => self.send(Command::CloseWindow),
             Event::KeyboardArrived => {
-                if self.page() == Page::Web && self.menu.is_none() && self.dialog.is_none() {
+                let free = self.menu.is_none() && self.dialog.is_none() && !self.question_waits();
+                if self.page() == Page::Web && free {
                     self.send(Command::FocusContent);
                 }
             }

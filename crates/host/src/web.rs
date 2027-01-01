@@ -2,8 +2,9 @@
 //! page's close sequence never destroys the application's top-level window.
 use crate::shield::Shield;
 use crate::{
+    asks::Asks,
     client::{PageClient, Target, zoom_percent},
-    events::{Events, Key},
+    events::{Events, Key, Notice},
 };
 use cef::*;
 use ferrum_contract::Bounds;
@@ -94,7 +95,6 @@ impl WebView {
         let shield = Arc::new(Shield::default());
         let target = Target {
             key,
-            parent,
             bus,
             visible: visible.clone(),
             find_visible: find_visible.clone(),
@@ -106,6 +106,7 @@ impl WebView {
             menu_key: Default::default(),
             fullscreen: fullscreen.clone(),
             shield: shield.clone(),
+            asks: Default::default(),
         };
         let info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
@@ -159,6 +160,15 @@ impl WebView {
         } else {
             self.browser.host()
         }
+    }
+
+    pub fn asks(&self) -> &Asks {
+        &self.target.asks
+    }
+
+    /// The user keeps the page with its unsaved changes.
+    pub fn stays(&self) {
+        self.target.send(Notice::CloseCancelled);
     }
 
     pub fn position(&mut self, bounds: Bounds, show: bool, muted: bool) {
@@ -219,6 +229,7 @@ impl WebView {
         if self.host().is_some()
             && let Some(frame) = self.browser.main_frame()
         {
+            self.asks().move_on();
             frame.load_url(Some(&CefString::from(url.as_str())));
         }
     }
@@ -227,6 +238,7 @@ impl WebView {
         if self.host().is_none() {
             return;
         }
+        self.asks().move_on();
         match direction {
             Direction::Back => self.browser.go_back(),
             Direction::Forward => self.browser.go_forward(),
@@ -237,6 +249,7 @@ impl WebView {
         if self.host().is_none() {
             return;
         }
+        self.asks().move_on();
         if ignore_cache {
             self.browser.reload_ignore_cache();
         } else {
@@ -246,6 +259,7 @@ impl WebView {
 
     pub fn stop(&self) {
         if self.host().is_some() {
+            self.asks().stop();
             self.browser.stop_load();
         }
     }
@@ -334,6 +348,7 @@ impl WebView {
             && let Some(host) = self.host()
         {
             self.closing = Some(reason);
+            self.asks().close();
             // Let Chromium run beforeunload. The user can cancel even manual discard.
             host.close_browser(0);
         }

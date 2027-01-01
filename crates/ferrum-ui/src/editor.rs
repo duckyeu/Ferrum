@@ -55,6 +55,8 @@ pub struct Editor {
     undo: Vec<State>,
     redo: Vec<State>,
     run: Run,
+    /// Shows and hands out no characters, for passwords.
+    hidden: bool,
 }
 
 impl Editor {
@@ -80,6 +82,9 @@ impl Editor {
     }
 
     pub fn selected(&self) -> &str {
+        if self.hidden {
+            return "";
+        }
         &self.now.text[self.selection()]
     }
 
@@ -97,8 +102,18 @@ impl Editor {
                 anchor: end,
                 caret: end,
             },
+            hidden: self.hidden,
             ..Default::default()
         };
+    }
+
+    /// For passwords: the text is not shown, copied or read out.
+    pub fn hide(&mut self) {
+        self.hidden = true;
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
     }
 
     pub fn select(&mut self, anchor: usize, caret: usize) {
@@ -346,6 +361,14 @@ impl Editor {
 
     /// Text as shown, with the composition in place, its range and the visible caret.
     pub fn shown(&self) -> (std::borrow::Cow<'_, str>, Range<usize>, usize) {
+        let (text, preedit, caret) = self.composed();
+        if self.hidden {
+            return (text.chars().map(mark).collect(), preedit, caret);
+        }
+        (text, preedit, caret)
+    }
+
+    fn composed(&self) -> (std::borrow::Cow<'_, str>, Range<usize>, usize) {
         let caret = self.now.caret;
         match &self.preedit {
             None => (self.now.text.as_str().into(), caret..caret, caret),
@@ -359,6 +382,16 @@ impl Editor {
                 )
             }
         }
+    }
+}
+
+/// Stands for a hidden character of the same length, so that positions stay the same.
+fn mark(c: char) -> char {
+    match c.len_utf8() {
+        1 => '*',
+        2 => '\u{b7}',
+        3 => '\u{2022}',
+        _ => '\u{1f784}',
     }
 }
 

@@ -64,6 +64,7 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
     let mut length = 0;
     let mut start = 0;
     let mut signal = false;
+    let mut login = false;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? <= 2 {
@@ -82,6 +83,8 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
         {
             length = value.trim().parse::<u64>().unwrap_or(0).min(1024);
         }
+        // The name iron with the password rust.
+        login |= header.trim_end() == "Authorization: Basic aXJvbjpydXN0";
         signal |= header.to_ascii_lowercase().trim_end() == "sec-gpc: 1";
     }
     std::io::copy(&mut reader.by_ref().take(length), &mut std::io::sink())?;
@@ -111,6 +114,15 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
     match path {
         // No answer at all is a real failure of a form that was sent.
         "/lost" if method == "POST" => return Ok(()),
+        "/secret" if !login => {
+            let body = "<!doctype html><title>Refused</title>";
+            return write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Type: text/html\r\n\
+                 WWW-Authenticate: Basic realm=\"Call 0800 for help\"\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
         "/redirect" => {
             return stream.write_all(
                 b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /one\r\nContent-Length: 0\r\n\r\n",
@@ -196,6 +208,105 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
     };
     let body = match path {
         "/one" => title("First rendered"),
+        "/secret" => title("Secret page"),
+        "/ask" => {
+            button(
+                "Ask",
+                "Notification.requestPermission().then(a=>{document.title='Answer '+a})",
+            ) + "<script>requestAnimationFrame(()=>setTimeout(()=>{document.title=\
+                   'Now '+Notification.permission},120))</script>"
+        }
+        "/holds-ask" => {
+            let other = origin.to_owned();
+            format!(
+                "<iframe src='{other}/asks-inside' allow='notifications'></iframe>\
+                 <script>onmessage=e=>{{document.title='Inside '+e.data}}</script>"
+            )
+        }
+        "/asks-inside" => "<script>const now=Notification.permission;\
+             Notification.requestPermission().then(a=>parent.postMessage(now+' '+a,'*'))</script>"
+            .into(),
+        "/screens" => {
+            button(
+                "Screens",
+                "getScreenDetails().then(()=>{document.title='Screens seen'},\
+                 e=>{document.title='Screens '+e.name})",
+            ) + "<script>navigator.permissions.query({name:'window-management'}).then(s=>\
+                   requestAnimationFrame(()=>setTimeout(()=>{document.title='Screens '+s.state},120)))\
+                   </script>"
+        }
+        "/holds-screens" => {
+            format!(
+                "<iframe src='{origin}/screens-inside' allow='window-management'></iframe>\
+                 <script>onmessage=e=>{{document.title='Inside '+e.data}}</script>"
+            )
+        }
+        "/screens-inside" => "<script>navigator.permissions.query({name:'window-management'})\
+             .then(s=>parent.postMessage(s.state,'*'))</script>"
+            .into(),
+        "/screen" => {
+            button(
+                "Show",
+                "navigator.mediaDevices.getDisplayMedia().then(s=>{s.getTracks().forEach(t=>t.stop());\
+                 document.title='Screen seen'},e=>{document.title='Screen '+e.name})",
+            ) + &ready("Page for the screen")
+        }
+        "/camera" => {
+            button(
+                "Film",
+                "navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s=>{\
+                 s.getTracks().forEach(t=>t.stop());document.title='Camera seen'},\
+                 e=>{document.title='Camera '+e.name})",
+            ) + &ready("Page for the camera")
+        }
+        "/holds-camera" => {
+            let other = origin.replace("127.0.0.1", "localhost");
+            format!(
+                "<iframe src='{other}/films-inside' allow='camera; microphone'></iframe>\
+                 <script>onmessage=e=>{{document.title='Inside '+e.data}}</script>"
+            )
+        }
+        "/films-inside" => "<script>navigator.mediaDevices.getUserMedia({audio:true}).then(s=>{\
+             s.getTracks().forEach(t=>t.stop());parent.postMessage('seen','*')},\
+             e=>parent.postMessage(e.name,'*'))</script>"
+            .into(),
+        "/talk" => {
+            button(
+                "Talk",
+                "alert('First line\\nSecond line');const a=confirm('Really?');\
+                 document.title='Talked '+a+' '+prompt('Your name?','iron')",
+            ) + &ready("Page that talks")
+        }
+        "/flood" => {
+            button(
+                "Flood",
+                "for(let i=1;i<=50;i++)alert('Message '+i);document.title='Messages ended'",
+            ) + &ready("Page with many messages")
+        }
+        "/endless" => {
+            button("Flood", "for(let i=1;;i++)alert('Message '+i)") + &ready("Endless")
+        }
+        "/holds-secret" => {
+            let other = origin.replace("127.0.0.1", "localhost");
+            format!(
+                "<img src='{other}/secret' onerror=\"document.title='Picture failed'\">"
+            )
+        }
+        "/choose" => {
+            format!(
+                "<input type=file style='{COVER}' onchange=\"files[0].text().then(t=>{{\
+                 document.title='Chose '+files[0].name+' '+t}})\">"
+            ) + &ready("Page that takes a file")
+        }
+        "/sound" => {
+            button(
+                "Play",
+                "if(window.sound){sound.close();sound=null;document.title='Silent'}else{\
+                 sound=new AudioContext();const o=sound.createOscillator(),g=sound.createGain();\
+                 o.frequency.value=100;g.gain.value=.002;o.connect(g).connect(sound.destination);\
+                 o.start();document.title='Playing'}",
+            ) + &ready("Page with sound")
+        }
         "/two" => title("Second rendered"),
         "/input" => {
             button("Click this page", "document.title='Page received click'")

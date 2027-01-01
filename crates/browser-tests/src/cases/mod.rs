@@ -1,4 +1,5 @@
 //! What a person does with the browser, topic by topic.
+mod asks;
 mod downloads;
 mod engine;
 mod keyboard;
@@ -46,4 +47,12 @@ pub const ALL: &[Case] = &[
     ("web-menus", web::menus),
     ("web-fullscreen", web::fullscreen),
     ("web-tools", web::tools),
+    ("asks-permissions", asks::permissions),
+    ("asks-embedded", asks::embedded),
+    ("asks-private", asks::private),
+    ("asks-capture", asks::capture),
+    ("asks-messages", asks::messages),
+    ("asks-login", asks::login),
+    ("asks-files", asks::files),
+    ("asks-sound", asks::sound),
 ];

@@ -143,6 +143,7 @@ impl Shell {
         self.message(ui);
         self.fullscreen_hint(ui);
         self.find_bar(ui);
+        self.question_layer(ui);
         self.suggestions(ui);
         self.menu_layer(ui);
         self.dialog_layer(ui);

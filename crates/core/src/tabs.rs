@@ -14,10 +14,12 @@ use crate::{
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Bookmark, ClearData, ClosedTab, Command, DAY, Download, DownloadAction, DownloadId, FindState,
-    Group, History, Icon, Layout, Lifecycle, Link, Page, PageAction, PageVisit, Panel,
-    SearchEngine, SecureDns, Security, Settings, Snapshot, Tab, TabId,
+    Answer, Bookmark, ClearData, ClosedTab, Command, DAY, Download, DownloadAction, DownloadId,
+    FindState, Group, History, Icon, Layout, Lifecycle, Link, Page, PageAction, PageVisit, Panel,
+    Permission, SearchEngine, SecureDns, Security, Settings, Snapshot, Tab, TabId,
 };
+mod asks;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -72,6 +74,10 @@ pub enum Effect {
         origins: Vec<String>,
     },
     ClearSite(WebUrl),
+    Answer(u64, Answer),
+    /// For the site of the selected tab.
+    ResetPermission(Option<Permission>),
+    Copy(String),
 }
 
 #[derive(Clone, Copy)]
@@ -900,6 +906,7 @@ impl Tabs {
         }
         tab.find = None;
         tab.fullscreen = false;
+        asks::forget_page(tab);
         tab.lifecycle = if id == self.view.active {
             Lifecycle::Restoring
         } else {
@@ -1249,6 +1256,13 @@ impl Tabs {
             ClearDownloads => return Effect::ClearDownloads,
             InPage(action) => return Effect::InPage(action),
             LayoutChanged => {}
+            Answer(id, answer) => return Effect::Answer(id, answer),
+            ResetPermission(what) => return Effect::ResetPermission(what),
+            CopyAddress(id) => {
+                if let Some(tab) = self.tab(id).filter(|t| !t.url.is_empty()) {
+                    return Effect::Copy(tab.url.clone());
+                }
+            }
             RemoveVisit { url, day } => {
                 self.forget(|v| v.day() == day && *v.url == *url);
             }
@@ -1450,6 +1464,7 @@ impl Tabs {
         tab.url = retry.map(WebUrl::into_string).unwrap_or_default();
         tab.page = Page::Error;
         tab.fullscreen = false;
+        asks::forget_page(tab);
         tab.find = None;
         tab.favicon = None;
         if self.view.active == id {

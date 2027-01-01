@@ -162,6 +162,20 @@ fn aggregate(
     Some(times)
 }
 
+/// The process and its descendants.
+pub(super) fn family(root: u32) -> Option<HashSet<u32>> {
+    let mut cutoff = FILETIME::default();
+    // SAFETY: As in `sample`.
+    unsafe { GetSystemTimePreciseAsFileTime(&mut cutoff) };
+    let times = aggregate(
+        root,
+        snapshot()?,
+        |pid, parent| read(pid, parent, ticks(cutoff)),
+        &mut Metrics::default(),
+    )?;
+    Some(times.into_keys().map(|key| key.0).collect())
+}
+
 pub(super) fn sample(previous: &mut Option<Baseline>, m: &mut Metrics) {
     let mut ram = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,

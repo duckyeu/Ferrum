@@ -1,7 +1,12 @@
 //! Worker-owned sampling and side-effect-free reclamation advice.
+#[cfg(windows)]
+mod audio;
 pub mod policy;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(windows)]
+pub use audio::playing;
 
 use ferrum_contract::Metrics;
 

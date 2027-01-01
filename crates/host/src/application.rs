@@ -1,3 +1,5 @@
+mod asks;
+
 use crate::{
     context::{Context, Wish},
     downloads::{Ask, Downloads, Transfer},
@@ -5,8 +7,9 @@ use crate::{
     events::{Event, Events, Key, Notice},
     files::{self, Outcome},
     monitor::{self, Monitor},
+    permissions,
     prefs::Prefs,
-    shield,
+    shield, sound,
     tools::{self, Tools},
     web::{Closing, WebView},
 };
@@ -52,6 +55,7 @@ struct Application {
     clearing: Option<Clearing>,
     /// What to clear after Chromium has ended.
     last: Rc<Cell<ClearData>>,
+    sound: sound::Ears,
 }
 
 /// An empty page that only exists to reach the storage of Chromium.
@@ -95,6 +99,7 @@ pub fn run(
         prefs: Prefs::default(),
         clearing: None,
         last: last.clone(),
+        sound: sound::Ears::default(),
     };
     app.window.show();
     app.protect();
@@ -185,7 +190,13 @@ impl Application {
                 self.command(command);
                 return;
             }
+            // Closing waits for the answer about unsaved changes.
+            Event::Shell(Command::Answer(id, answer)) => {
+                self.answer(id, &answer);
+                return;
+            }
             Event::Shell(_) => return,
+            Event::Sound(playing) => self.heard(playing),
             Event::Tools(event) => {
                 let closed = matches!(event, Tools::Closed(_));
                 tools::finish(event);
@@ -235,6 +246,7 @@ impl Application {
                     Closing::Discard => self.tabs.discard_confirmed(id),
                     Closing::Shutdown => self.tabs.shutdown_confirmed(id),
                 }
+                self.page_left(id);
                 if self.shutdown {
                     self.close_next();
                 } else {
@@ -262,6 +274,7 @@ impl Application {
                         | Notice::Loaded { .. }
                         | Notice::Loading { .. }
                         | Notice::Failed(_, _)
+                        | Notice::Asked
                 ) =>
             {
                 return;
@@ -274,6 +287,7 @@ impl Application {
                 self.tabs.committed(id, visit);
                 let count = self.views.get(&id).map(|v| v.shield.count());
                 self.tabs.blocked(id, count.unwrap_or(0));
+                self.page_left(id);
             }
             Notice::Title(title) => self.tabs.title(id, &title),
             Notice::Favicon(serial, icon) => {
@@ -326,6 +340,16 @@ impl Application {
                 self.sync(!background);
                 return;
             }
+            Notice::Asked => {
+                self.asked(id);
+                return;
+            }
+            Notice::Stuck(next) if !closing => {
+                self.stuck(id, next);
+                return;
+            }
+            Notice::Audible => self.audible(id),
+            Notice::Capture(on) => self.tabs.set_capturing(id, on),
             Notice::Fullscreen(on) => self.tabs.set_fullscreen(id, on),
             Notice::Context(context) if selected => {
                 self.window.open_page_menu(&context.menu);
@@ -445,6 +469,10 @@ impl Application {
                 return;
             }
             Effect::ClearSite(url) if self.clearing.is_none() => {
+                if let Some(site) = origin(url.as_str()) {
+                    permissions::reset(site, None);
+                    self.refresh_grants();
+                }
                 let host = self.any_host();
                 self.clearing = Some(Clearing::new(vec![Part::Cookies, Part::SiteData], false));
                 erase::cookies_of(&self.bus, url.host());
@@ -486,6 +514,9 @@ impl Application {
                     view.toggle_tools();
                 }
             }
+            Effect::Answer(id, answer) => focus = self.answer(id, &answer),
+            Effect::ResetPermission(what) => self.reset_permission(what),
+            Effect::Copy(text) => self.window.copy(&text),
             Effect::InPage(action) => focus = self.act_on_page(action),
             Effect::Download(id, action) => self.act_on_download(id, action),
             Effect::ClearDownloads => {
@@ -556,6 +587,8 @@ impl Application {
             self.clear_history(marked);
         }
         if what.cookies {
+            permissions::reset_all();
+            self.refresh_grants();
             erase::cookies(&self.bus);
             let host = (!origins.is_empty()).then(|| self.any_host()).flatten();
             erase::site_data(&self.bus, host, origins);
@@ -660,12 +693,12 @@ impl Application {
         self.window.update(self.tabs.snapshot());
         self.place_views();
         if focus {
-            if page == Some(Page::Web) {
-                if let Some(view) = self.views.get(&active) {
-                    view.focus();
-                }
-            } else {
+            let view = self.views.get(&active);
+            let waits = |v: &WebView| v.asks().first().is_some_and(|q| q.holds_page());
+            if page != Some(Page::Web) || view.is_some_and(waits) {
                 self.window.focus_content();
+            } else if let Some(view) = view {
+                view.focus();
             }
         }
         if self.writer.is_some() && self.tabs.needs_save() && !self.save_pending {

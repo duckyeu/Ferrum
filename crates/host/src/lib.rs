@@ -2,6 +2,7 @@
 #![cfg(windows)]
 
 mod application;
+mod asks;
 mod bootstrap;
 mod client;
 mod clock;
@@ -14,9 +15,11 @@ mod folders;
 mod icons;
 mod launch;
 mod monitor;
+mod permissions;
 mod prefs;
 mod probe;
 mod shield;
+mod sound;
 mod tools;
 mod web;
 
@@ -114,6 +117,7 @@ pub unsafe extern "C" fn RunWinMain(
         shutdown();
         return 7;
     }
+    permissions::start(&launch.root);
     launch.tabs.set_clock(clock::local);
     if let Some(profile) = &mut launch.profile {
         match profile.history() {

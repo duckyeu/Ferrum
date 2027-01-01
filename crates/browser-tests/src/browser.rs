@@ -350,6 +350,16 @@ impl Browser {
         self.wait_end();
     }
 
+    /// Ends the browser without a chance to clean up.
+    #[track_caller]
+    pub fn crash(mut self) {
+        self.process.kill().expect("the browser did not end");
+        let _ = self.process.wait();
+        CURRENT.set(None);
+        // Its helpers hold files of the profile until they notice.
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+
     pub fn close(&self) {
         post(self.window, WM_CLOSE, 0, 0);
     }

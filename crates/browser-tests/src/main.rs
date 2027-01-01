@@ -9,6 +9,7 @@ mod cases;
 mod desktop;
 mod process;
 mod site;
+mod sound;
 mod uia;
 
 use browser::Browser;

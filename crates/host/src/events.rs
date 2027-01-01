@@ -47,6 +47,14 @@ pub enum Notice {
     Status(&'static str),
     Context(Box<Context>),
     Fullscreen(bool),
+    /// The open questions of the page changed.
+    Asked,
+    /// The script of the old page does not end, so this page cannot arrive.
+    Stuck(WebUrl),
+    /// The page began to play something.
+    Audible,
+    /// The page uses a camera, a microphone or the screen.
+    Capture(bool),
     ReadyToClose,
     CloseCancelled,
     Closed,
@@ -62,6 +70,8 @@ pub enum Event {
     WriteFailed,
     Files(crate::files::Outcome),
     Cleared(crate::erase::Report),
+    /// Whether Windows plays anything for this browser.
+    Sound(Option<bool>),
 }
 
 #[derive(Default)]

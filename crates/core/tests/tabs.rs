@@ -841,3 +841,17 @@ fn a_group_stays_open_when_nothing_else_could_be_shown() {
     t.dispatch(TogglePin(t.active()));
     assert!(t.snapshot().groups.is_empty());
 }
+
+#[test]
+fn a_page_that_sleeps_asks_and_plays_nothing() {
+    let mut tabs = profile();
+    let id = visit(&mut tabs, "https://a.test/path", true);
+    tabs.dispatch(NewTab);
+    tabs.set_audible(id, true);
+    tabs.set_capturing(id, true);
+    assert!(tabs.is_audible());
+    let copied = tabs.dispatch(CopyAddress(id));
+    assert!(matches!(copied, Effect::Copy(url) if url == "https://a.test/path"));
+    tabs.discard_confirmed(id);
+    assert!(!tabs.is_audible() && !tabs.tab(id).unwrap().capturing);
+}

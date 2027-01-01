@@ -12,8 +12,10 @@ mod omnibox;
 mod overlay;
 mod page_menu;
 mod pages;
+mod question;
 mod shield;
 mod sidebar;
+mod siteinfo;
 mod tabs;
 mod tabsearch;
 #[cfg(test)]

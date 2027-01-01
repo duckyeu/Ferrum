@@ -331,8 +331,8 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Chromium counts visits of sites in its settings.
-fn forget_engagement(root: &Path) -> io::Result<()> {
+/// Removes lists about single sites from the settings of Chromium.
+fn forget_sites(root: &Path, lists: &[&str]) -> io::Result<()> {
     let path = root.join("Default/Preferences");
     let text = match fs::read(&path) {
         Ok(text) => text,
@@ -348,8 +348,9 @@ fn forget_engagement(root: &Path) -> io::Result<()> {
         .and_then(|v| v.as_object_mut())
     {
         let before = list.len();
-        list.remove("site_engagement");
-        list.remove("media_engagement");
+        for name in lists {
+            list.remove(*name);
+        }
         if list.len() != before {
             let mut file = tempfile::NamedTempFile::new_in(root.join("Default"))?;
             serde_json::to_writer(&mut file, &all)?;
@@ -404,7 +405,12 @@ pub fn finish(root: &Path, mut what: ClearData) -> io::Result<()> {
         }
     }
     if what.history {
-        result = result.and(forget_engagement(root));
+        // Chromium counts visits there.
+        result = result.and(forget_sites(root, &["site_engagement", "media_engagement"]));
+    }
+    if storage {
+        let lists: Vec<&str> = crate::permissions::lists().collect();
+        result = result.and(forget_sites(root, &lists));
     }
     // A helper process can hold a file for a moment. The next start tries again.
     result?;

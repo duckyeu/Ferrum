@@ -57,10 +57,16 @@ pub struct Access {
 
 impl Access {
     pub(crate) fn field(editor: &Editor) -> Self {
-        let count = |to: usize| editor.text()[..to].graphemes(true).count();
+        let hidden = editor.is_hidden().then(|| editor.shown().0);
+        let text = hidden.as_deref().unwrap_or(editor.text());
+        let count = |to: usize| text[..to.min(text.len())].graphemes(true).count();
         Self {
-            role: Role::TextInput,
-            value: Some(editor.text().into()),
+            role: if editor.is_hidden() {
+                Role::PasswordInput
+            } else {
+                Role::TextInput
+            },
+            value: Some(text.into()),
             text: Some((count(editor.anchor()), count(editor.caret()))),
             ..Default::default()
         }

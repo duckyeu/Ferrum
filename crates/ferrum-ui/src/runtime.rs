@@ -762,8 +762,12 @@ impl<A: App> Runtime<A> {
             vk::HOME | vk::END => editor.travel(key.code == vk::HOME, Unit::Line, key.shift),
             vk::BACK if key.alt => editor.undo(),
             vk::BACK => editor.delete(true, unit),
+            // The browser uses it with both keys.
+            vk::DELETE if key.shift && key.ctrl => return false,
             vk::DELETE if key.shift => {
-                self.clipboard.write(editor.selected());
+                if !editor.selected().is_empty() {
+                    self.clipboard.write(editor.selected());
+                }
                 editor.cut()
             }
             vk::DELETE => editor.delete(false, unit),

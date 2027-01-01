@@ -1,5 +1,6 @@
 //! CEF callback adapters. The only CEF references that cross the event queue are
 //! answers, which stay on the UI thread.
+use crate::asks::{self, Asks, Dialogs, Permissions};
 use crate::events::{Event, Events, Key, Notice};
 use crate::shield::{self, Filter, Shield};
 use cef::*;
@@ -11,13 +12,11 @@ use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 
 #[derive(Clone)]
 pub struct Target {
     pub key: Key,
     pub bus: Events,
-    pub parent: isize,
     pub visible: Arc<AtomicBool>,
     pub find_visible: Arc<AtomicBool>,
     pub find_requests: Arc<Mutex<FindRequests>>,
@@ -32,6 +31,7 @@ pub struct Target {
     /// The page fills the screen, and Escape ends that before the page can see the key.
     pub fullscreen: Arc<AtomicBool>,
     pub shield: Arc<Shield>,
+    pub asks: Arc<Asks>,
 }
 
 impl Target {
@@ -109,8 +109,21 @@ wrap_client! {
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(Permissions::new(self.target.clone())) }
         fn focus_handler(&self) -> Option<FocusHandler> { Some(Focus::new(self.target.clone())) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new(self.target.clone())) }
+        fn audio_handler(&self) -> Option<AudioHandler> { Some(Audio::new(self.target.clone())) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(crate::context::Handler::new(self.target.clone())) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(crate::downloads::Handler::new(self.target.clone())) }
+    }
+}
+
+// CEF asks for capture parameters whenever a page becomes audible. Refusing them leaves
+// playback alone and tells us just that.
+wrap_audio_handler! {
+    struct Audio { target: Target }
+    impl AudioHandler {
+        fn audio_parameters(&self, _browser: Option<&mut Browser>, _params: Option<&mut AudioParameters>) -> i32 {
+            self.target.send(Notice::Audible);
+            0
+        }
     }
 }
 
@@ -176,6 +189,9 @@ wrap_display_handler! {
         fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
             self.target.send(Notice::Progress(progress));
         }
+        fn on_media_access_change(&self, _browser: Option<&mut Browser>, video: i32, audio: i32) {
+            self.target.send(Notice::Capture(video != 0 || audio != 0));
+        }
         fn on_console_message(&self, _browser: Option<&mut Browser>, _level: LogSeverity, _message: Option<&CefString>, _source: Option<&CefString>, _line: i32) -> i32 {
             1 // Suppress default browser-process console logging of untrusted data.
         }
@@ -209,7 +225,11 @@ wrap_load_handler! {
     struct Loading { target: Target }
     impl LoadHandler {
         fn on_loading_state_change(&self, _browser: Option<&mut Browser>, loading: i32, back: i32, forward: i32) {
+            if loading == 0 { self.target.asks.arrived(); }
             self.target.send(Notice::Loading { busy: loading != 0, back: back != 0, forward: forward != 0 });
+        }
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _kind: TransitionType) {
+            if frame.is_some_and(|f| f.is_main() != 0) { asks::page_changed(&self.target); }
         }
         fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _code: i32) {
             if let Some(frame) = frame.filter(|f| f.is_main() != 0)
@@ -272,6 +292,7 @@ wrap_request_handler! {
             if main {
                 let get = CefString::from(&request.method()).to_string() == "GET" && request.post_data().is_none();
                 self.target.shield.begin(url.as_str());
+                self.target.asks.arriving(&url, get);
                 self.target.visits().begin(url, get);
             }
             0
@@ -284,6 +305,15 @@ wrap_request_handler! {
             }
             self.target.new_page(url, disposition, gesture);
             1
+        }
+
+        fn auth_credentials(&self, _browser: Option<&mut Browser>, asking: Option<&CefString>, proxy: i32,
+            host: Option<&CefString>, port: i32, _realm: Option<&CefString>, _scheme: Option<&CefString>,
+            callback: Option<&mut AuthCallback>) -> i32 {
+            let proxy = (proxy != 0).then(|| {
+                format!("{}:{port}", host.map(ToString::to_string).unwrap_or_default())
+            });
+            asks::login(&self.target, asking, proxy, callback)
         }
 
         fn on_certificate_error(&self, _browser: Option<&mut Browser>, _error: Errorcode, _url: Option<&CefString>,
@@ -300,24 +330,6 @@ wrap_request_handler! {
                 "The page process stopped. Ferrum can't safely repeat its last request."
             };
             self.target.send(Notice::Failed(retry, explanation));
-        }
-    }
-}
-
-wrap_permission_handler! {
-    struct Permissions { target: Target }
-    impl PermissionHandler {
-        fn on_request_media_access_permission(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
-            _origin: Option<&CefString>, _requested: u32, callback: Option<&mut MediaAccessCallback>) -> i32 {
-            if let Some(answer) = callback { answer.cancel(); }
-            self.target.send(Notice::Status("Camera, microphone and screen capture are blocked in this build."));
-            1
-        }
-        fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, _id: u64,
-            _origin: Option<&CefString>, _requested: u32, callback: Option<&mut PermissionPromptCallback>) -> i32 {
-            if let Some(answer) = callback { answer.cont(PermissionRequestResult::DENY); }
-            self.target.send(Notice::Status("Site permission denied. Permission prompts are not enabled in this build."));
-            1
         }
     }
 }
@@ -375,25 +387,6 @@ wrap_keyboard_handler! {
                 return 1;
             }
             0
-        }
-    }
-}
-
-wrap_jsdialog_handler! {
-    struct Dialogs { target: Target }
-    impl JsdialogHandler {
-        fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message: Option<&CefString>,
-            _is_reload: i32, callback: Option<&mut JsdialogCallback>) -> i32 {
-            let Some(answer) = callback else { return 0 };
-            // SAFETY: Runs on the UI thread with a live top-level owner. Only host
-            // literals are passed to this modal dialog. No untrusted title or URL.
-            let choice = unsafe {
-                MessageBoxW(self.target.parent as _, w!("Leave this page? Changes you made may not be saved."),
-                    w!("Ferrum"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2)
-            };
-            if choice != IDYES { self.target.send(Notice::CloseCancelled); }
-            answer.cont(i32::from(choice == IDYES), None);
-            1
         }
     }
 }

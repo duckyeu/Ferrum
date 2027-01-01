@@ -61,6 +61,22 @@ pub fn cookie_exceptions(sites: &std::collections::HashSet<String>) {
     );
 }
 
+/// Empties lists of decisions for single sites.
+pub fn forget_exceptions(lists: impl Iterator<Item = &'static str>) {
+    let Some(profile) = request_context_get_global_context() else {
+        return;
+    };
+    for list in lists {
+        let Some(mut empty) = dictionary_value_create() else {
+            return;
+        };
+        let name = format!("profile.content_settings.exceptions.{list}");
+        set(&profile, &name, |v| {
+            v.set_dictionary(Some(&mut empty));
+        });
+    }
+}
+
 /// What Chromium was told last.
 #[derive(Default)]
 pub struct Prefs {

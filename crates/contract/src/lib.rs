@@ -4,12 +4,14 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod ask;
 mod downloads;
 mod groups;
 mod library;
 mod page;
 mod privacy;
 mod shortcuts;
+pub use ask::*;
 pub use downloads::{Download, DownloadAction, DownloadId, DownloadState};
 pub use groups::*;
 pub use library::*;
@@ -216,6 +218,15 @@ pub struct Tab {
     pub transfers: u32,
     /// The page fills the screen, for example with a video.
     pub fullscreen: bool,
+    /// The page waits for an answer.
+    pub question: Option<Arc<Question>>,
+    /// What the user decided for the site of this page.
+    pub grants: Arc<[Grant]>,
+    /// The page uses a camera, a microphone or the screen.
+    pub capturing: bool,
+    /// The page began to play something. The sign ends when Windows plays nothing for
+    /// any page.
+    pub audible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -354,6 +365,11 @@ pub enum Command {
     ToggleFullscreen,
     /// Opens or closes the developer tools of the selected page.
     ToggleTools,
+    /// For the question with this number.
+    Answer(u64, Answer),
+    /// Asks again for one permission of the site in the selected tab, or for all.
+    ResetPermission(Option<Permission>),
+    CopyAddress(TabId),
     LayoutChanged,
     CloseWindow,
     /// Forgets one page on one day.

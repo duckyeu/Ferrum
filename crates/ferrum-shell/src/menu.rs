@@ -249,6 +249,12 @@ impl Shell {
                 (Icon::Muted, "Mute tab")
             };
             items.push(Item::new(icon, label, "", send(Command::ToggleMute(id))));
+            items.push(Item::new(
+                Icon::Copy,
+                "Copy address",
+                "",
+                send(Command::CopyAddress(id)),
+            ));
             if tab.lifecycle == Lifecycle::Background && !tab.pinned && !tab.loading {
                 items.push(Item::new(
                     Icon::Discarded,
