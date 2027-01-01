@@ -1,6 +1,7 @@
 //! CEF callback adapters. The only CEF references that cross the event queue are
 //! answers, which stay on the UI thread.
 use crate::events::{Event, Events, Key, Notice};
+use crate::shield::{self, Filter, Shield};
 use cef::*;
 use ferrum_contract::{Command, shortcut};
 use ferrum_core::find::FindRequests;
@@ -30,6 +31,7 @@ pub struct Target {
     pub menu_key: Arc<AtomicBool>,
     /// The page fills the screen, and Escape ends that before the page can see the key.
     pub fullscreen: Arc<AtomicBool>,
+    pub shield: Arc<Shield>,
 }
 
 impl Target {
@@ -100,7 +102,10 @@ wrap_client! {
         fn find_handler(&self) -> Option<FindHandler> { Some(Find::new(self.target.clone())) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(Loading::new(self.target.clone())) }
         fn keyboard_handler(&self) -> Option<KeyboardHandler> { Some(Keyboard::new(self.target.clone())) }
-        fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.target.clone())) }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            let filter = Filter::new(self.target.clone());
+            Some(Requests::new(self.target.clone(), filter))
+        }
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(Permissions::new(self.target.clone())) }
         fn focus_handler(&self) -> Option<FocusHandler> { Some(Focus::new(self.target.clone())) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new(self.target.clone())) }
@@ -142,6 +147,7 @@ wrap_display_handler! {
         fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if let Some(frame) = frame.filter(|f| f.is_main() != 0)
                 && let Some(url) = url.and_then(|url| WebUrl::parse(&url.to_string())) {
+                self.target.shield.arrive(url.as_str());
                 let entry = current_entry(browser.as_deref());
                 let key = CefString::from(&frame.identifier()).to_string();
                 let visit = self.target.visits().commit(key, url, entry);
@@ -227,6 +233,10 @@ wrap_load_handler! {
                     let decision = self.target.visits().failure(url.as_ref());
                     if let Failure::Show { retry } = decision {
                         self.target.send(Notice::Failed(retry, describe_failure(code)));
+                        // Without a name or a connection nothing would change.
+                        if !matches!(code, Errorcode::NAME_NOT_RESOLVED | Errorcode::INTERNET_DISCONNECTED) {
+                            self.target.send(Notice::OfferHttp);
+                        }
                     }
                 }
             }
@@ -235,8 +245,14 @@ wrap_load_handler! {
 }
 
 wrap_request_handler! {
-    struct Requests { target: Target }
+    struct Requests { target: Target, filter: ResourceRequestHandler }
     impl RequestHandler {
+        fn resource_request_handler(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            _request: Option<&mut Request>, navigation: i32, _download: i32, _initiator: Option<&CefString>,
+            _disable: Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            shield::watches(frame, navigation).then(|| self.filter.clone())
+        }
+
         fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>,
             _user_gesture: i32, _is_redirect: i32) -> i32 {
             let (Some(frame), Some(request)) = (frame, request) else { return 1 };
@@ -255,6 +271,7 @@ wrap_request_handler! {
             };
             if main {
                 let get = CefString::from(&request.method()).to_string() == "GET" && request.post_data().is_none();
+                self.target.shield.begin(url.as_str());
                 self.target.visits().begin(url, get);
             }
             0

@@ -67,6 +67,7 @@ pub enum Msg {
     FullDone(u64),
     Window(Effect),
     Form(Subject),
+    ShieldMenu,
     /// Turns a choice of the form on or off.
     Check(usize),
     /// Save or cancel.
@@ -689,6 +690,11 @@ impl App for Shell {
             }
             Msg::Window(effect) => cx.effect(effect),
             Msg::Form(subject) => self.open_form(subject, cx),
+            Msg::ShieldMenu => {
+                if let Some(menu) = self.shield_menu(cx) {
+                    self.open_menu(menu, cx);
+                }
+            }
             Msg::Check(i) => self.check(i),
             Msg::EndForm(save) => self.end_form(save, cx),
         }

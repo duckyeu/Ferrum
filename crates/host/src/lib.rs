@@ -16,6 +16,7 @@ mod launch;
 mod monitor;
 mod prefs;
 mod probe;
+mod shield;
 mod tools;
 mod web;
 
@@ -102,7 +103,10 @@ pub unsafe extern "C" fn RunWinMain(
         log_severity: LogSeverity::DISABLE,
         ..Default::default()
     };
-    let mut app = bootstrap::Policies::new(launch.tabs.snapshot().settings.hardware_acceleration);
+    let mut app = {
+        let settings = launch.tabs.snapshot().settings;
+        bootstrap::Policies::new(settings.hardware_acceleration, settings.privacy_signal)
+    };
     if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) == 0 {
         return 3;
     }

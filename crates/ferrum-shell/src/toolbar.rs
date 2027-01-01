@@ -217,6 +217,7 @@ impl Shell {
                 if large || tab.page != Page::Web || (focused && self.address.changed) {
                     return;
                 }
+                self.shield(ui, &tab, height - 6.0);
                 if tab.zoom_percent != 100 && tab.zoom_percent != 0 {
                     let id = Id::new("zoom");
                     ui.row()

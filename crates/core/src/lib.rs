@@ -5,6 +5,8 @@ pub mod files;
 pub mod find;
 pub mod history;
 pub mod navigation;
+pub mod privacy;
 pub mod profile;
 pub mod tabs;
+pub mod trackers;
 pub mod visits;

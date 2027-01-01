@@ -4,7 +4,7 @@ use crate::app::{Msg, PAGE, SEARCH, Shell};
 use crate::form::Subject;
 use crate::theme::{BODY, HEADING, SMALL, accent_seed, hue_color, radius};
 use crate::widgets::{View, button, search, segments, switch};
-use ferrum_contract::{Accent, Layout, Motion, SearchEngine, Theme};
+use ferrum_contract::{Accent, Layout, Motion, SearchEngine, SecureDns, Theme};
 use ferrum_ui::Id;
 use ferrum_ui::access::{Numeric, Role};
 use ferrum_ui::color::Color;
@@ -201,6 +201,72 @@ impl Shell {
                 s.ask_download,
                 self.with_settings(|s| s.ask_download ^= true),
             ),
+        );
+        row(
+            "Privacy",
+            "Block trackers",
+            "Uses a small list of well-known trackers. It is not an ad blocker. The shield in the address field turns it off for a site.",
+            "tracking protection shield advertising",
+            Control::Switch(
+                s.block_trackers,
+                self.with_settings(|s| s.block_trackers ^= true),
+            ),
+        );
+        row(
+            "Privacy",
+            "Block third-party cookies",
+            "Embedded parts of other sites cannot recognize you by cookies.",
+            "tracking cross-site",
+            Control::Switch(
+                s.block_third_party_cookies,
+                self.with_settings(|s| s.block_third_party_cookies ^= true),
+            ),
+        );
+        row(
+            "Privacy",
+            "Encrypted connections first",
+            "Typed addresses use HTTPS. Ferrum asks before it opens a site without it.",
+            "https http secure only",
+            Control::Switch(s.https_first, self.with_settings(|s| s.https_first ^= true)),
+        );
+        row(
+            "Privacy",
+            "Ask sites not to sell data",
+            if self.view.restart_required {
+                "Changes when you restart Ferrum."
+            } else {
+                "Sends the Global Privacy Control signal. Sites decide if they respect it. Needs a restart."
+            },
+            "gpc global privacy control do not track",
+            Control::Switch(
+                s.privacy_signal,
+                self.with_settings(|s| s.privacy_signal ^= true),
+            ),
+        );
+        let dns = |dns| {
+            (
+                s.secure_dns == dns,
+                self.with_settings(|s| s.secure_dns = dns),
+            )
+        };
+        let server = Msg::Form(Subject::Dns(self.view.dns_template.to_string()));
+        row(
+            "Privacy",
+            "Secure DNS",
+            match s.secure_dns {
+                SecureDns::Off => "Your network can see the names of the sites you visit.",
+                SecureDns::Automatic => "Encrypts lookups if the DNS server of your network can.",
+                SecureDns::Custom => "All lookups go to your server. Without it no site opens.",
+                _ => "All lookups go to this provider. Without it no site opens.",
+            },
+            "dns over https doh cloudflare quad9 provider lookup",
+            Control::Segments(vec![
+                pick("Off", dns(SecureDns::Off)),
+                pick("Automatic", dns(SecureDns::Automatic)),
+                pick("Cloudflare", dns(SecureDns::Cloudflare)),
+                pick("Quad9", dns(SecureDns::Quad9)),
+                ("Your own", s.secure_dns == SecureDns::Custom, server),
+            ]),
         );
         row(
             "Privacy",

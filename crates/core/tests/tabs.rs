@@ -587,3 +587,67 @@ fn clearing_names_the_sites_whose_storage_has_to_go() {
     t.dispatch(Open(Page::Settings));
     assert!(matches!(t.dispatch(ClearSite), Effect::None));
 }
+
+#[test]
+fn typed_addresses_are_encrypted_until_the_user_allows_otherwise() {
+    fn goes(t: &mut Tabs, text: &str) -> String {
+        match t.dispatch(Submit(text.into())) {
+            Effect::Navigate(url) => url.into_string(),
+            _ => panic!("{text} was not opened"),
+        }
+    }
+    let mut t = profile();
+    let id = t.active();
+    assert_eq!(
+        goes(&mut t, "http://old.example/a"),
+        "https://old.example/a"
+    );
+    t.failed(id, WebUrl::parse("https://old.example/a"), "refused");
+    assert!(!t.tab(id).unwrap().offer_http, "only for some failures");
+    t.offer_http(id);
+    assert!(t.tab(id).unwrap().offer_http);
+    let Effect::Navigate(url) = t.dispatch(UseHttp) else {
+        panic!("no way without encryption")
+    };
+    assert_eq!(url.as_str(), "http://old.example/a");
+    t.failed(id, Some(url), "refused");
+    t.offer_http(id);
+    assert!(!t.tab(id).unwrap().offer_http, "it was not upgraded");
+    // The choice holds for this site, except for an explicit request.
+    assert_eq!(goes(&mut t, "old.example"), "http://old.example/");
+    assert_eq!(goes(&mut t, "https://old.example"), "https://old.example/");
+    t.failed(id, WebUrl::parse("https://old.example/"), "refused");
+    t.offer_http(id);
+    assert!(
+        !t.tab(id).unwrap().offer_http,
+        "the user asked for encryption"
+    );
+    assert_eq!(goes(&mut t, "http://127.0.0.1:81/"), "http://127.0.0.1:81/");
+    let settings = Settings {
+        https_first: false,
+        ..t.snapshot().settings
+    };
+    t.dispatch(SetSettings(settings));
+    assert_eq!(goes(&mut t, "http://new.example/"), "http://new.example/");
+}
+
+#[test]
+fn protection_is_turned_off_for_one_site_and_kept() {
+    let mut t = profile();
+    let id = visit(&mut t, "https://www.shop.example/a", true);
+    t.blocked(id, 3);
+    assert!(matches!(
+        t.dispatch(ToggleProtection),
+        Effect::Reload { .. }
+    ));
+    assert!(t.tab(id).unwrap().unprotected);
+    assert!(t.unprotected().contains("shop.example"));
+    let data = t.take_save().unwrap();
+    let mut t = Tabs::new("primary".into(), false, data.clone());
+    visit(&mut t, "https://shop.example/b", true);
+    assert!(t.snapshot().selected().unwrap().unprotected);
+    visit(&mut t, "https://other.example/", true);
+    assert!(!t.snapshot().selected().unwrap().unprotected);
+    let t = Tabs::new("".into(), true, data);
+    assert!(t.unprotected().is_empty(), "a private window knows nothing");
+}

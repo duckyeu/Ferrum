@@ -5,6 +5,7 @@ mod keyboard;
 mod library;
 mod lifecycle;
 mod pages;
+mod privacy;
 mod session;
 mod web;
 
@@ -27,6 +28,11 @@ pub const ALL: &[Case] = &[
     ("library-files", library::files),
     ("library-clear", library::clear),
     ("library-exit", library::exit),
+    ("privacy-shield", privacy::shield),
+    ("privacy-cookies", privacy::cookies),
+    ("privacy-signal", privacy::signal),
+    ("privacy-https", privacy::https),
+    ("privacy-dns", privacy::dns),
     ("lifecycle-sleep", lifecycle::sleep),
     ("lifecycle-forms", lifecycle::forms),
     ("lifecycle-unload", lifecycle::unload),

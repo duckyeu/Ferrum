@@ -614,6 +614,43 @@ fn clearing_offers_choices_and_needs_one() {
 }
 
 #[test]
+fn the_shield_counts_and_protection_has_an_exception_per_site() {
+    let mut view = four();
+    view.tabs[1].blocked = 2;
+    let mut b = Bench::new(view);
+    b.activate();
+    b.click(crate::shield::SHIELD);
+    let count = match &b.rt.app.menu.as_ref().unwrap().items[0] {
+        crate::menu::Item::Entry { label, .. } => label.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(count, "2 tracker requests blocked");
+    b.key(Key::plain(vk::RETURN));
+    assert_eq!(b.take(), [Command::ToggleProtection]);
+}
+
+#[test]
+fn a_dns_server_is_checked_before_it_is_used() {
+    let mut b = Bench::new(four());
+    b.activate();
+    b.rt.with(|app, cx| {
+        let subject = crate::form::Subject::Dns(String::new());
+        ferrum_ui::runtime::App::update(app, Msg::Form(subject), cx);
+    });
+    b.settle();
+    let save = |b: &mut Bench| b.click(crate::form::FORM.with(2));
+    b.write("http://dns.example.org/");
+    save(&mut b);
+    assert_eq!(b.take(), []);
+    b.click(crate::form::FORM.with(10));
+    b.key(Key::plain(u32::from(b'A')).ctrl());
+    b.write("dns.example.org/query");
+    save(&mut b);
+    let server = "https://dns.example.org/query".to_owned();
+    assert_eq!(b.take(), [Command::SetDns(server)]);
+}
+
+#[test]
 fn find_follows_typing_and_returns_to_the_page() {
     let mut b = Bench::new(four());
     b.activate();
@@ -740,6 +777,9 @@ fn every_setting_changes_something_and_can_be_found() {
             _ => continue,
         };
         for message in messages {
+            if matches!(message, Msg::Form(_)) {
+                continue;
+            }
             let Msg::Do(Command::SetSettings(next)) = message else {
                 panic!("{} has no effect", row.title);
             };

@@ -3,6 +3,7 @@
 use crate::bookmarks;
 use crate::history::{self, Log};
 use crate::navigation::{WebUrl, clean_title, internal_page};
+use crate::privacy;
 use ferrum_contract::{Accent, Bookmark, History, Link, MemoryProfile, Settings};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -16,6 +17,7 @@ const VERSION: u32 = 1;
 const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_TABS: usize = 512;
 pub const MAX_TRAIL: usize = 24;
+pub const MAX_UNPROTECTED: usize = 1000;
 
 /// A profile name is a single directory component. Windows treats device names,
 /// trailing dots and DOS device extensions specially even under an absolute path.
@@ -79,6 +81,11 @@ pub struct ProfileData {
     pub history: History,
     pub tabs: Vec<SavedTab>,
     pub active: usize,
+    #[serde(default)]
+    pub dns_template: String,
+    /// Hosts the user turned the protection off for.
+    #[serde(default)]
+    pub unprotected: Vec<String>,
 }
 
 impl Default for ProfileData {
@@ -91,6 +98,8 @@ impl Default for ProfileData {
             history: History::default(),
             tabs: vec![],
             active: 0,
+            dns_template: String::new(),
+            unprotected: vec![],
         }
     }
 }
@@ -135,6 +144,8 @@ impl ProfileData {
         }
         self.settings = validated_settings(self.settings);
         self.bookmarks = bookmarks::sanitize(self.bookmarks.iter().cloned()).into();
+        self.dns_template = privacy::dns_server(&self.dns_template).unwrap_or_default();
+        self.unprotected.truncate(MAX_UNPROTECTED);
         self.legacy.truncate(500);
         self.tabs.truncate(MAX_TABS);
         if !self.settings.restore_session {

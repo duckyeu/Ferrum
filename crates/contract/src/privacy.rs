@@ -22,3 +22,17 @@ impl ClearData {
 pub enum Panel {
     ClearData,
 }
+
+/// Who learns the names of visited servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SecureDns {
+    /// The DNS server of the network, without encryption.
+    Off,
+    /// The same server, encrypted when it offers that.
+    #[default]
+    Automatic,
+    Cloudflare,
+    Quad9,
+    /// Uses `Snapshot::dns_template`.
+    Custom,
+}

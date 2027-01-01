@@ -5,6 +5,8 @@ use crate::{
     events::{Event, Events, Key, Notice},
     files::{self, Outcome},
     monitor::{self, Monitor},
+    prefs::Prefs,
+    shield,
     tools::{self, Tools},
     web::{Closing, WebView},
 };
@@ -45,6 +47,7 @@ struct Application {
     start: Instant,
     /// Folder of Chromium in this profile.
     root: PathBuf,
+    prefs: Prefs,
     clearing: Option<Clearing>,
     /// What to clear after Chromium has ended.
     last: Rc<Cell<ClearData>>,
@@ -88,10 +91,12 @@ pub fn run(
         exited: false,
         start,
         root,
+        prefs: Prefs::default(),
         clearing: None,
         last: last.clone(),
     };
     app.window.show();
+    app.protect();
     app.tabs.metrics_mut().startup_ms = Reading::Measured(monitor::elapsed(start));
     if let Some(address) = address {
         let selected = app.tabs.active();
@@ -264,7 +269,11 @@ impl Application {
                 self.command(command);
                 return;
             }
-            Notice::Committed(visit) => self.tabs.committed(id, visit),
+            Notice::Committed(visit) => {
+                self.tabs.committed(id, visit);
+                let count = self.views.get(&id).map(|v| v.shield.count());
+                self.tabs.blocked(id, count.unwrap_or(0));
+            }
             Notice::Title(title) => self.tabs.title(id, &title),
             Notice::Favicon(serial, icon) => {
                 if !self.tabs.icon(id, serial, icon) {
@@ -305,6 +314,11 @@ impl Application {
                         Reading::Measured(monitor::elapsed(restore));
                 }
             }
+            Notice::OfferHttp => self.tabs.offer_http(id),
+            Notice::Blocked => {
+                let count = self.views.get(&id).map(|v| v.shield.count());
+                self.tabs.blocked(id, count.unwrap_or(0));
+            }
             Notice::Progress(value) => self.tabs.progress(id, value),
             Notice::Open(url, background) if selected => {
                 self.tabs.open_web(url, background);
@@ -328,6 +342,7 @@ impl Application {
 
     fn command(&mut self, command: Command) {
         let effect = self.tabs.dispatch(command);
+        self.protect();
         let active = self.tabs.active();
         let view = self.views.get(&active);
         let mut focus = false;
@@ -606,6 +621,13 @@ impl Application {
                 }
             }
         }
+    }
+
+    /// Hands the privacy settings to Chromium. Only changes reach it.
+    fn protect(&mut self) {
+        let view = self.tabs.snapshot();
+        shield::set_rules(view.settings.block_trackers, self.tabs.unprotected());
+        self.prefs.apply(&view.settings, &view.dns_template);
     }
 
     fn sync(&mut self, focus: bool) {

@@ -11,6 +11,7 @@ mod omnibox;
 mod overlay;
 mod page_menu;
 mod pages;
+mod shield;
 mod sidebar;
 mod tabs;
 #[cfg(test)]

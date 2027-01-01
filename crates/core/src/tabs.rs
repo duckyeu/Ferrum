@@ -3,14 +3,18 @@
 use crate::{
     bookmarks::{self, MAX_BOOKMARKS},
     history,
-    navigation::{Destination, WebUrl, clean_title, internal_page, internal_url, origin, resolve},
-    profile::{MAX_TABS, MAX_TRAIL, ProfileData, SavedTab, validated_settings},
+    navigation::{
+        Destination, WebUrl, bare_host, clean_title, host, internal_page, internal_url, origin,
+        resolve,
+    },
+    privacy::{dns_server, downgrade, upgrade},
+    profile::{MAX_TABS, MAX_TRAIL, MAX_UNPROTECTED, ProfileData, SavedTab, validated_settings},
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
     Bookmark, ClearData, Command, DAY, Download, DownloadAction, DownloadId, FindState, History,
-    Icon, Layout, Lifecycle, Page, PageAction, PageVisit, Panel, Security, Settings, Snapshot, Tab,
-    TabId,
+    Icon, Layout, Lifecycle, Page, PageAction, PageVisit, Panel, SecureDns, Security, Settings,
+    Snapshot, Tab, TabId,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -212,6 +216,17 @@ fn native(id: TabId, page: Page) -> Tab {
     }
 }
 
+fn typed_scheme(input: &str, scheme: &str) -> bool {
+    input
+        .trim_start()
+        .get(..scheme.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+}
+
+fn is_unprotected(list: &HashSet<String>, url: &str) -> bool {
+    host(url).is_some_and(|host| list.contains(bare_host(host)))
+}
+
 pub struct Tabs {
     view: Snapshot,
     next_id: u64,
@@ -221,6 +236,12 @@ pub struct Tabs {
     dirty: bool,
     /// Seconds since 1970 on the local clock.
     clock: fn() -> i64,
+    initial_signal: bool,
+    /// Addresses we made secure, until something loads.
+    upgraded: HashMap<TabId, String>,
+    /// Hosts that may be used without encryption until the browser ends.
+    plain: HashSet<String>,
+    unprotected: Arc<HashSet<String>>,
 }
 
 impl Tabs {
@@ -240,6 +261,7 @@ impl Tabs {
                 } else {
                     data.history
                 },
+                dns_template: data.dns_template.into(),
                 today: history::utc_clock().div_euclid(DAY),
                 ..Default::default()
             },
@@ -249,6 +271,14 @@ impl Tabs {
             initial_acceleration: data.settings.hardware_acceleration,
             dirty: false,
             clock: history::utc_clock,
+            initial_signal: data.settings.privacy_signal,
+            upgraded: HashMap::new(),
+            plain: HashSet::new(),
+            unprotected: Arc::new(if private {
+                HashSet::new()
+            } else {
+                data.unprotected.into_iter().collect()
+            }),
         };
         let mut selected = None;
         if !private && tabs.view.settings.restore_session {
@@ -402,6 +432,9 @@ impl Tabs {
         data.settings = self.view.settings;
         data.history = self.view.history.clone();
         data.bookmarks = self.view.bookmarks.clone();
+        data.dns_template = self.view.dns_template.to_string();
+        data.unprotected = self.unprotected.iter().cloned().collect();
+        data.unprotected.sort_unstable();
         if data.settings.restore_session {
             for tab in &self.view.tabs {
                 if tab.id == self.active() {
@@ -497,6 +530,8 @@ impl Tabs {
         match resolve(input, self.view.settings.search) {
             Some(Destination::Native(page)) => self.open_native(page),
             Some(Destination::Web(url)) => {
+                let typed = url;
+                let url = self.secure(input, &typed).unwrap_or(typed);
                 let Some(i) = self.index(self.active()) else {
                     return Effect::None;
                 };
@@ -514,6 +549,12 @@ impl Tabs {
                 tab.progress = 0.0;
                 tab.error = None;
                 self.dirty = true;
+                tab.offer_http = false;
+                if url.as_str().starts_with("https://") && !typed_scheme(input, "https://") {
+                    self.upgraded.insert(self.view.active, url.as_str().into());
+                } else {
+                    self.upgraded.remove(&self.view.active);
+                }
                 Effect::Navigate(url)
             }
             None => {
@@ -522,6 +563,72 @@ impl Tabs {
                 );
                 Effect::FocusAddress
             }
+        }
+    }
+
+    /// The address to open instead of one without encryption.
+    fn secure(&self, input: &str, url: &WebUrl) -> Option<WebUrl> {
+        if !self.view.settings.https_first {
+            return None;
+        }
+        if self.plain.contains(url.host()) {
+            return (!typed_scheme(input, "https://")).then(|| downgrade(url))?;
+        }
+        upgrade(url)
+    }
+
+    /// The upgraded page failed in a way that an unencrypted one might not.
+    pub fn offer_http(&mut self, id: TabId) {
+        if let Some(index) = self.index(id) {
+            let tab = &mut self.view.tabs[index];
+            tab.offer_http = tab.page == Page::Error && self.upgraded.get(&id) == Some(&tab.url);
+        }
+    }
+
+    fn use_http(&mut self) -> Effect {
+        let tab = self.view.selected().filter(|t| t.offer_http);
+        let Some(url) = tab.and_then(|t| downgrade(&WebUrl::parse(&t.url)?)) else {
+            return Effect::None;
+        };
+        self.plain.insert(url.host().into());
+        self.submit(url.as_str())
+    }
+
+    fn toggle_protection(&mut self) -> Effect {
+        let page = self.view.selected().filter(|t| t.page == Page::Web);
+        let Some(host) = page.and_then(|t| host(&t.url)).map(bare_host) else {
+            return Effect::None;
+        };
+        let host = host.to_owned();
+        let list = Arc::make_mut(&mut self.unprotected);
+        if !list.remove(&host) {
+            if list.len() == MAX_UNPROTECTED {
+                self.set_status("Too many sites are without protection already.");
+                return Effect::None;
+            }
+            list.insert(host);
+        }
+        self.mark_protection();
+        self.dirty = true;
+        Effect::Reload {
+            ignore_cache: false,
+        }
+    }
+
+    fn mark_protection(&mut self) {
+        for tab in &mut self.view.tabs {
+            tab.unprotected = is_unprotected(&self.unprotected, &tab.url);
+        }
+    }
+
+    /// Hosts without protection.
+    pub fn unprotected(&self) -> &Arc<HashSet<String>> {
+        &self.unprotected
+    }
+
+    pub fn blocked(&mut self, id: TabId, count: u32) {
+        if let Some(index) = self.index(id) {
+            self.view.tabs[index].blocked = count;
         }
     }
 
@@ -554,6 +661,7 @@ impl Tabs {
         }
         self.view.can_reopen = !self.closed.is_empty();
         self.trails.remove(&id);
+        self.upgraded.remove(&id);
         if self.view.tabs.is_empty() {
             self.insert(SavedTab::default());
         }
@@ -647,7 +755,8 @@ impl Tabs {
 
     fn set_settings(&mut self, settings: Settings) {
         self.view.settings = validated_settings(settings);
-        self.view.restart_required = self.initial_acceleration != settings.hardware_acceleration;
+        self.view.restart_required = self.initial_acceleration != settings.hardware_acceleration
+            || self.initial_signal != settings.privacy_signal;
         self.dirty = true;
     }
 
@@ -908,6 +1017,18 @@ impl Tabs {
             RemoveBookmark(url) => self.bookmark(Some(url)),
             ClearHistory => return self.clear(ClearData { history: true, ..Default::default() }),
             Clear(what) => return self.clear(what),
+            UseHttp => return self.use_http(),
+            ToggleProtection => return self.toggle_protection(),
+            SetDns(server) => {
+                if let Some(server) = dns_server(&server) {
+                    self.view.dns_template = server.into();
+                    let mut settings = self.view.settings;
+                    settings.secure_dns = SecureDns::Custom;
+                    self.set_settings(settings);
+                } else {
+                    self.set_status("Enter an encrypted address of a DNS server.");
+                }
+            }
             ClearSite => {
                 let page = self.tab(active).filter(|t| t.page == Page::Web);
                 if let Some(url) = page.and_then(|t| WebUrl::parse(&t.url)) {
@@ -960,6 +1081,9 @@ impl Tabs {
             tab.title = url.as_str().chars().take(128).collect();
         }
         tab.url = url.into_string();
+        tab.offer_http = false;
+        tab.unprotected = is_unprotected(&self.unprotected, &tab.url);
+        self.upgraded.remove(&id);
         tab.security = if tab.url.starts_with("https://") {
             Security::Https
         } else {
@@ -1124,6 +1248,7 @@ impl Tabs {
         }
         tab.title = "Page unavailable".into();
         tab.error = Some(message.into());
+        tab.offer_http = false;
         tab.security = Security::Failed;
         tab.loading = false;
         tab.lifecycle = if self.view.active == id {

@@ -1,5 +1,6 @@
 //! Separate an explicit user submission from a content-initiated URL.
 //! Only the former can enter a trusted page or issue a search query.
+use crate::privacy::{downgrade, is_local};
 use ferrum_contract::{Page, SearchEngine};
 use url::Url;
 
@@ -54,6 +55,11 @@ pub fn host(url: &str) -> Option<&str> {
         return number.split(']').next();
     }
     rest.split(':').next()
+}
+
+/// A site is the same with and without this beginning.
+pub fn bare_host(host: &str) -> &str {
+    host.strip_prefix("www.").unwrap_or(host)
 }
 
 /// Scheme, host and port of an address that is already in its normal form.
@@ -176,7 +182,15 @@ pub fn understand(input: &str) -> Option<Intent<'_>> {
         if authority.contains(':') && !authority.starts_with('[') && !host_and_port(authority) {
             return None;
         }
-        return WebUrl::parse(&format!("https://{text}")).map(Intent::Address);
+        let secure = WebUrl::parse(&format!("https://{text}"))?;
+        // Servers in this computer and network are mostly without encryption.
+        let plain = is_local(secure.host()) && !authority.ends_with("443");
+        let url = if plain {
+            downgrade(&secure)
+        } else {
+            Some(secure)
+        };
+        return url.map(Intent::Address);
     }
     if let Some((prefix, _)) = text.split_once(':')
         && !prefix.contains(char::is_whitespace)
@@ -233,7 +247,9 @@ mod tests {
             submitted("localhost:8443/path"),
             "https://localhost:8443/path"
         );
-        assert_eq!(submitted("[::1]:4040/?q=1"), "https://[::1]:4040/?q=1");
+        assert_eq!(submitted("[::1]:4040/?q=1"), "http://[::1]:4040/?q=1");
+        assert_eq!(submitted("localhost:3000"), "http://localhost:3000/");
+        assert_eq!(submitted("192.168.1.1"), "http://192.168.1.1/");
         assert_eq!(
             submitted("HTTP://127.0.0.1:8080/a b"),
             "http://127.0.0.1:8080/a%20b"

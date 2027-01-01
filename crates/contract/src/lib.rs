@@ -97,6 +97,13 @@ pub struct Settings {
     pub memory: MemoryProfile,
     pub hardware_acceleration: bool,
     pub clear_on_exit: ClearData,
+    /// Typed addresses use an encrypted connection first.
+    pub https_first: bool,
+    pub block_third_party_cookies: bool,
+    pub block_trackers: bool,
+    /// Tells sites not to sell or share data. Chromium reads this when it starts.
+    pub privacy_signal: bool,
+    pub secure_dns: SecureDns,
     /// Asks for a folder and a name before each download.
     pub ask_download: bool,
 }
@@ -116,6 +123,11 @@ impl Default for Settings {
             memory: MemoryProfile::Disabled,
             hardware_acceleration: true,
             clear_on_exit: ClearData::default(),
+            https_first: true,
+            block_third_party_cookies: true,
+            block_trackers: true,
+            privacy_signal: true,
+            secure_dns: SecureDns::default(),
             ask_download: false,
         }
     }
@@ -189,6 +201,12 @@ pub struct Tab {
     pub security: Security,
     pub zoom_percent: u16,
     pub error: Option<String>,
+    /// The address was upgraded, and the site may still work without encryption.
+    pub offer_http: bool,
+    /// Requests to trackers that this page was refused.
+    pub blocked: u32,
+    /// The user turned the protection off for this site.
+    pub unprotected: bool,
     /// Downloads that this page started and that still run.
     pub transfers: u32,
     /// The page fills the screen, for example with a video.
@@ -244,6 +262,8 @@ pub struct Snapshot {
     pub history: History,
     /// Number of the current day at this place, for names such as "Today".
     pub today: i64,
+    /// Address of the user's own DNS server, or nothing.
+    pub dns_template: Arc<str>,
     pub metrics: Metrics,
     pub status: Option<String>,
     /// Temporary link preview for the active page. Must not change viewport bounds.
@@ -343,4 +363,10 @@ pub enum Command {
     Clear(ClearData),
     /// What the site of the selected tab stores.
     ClearSite,
+    /// Opens the failed page of the selected tab without encryption.
+    UseHttp,
+    /// Turns the protection on or off for the site of the selected tab.
+    ToggleProtection,
+    /// Uses this DNS server from now on.
+    SetDns(String),
 }

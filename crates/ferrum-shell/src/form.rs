@@ -5,6 +5,7 @@ use crate::theme::{BODY, HEADING, SMALL};
 use crate::widgets::{View, button, field_style, switch};
 use ferrum_contract::{Bookmark, ClearData, Command};
 use ferrum_core::navigation::{Intent, understand};
+use ferrum_core::privacy::dns_server;
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
 use ferrum_ui::editor::Editor;
@@ -32,6 +33,8 @@ pub enum Subject {
     /// The bookmark as it is now.
     Bookmark(Bookmark),
     ClearData,
+    /// The present address of the user's own DNS server.
+    Dns(String),
 }
 
 pub struct Choice {
@@ -70,6 +73,7 @@ impl Form {
                 add("Address", "form.address", &b.url);
                 add("Folder", "form.folder", &b.folder);
             }
+            Subject::Dns(server) => add("Address", "form.address", server),
             Subject::ClearData => {
                 choices.extend(
                     [
@@ -100,6 +104,7 @@ impl Form {
         match self.subject {
             Subject::Bookmark(_) => "Edit bookmark",
             Subject::ClearData => "Clear browsing data",
+            Subject::Dns(_) => "Your DNS server",
         }
     }
 
@@ -124,6 +129,9 @@ impl Form {
                     folder: self.text(2).into(),
                 },
             }),
+            Subject::Dns(_) => dns_server(self.text(0))
+                .map(Command::SetDns)
+                .ok_or("Enter an address that starts with https."),
             Subject::ClearData => {
                 let on = |i: usize| self.choices[i].on;
                 let what = ClearData {
