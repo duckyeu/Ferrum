@@ -52,6 +52,16 @@ impl Item {
         }
     }
 
+    pub fn keyed(label: impl Into<String>, keys: &'static str, message: Msg) -> Self {
+        Self::Entry {
+            icon: None,
+            label: label.into(),
+            keys,
+            message,
+            enabled: true,
+        }
+    }
+
     pub fn enabled(mut self, on: bool) -> Self {
         if let Self::Entry { enabled, .. } = &mut self {
             *enabled = on;
@@ -85,12 +95,14 @@ fn entry(i: usize) -> Id {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     ClearHistory,
+    RemoveDay(i64),
 }
 
 impl Dialog {
     pub fn command(self) -> Command {
         match self {
             Self::ClearHistory => Command::ClearHistory,
+            Self::RemoveDay(day) => Command::RemoveDay(day),
         }
     }
 
@@ -100,6 +112,11 @@ impl Dialog {
                 "Clear history?",
                 "This clears the Ferrum history list and recently closed tabs. Cookies and open tabs stay in place.",
                 "Clear",
+            ),
+            Self::RemoveDay(_) => (
+                "Remove this day?",
+                "This removes every page of that day from the history. Cookies and open tabs stay in place.",
+                "Remove",
             ),
         }
     }
@@ -138,6 +155,12 @@ impl Shell {
                 send(Command::Open(Page::Bookmarks)),
             ),
             Item::new(
+                Icon::Download,
+                "Downloads",
+                "Ctrl+J",
+                send(Command::Open(Page::Downloads)),
+            ),
+            Item::new(
                 Icon::Gauge,
                 "Performance",
                 "",
@@ -155,6 +178,7 @@ impl Shell {
                     send(Command::ShowFind),
                 ),
                 Item::new(Icon::Print, "Print…", "Ctrl+P", send(Command::Print)),
+                Item::keyed("Developer tools", "F12", send(Command::ToggleTools)),
                 Item::Line,
             ]);
         }
@@ -163,8 +187,20 @@ impl Shell {
         } else {
             (Icon::TabsLeft, "Vertical tabs")
         };
+        let label_full = if self.view.fullscreen {
+            "Leave full screen"
+        } else {
+            "Full screen"
+        };
         items.extend([
-            Item::new(icon, label, "Ctrl+Shift+A", send(Command::ToggleLayout)),
+            Item::new(
+                Icon::Window,
+                label_full,
+                "F11",
+                send(Command::ToggleFullscreen),
+            ),
+            Item::new(Icon::Tabs, "Search tabs…", "Ctrl+Shift+A", Msg::TabSearch),
+            Item::new(icon, label, "Ctrl+Shift+,", send(Command::ToggleLayout)),
             Item::new(
                 Icon::Settings,
                 "Settings",
@@ -173,7 +209,10 @@ impl Shell {
             ),
         ]);
         // Ends below the button instead of reaching over the edge of the window.
-        let button = cx.rect(Id::new("more")).unwrap_or_default();
+        // Without a toolbar it opens in the corner where the button was.
+        let button = cx
+            .rect(Id::new("more"))
+            .unwrap_or(rect(cx.window().w - 8.0, 0.0, 0.0, 0.0));
         let anchor = rect(button.right() - WIDTH, button.y, WIDTH, button.h + 3.0);
         Menu {
             label: "Ferrum menu",
@@ -219,6 +258,7 @@ impl Shell {
                 ));
             }
         }
+        self.group_items(tab, &mut items);
         items.push(Item::Line);
         let others: Rc<[TabId]> = self
             .view

@@ -1,5 +1,6 @@
 //! Windowed Alloy browser. Each page has a disposable native viewport so the
 //! page's close sequence never destroys the application's top-level window.
+use crate::shield::Shield;
 use crate::{
     client::{PageClient, Target, zoom_percent},
     events::{Events, Key},
@@ -23,6 +24,7 @@ pub enum Closing {
 }
 
 pub struct WebView {
+    pub shield: Arc<Shield>,
     pub key: Key,
     pub closing: Option<Closing>,
     pub restoring: Option<Instant>,
@@ -34,6 +36,9 @@ pub struct WebView {
     find_requests: Arc<Mutex<FindRequests>>,
     bounds: Option<Bounds>,
     muted: bool,
+    retired: Arc<AtomicBool>,
+    fullscreen: Arc<AtomicBool>,
+    target: Target,
 }
 
 impl WebView {
@@ -42,7 +47,7 @@ impl WebView {
         parent: isize,
         bus: Events,
         bounds: Bounds,
-        url: &WebUrl,
+        url: &str,
         restore: bool,
     ) -> Option<Self> {
         let start = restore.then(Instant::now);
@@ -83,7 +88,10 @@ impl WebView {
         }
         let visible = Arc::new(AtomicBool::new(false));
         let find_visible = Arc::new(AtomicBool::new(false));
+        let retired = Arc::new(AtomicBool::new(false));
+        let fullscreen = Arc::new(AtomicBool::new(false));
         let find_requests = Arc::new(Mutex::new(FindRequests::default()));
+        let shield = Arc::new(Shield::default());
         let target = Target {
             key,
             parent,
@@ -93,6 +101,11 @@ impl WebView {
             find_requests: find_requests.clone(),
             icon_requested: Default::default(),
             navigations: Default::default(),
+            forms: Default::default(),
+            retired: retired.clone(),
+            menu_key: Default::default(),
+            fullscreen: fullscreen.clone(),
+            shield: shield.clone(),
         };
         let info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
@@ -109,8 +122,8 @@ impl WebView {
         );
         let Some(browser) = browser_host_create_browser_sync(
             Some(&info),
-            Some(&mut PageClient::new(target)),
-            Some(&CefString::from(url.as_str())),
+            Some(&mut PageClient::new(target.clone())),
+            Some(&CefString::from(url)),
             Some(&BrowserSettings::default()),
             None,
             None,
@@ -122,6 +135,7 @@ impl WebView {
             return None;
         };
         Some(Self {
+            shield,
             key,
             viewport,
             browser,
@@ -131,12 +145,15 @@ impl WebView {
             find_requests,
             bounds: None,
             muted: false,
+            retired,
+            fullscreen,
+            target,
             closing: None,
             restoring: start,
         })
     }
 
-    fn host(&self) -> Option<BrowserHost> {
+    pub fn host(&self) -> Option<BrowserHost> {
         if self.viewport.is_null() || self.browser.is_valid() == 0 {
             None
         } else {
@@ -319,6 +336,45 @@ impl WebView {
             self.closing = Some(reason);
             // Let Chromium run beforeunload. The user can cancel even manual discard.
             host.close_browser(0);
+        }
+    }
+
+    /// Makes the page go away but keeps the browser, because Chromium only reports about
+    /// a download while the browser that started it exists.
+    pub fn retire(&mut self) {
+        self.closing = None;
+        self.retired.store(true, Ordering::Release);
+        self.position(Bounds::default(), false, true);
+        if let Some(frame) = self.browser.main_frame() {
+            frame.load_url(Some(&CefString::from("about:blank")));
+        }
+    }
+
+    /// Opens the developer tools for the page or for a place on it.
+    pub fn inspect(&self, at: Option<Point>) {
+        if let Some(host) = self.host() {
+            crate::tools::show(&host, self.target.clone(), at);
+        }
+    }
+
+    pub fn toggle_tools(&self) {
+        match self.host() {
+            Some(host) if host.has_dev_tools() != 0 => host.close_dev_tools(),
+            _ => self.inspect(None),
+        }
+    }
+
+    pub fn leave_fullscreen(&self) {
+        if self.fullscreen.swap(false, Ordering::AcqRel)
+            && let Some(host) = self.host()
+        {
+            host.exit_fullscreen(1);
+        }
+    }
+
+    pub fn download(&self, url: &str) {
+        if let Some(host) = self.host() {
+            host.start_download(Some(&CefString::from(url)));
         }
     }
 

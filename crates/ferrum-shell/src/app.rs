@@ -1,12 +1,15 @@
 //! State of the interface and its reactions. The browser state itself only changes in
 //! the host: the shell sends commands and shows the next snapshot.
+use crate::filter::Lines;
+use crate::form::{FORM, Form, Subject};
 use crate::menu::{Dialog, Menu};
 use crate::omnibox::Omnibox;
 use crate::tabs::Strip;
+use crate::tabsearch::{self, Found, TabSearch};
 use crate::theme::{Metrics, Palette, System};
 use ferrum_contract::{
-    Command, CommandSink, Icon as Favicon, Layout, Motion, Page, Settings, Snapshot, Tab, TabId,
-    shortcut,
+    Bookmark, Command, CommandSink, GroupColor, GroupId, Icon as Favicon, Layout, Motion, Page,
+    PageVisit, Panel, Settings, Snapshot, Tab, TabId, shortcut,
 };
 use ferrum_ui::Id;
 use ferrum_ui::editor::Editor;
@@ -32,6 +35,7 @@ pub const MENU: Id = Id::new("menu");
 pub const DIALOG: Id = Id::new("dialog");
 
 const TOAST: Duration = Duration::from_secs(6);
+const FULL_HINT: Duration = Duration::from_secs(5);
 /// Width of the sidebar when only icons are shown.
 pub const RAIL: f32 = 48.0;
 
@@ -49,6 +53,9 @@ pub enum Msg {
     Hue(f64),
     AppMenu,
     TabMenu(TabId),
+    GroupMenu(GroupId),
+    /// Chosen in the form of a group.
+    GroupColor(GroupColor),
     /// Something was chosen in a menu.
     Chosen(Rc<Msg>),
     Suggest(usize),
@@ -60,7 +67,19 @@ pub enum Msg {
     Find(bool),
     MatchCase,
     ToastDone(u64),
+    /// The hint how to leave the full screen was visible long enough.
+    FullDone(u64),
     Window(Effect),
+    Form(Subject),
+    ShieldMenu,
+    TabSearch,
+    FoundTab(Found),
+    /// For a site on the new tab page.
+    SiteMenu(usize),
+    /// Turns a choice of the form on or off.
+    Check(usize),
+    /// Save or cancel.
+    EndForm(bool),
 }
 
 #[derive(Default)]
@@ -132,8 +151,14 @@ pub struct Shell {
     pub icons: HashMap<TabId, (Arc<Favicon>, Arc<Image>)>,
     /// Text of the search field on lists and settings.
     pub query: Editor,
+    pub days: Lines<Arc<PageVisit>>,
+    pub shelf: Lines<Bookmark>,
+    pub form: Option<Form>,
+    pub tab_search: Option<TabSearch>,
     pub toast: Option<(u64, String)>,
     toasts: u64,
+    /// Who fills the screen and how to leave. Messages of a page never replace it.
+    pub full_hint: Option<(u64, String)>,
     /// Width of the sidebar while it is dragged.
     pub drag_side: Option<f32>,
     /// The accent to go back to when choosing another one is cancelled.
@@ -165,8 +190,13 @@ impl Shell {
             strip: Strip::default(),
             icons: HashMap::new(),
             query: Editor::default(),
+            days: Lines::default(),
+            shelf: Lines::default(),
+            form: None,
+            tab_search: None,
             toast: None,
             toasts: 0,
+            full_hint: None,
             drag_side: None,
             hue_before: None,
             room: 0.0,
@@ -237,13 +267,20 @@ impl Shell {
     fn place(&mut self, window: Size, maximized: bool, scale: f32) {
         self.maximized = maximized;
         self.scale = scale;
-        let next = frame(
-            window,
-            self.maximized,
-            &self.m,
-            self.view.settings.layout,
-            self.room,
-        );
+        let next = if self.view.fills_screen() {
+            Frame {
+                content: rect(0.0, 0.0, window.w, window.h),
+                ..Frame::default()
+            }
+        } else {
+            frame(
+                window,
+                self.maximized,
+                &self.m,
+                self.view.settings.layout,
+                self.room,
+            )
+        };
         let moved = self.pixels(next.content) != self.pixels(self.frame.content);
         self.frame = next;
         if moved {
@@ -299,6 +336,8 @@ impl Shell {
         }
         if switched || page != before {
             self.query.set("");
+            self.days.forget();
+            self.shelf.forget();
             self.address.changed = false;
             cx.scroll_to(PAGE, 0.0);
         }
@@ -328,10 +367,30 @@ impl Shell {
         } else if self.view.status.is_none() && switched {
             self.toast = None;
         }
+        if !self.view.fills_screen() {
+            self.full_hint = None;
+        } else if !old.fills_screen()
+            || switched
+            || old.selected().map(|t| t.fullscreen) != self.selected().map(|t| t.fullscreen)
+        {
+            self.toasts += 1;
+            self.full_hint = Some((self.toasts, self.full_text()));
+            cx.send_after(FULL_HINT, Msg::FullDone(self.toasts));
+        }
         if self.side_target() < self.room {
             self.room = self.side_target();
         }
         self.place(cx.window(), cx.maximized(), cx.scale());
+    }
+
+    fn full_text(&self) -> String {
+        match self.selected().filter(|t| t.fullscreen) {
+            Some(tab) => {
+                let (text, host) = crate::omnibox::readable(&tab.url);
+                format!("{} fills the screen. Press Esc to leave.", &text[host])
+            }
+            None => "Press F11 to leave the full screen.".into(),
+        }
     }
 
     pub fn focus_find(&mut self, cx: &mut Cx<Msg>) {
@@ -351,7 +410,7 @@ impl Shell {
     pub fn focus_content(&mut self, cx: &mut Cx<Msg>) {
         match self.page() {
             Page::NewTab => cx.focus(ADDRESS),
-            Page::Settings | Page::History | Page::Bookmarks => cx.focus(SEARCH),
+            Page::Settings | Page::History | Page::Bookmarks | Page::Downloads => cx.focus(SEARCH),
             _ => {
                 cx.blur();
                 cx.effect(Effect::TakeKeyboard);
@@ -362,10 +421,14 @@ impl Shell {
     // Menus and dialogs
 
     pub fn open_menu(&mut self, menu: Menu, cx: &mut Cx<Msg>) {
+        self.open_menu_from_page(menu, cx.pointer().is_none(), cx);
+    }
+
+    /// The pointer is above the page, so the page knows whether it opened the menu.
+    pub fn open_menu_from_page(&mut self, menu: Menu, keyboard: bool, cx: &mut Cx<Msg>) {
         self.address.close();
         self.lent = !cx.active();
         let first = menu.first();
-        let keyboard = cx.pointer().is_none();
         self.menu = Some(menu);
         if let Some(first) = first {
             if keyboard {
@@ -422,7 +485,8 @@ impl Shell {
             vk::UP | vk::DOWN if !key.ctrl && !key.shift && !key.alt => {
                 self.address.step(key.code == vk::DOWN)
             }
-            vk::RETURN if !key.ctrl && !key.shift => {
+            // Shift is often still down after a capital letter or a question mark.
+            vk::RETURN if !key.ctrl => {
                 self.submit(key.alt);
                 true
             }
@@ -574,6 +638,16 @@ impl App for Shell {
                     self.open_menu(menu, cx);
                 }
             }
+            Msg::GroupMenu(id) => {
+                if let Some(menu) = self.group_menu(id, cx) {
+                    self.open_menu(menu, cx);
+                }
+            }
+            Msg::GroupColor(color) => {
+                if let Some(form) = &mut self.form {
+                    form.paint(color);
+                }
+            }
             Msg::Chosen(message) => {
                 self.close_menu(cx);
                 cx.send((*message).clone());
@@ -629,7 +703,27 @@ impl App for Shell {
                     self.toast = None;
                 }
             }
+            Msg::FullDone(n) => {
+                if self.full_hint.as_ref().is_some_and(|h| h.0 == n) {
+                    self.full_hint = None;
+                }
+            }
             Msg::Window(effect) => cx.effect(effect),
+            Msg::Form(subject) => self.open_form(subject, cx),
+            Msg::ShieldMenu => {
+                if let Some(menu) = self.shield_menu(cx) {
+                    self.open_menu(menu, cx);
+                }
+            }
+            Msg::TabSearch => self.open_tab_search(cx),
+            Msg::FoundTab(found) => self.choose_tab(found),
+            Msg::SiteMenu(i) => {
+                if let Some(menu) = self.site_menu(i, cx) {
+                    self.open_menu(menu, cx);
+                }
+            }
+            Msg::Check(i) => self.check(i),
+            Msg::EndForm(save) => self.end_form(save, cx),
         }
     }
 
@@ -640,6 +734,12 @@ impl App for Shell {
         }
         if self.menu.is_some() {
             return self.menu_key(key, cx);
+        }
+        if self.form.is_some() {
+            return self.form_key(key, cx);
+        }
+        if self.tab_search.is_some() {
+            return self.tab_search_key(key, cx);
         }
         match cx.focused() {
             ADDRESS => self.address_key(key, cx),
@@ -663,11 +763,20 @@ impl App for Shell {
                     .find(|t| crate::tabs::id(t.id) == focus);
                 if let Some(tab) = tab {
                     self.send(Command::CloseTab(tab.id));
-                } else if let Some(url) = self.focused_bookmark(focus) {
-                    self.send(Command::RemoveBookmark(url));
+                } else if let Some(bookmark) = self.focused_bookmark(focus) {
+                    self.send(Command::RemoveBookmark(bookmark.url));
+                } else if let Some(command) = self.focused_visit(focus) {
+                    self.send(command);
                 } else {
                     return false;
                 }
+                true
+            }
+            focus if key == Key::plain(crate::form::F2) => {
+                let Some(bookmark) = self.focused_bookmark(focus) else {
+                    return false;
+                };
+                self.open_form(Subject::Bookmark(bookmark), cx);
                 true
             }
             _ if key.code == vk::ESCAPE => {
@@ -693,6 +802,14 @@ impl App for Shell {
             cx.send(Msg::AppMenu);
             return true;
         }
+        if command == Command::Show(Panel::ClearData) {
+            cx.send(Msg::Form(Subject::ClearData));
+            return true;
+        }
+        if command == Command::Show(Panel::TabSearch) {
+            cx.send(Msg::TabSearch);
+            return true;
+        }
         if command == Command::ShowFind && self.page() != Page::Web {
             // Lists and settings have their own search.
             cx.focus(SEARCH);
@@ -707,7 +824,8 @@ impl App for Shell {
             ADDRESS => Some(&mut self.address.editor),
             FIND => Some(&mut self.finder.editor),
             SEARCH => Some(&mut self.query),
-            _ => None,
+            tabsearch::FIELD => self.tab_search.as_mut().map(|t| &mut t.editor),
+            _ => self.form_editor(id),
         }
     }
 
@@ -720,6 +838,7 @@ impl App for Shell {
                 match_case: self.finder.match_case,
             }),
             SEARCH => cx.scroll_to(PAGE, 0.0),
+            tabsearch::FIELD => self.tab_search_edited(cx),
             _ => {}
         }
     }
@@ -742,6 +861,8 @@ impl App for Shell {
                 self.lent = false;
             }
             DIALOG if cx.active() => cx.send(Msg::Answer(false)),
+            FORM => self.form = None,
+            tabsearch::TABS => self.tab_search = None,
             _ => {}
         }
     }

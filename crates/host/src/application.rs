@@ -1,17 +1,30 @@
 use crate::{
+    context::{Context, Wish},
+    downloads::{Ask, Downloads, Transfer},
+    erase::{self, Clearing, Part, Report},
     events::{Event, Events, Key, Notice},
+    files::{self, Outcome},
     monitor::{self, Monitor},
+    prefs::Prefs,
+    shield,
+    tools::{self, Tools},
     web::{Closing, WebView},
 };
-use ferrum_contract::{Command, Lifecycle, Page, Reading, TabId};
+use ferrum_contract::{
+    ClearData, Command, DownloadAction, DownloadId, Lifecycle, Page, PageAction, Reading, TabId,
+};
 use ferrum_core::{
-    navigation::WebUrl,
+    bangs,
+    navigation::{WebUrl, origin},
     profile::{Profile, Writer},
     tabs::{Effect, Tabs},
 };
 use ferrum_shell::Window;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
@@ -20,6 +33,11 @@ struct Application {
     bus: Events,
     tabs: Tabs,
     views: HashMap<TabId, WebView>,
+    /// Browsers of closed tabs whose downloads still run.
+    retired: Vec<WebView>,
+    downloads: Downloads,
+    /// The place of the last page menu.
+    context: Option<(Key, Box<Context>)>,
     generation: u64,
     window: Window,
     monitor: Option<Monitor>,
@@ -28,15 +46,26 @@ struct Application {
     shutdown: bool,
     exited: bool,
     start: Instant,
+    /// Folder of Chromium in this profile.
+    root: PathBuf,
+    prefs: Prefs,
+    clearing: Option<Clearing>,
+    /// What to clear after Chromium has ended.
+    last: Rc<Cell<ClearData>>,
 }
+
+/// An empty page that only exists to reach the storage of Chromium.
+const CLEANER: TabId = TabId(0);
 
 pub fn run(
     start: Instant,
     tabs: Tabs,
     profile: Option<Profile>,
     address: Option<String>,
-) -> io::Result<()> {
+    root: PathBuf,
+) -> io::Result<ClearData> {
     let bus = Events::default();
+    let private = tabs.snapshot().private;
     let ui = bus.clone();
     let window = Window::create(
         tabs.snapshot(),
@@ -46,10 +75,14 @@ pub fn run(
     let writer = profile
         .map(|p| p.writer(move || disk.send(Event::WriteFailed)))
         .transpose()?;
+    let last = Rc::new(Cell::new(ClearData::default()));
     let mut app = Application {
         bus: bus.clone(),
         tabs,
         views: HashMap::new(),
+        retired: Vec::new(),
+        downloads: Downloads::new(bus.clone(), window.hwnd(), private),
+        context: None,
         generation: 0,
         window,
         writer,
@@ -58,8 +91,13 @@ pub fn run(
         shutdown: false,
         exited: false,
         start,
+        root,
+        prefs: Prefs::default(),
+        clearing: None,
+        last: last.clone(),
     };
     app.window.show();
+    app.protect();
     app.tabs.metrics_mut().startup_ms = Reading::Measured(monitor::elapsed(start));
     if let Some(address) = address {
         let selected = app.tabs.active();
@@ -88,7 +126,7 @@ pub fn run(
         app.sync(true);
     }
     bus.run(move |event| app.handle(event));
-    Ok(())
+    Ok(last.get())
 }
 
 impl Application {
@@ -104,6 +142,30 @@ impl Application {
             Event::WriteFailed => self.tabs.set_status(
                 "Ferrum could not save this profile. Check free space and permissions.",
             ),
+            Event::Files(Outcome::Imported(Ok(import))) => self.tabs.import_bookmarks(import),
+            Event::Files(Outcome::Imported(Err(_))) => {
+                self.tabs.set_status("This file could not be read.");
+            }
+            Event::Files(Outcome::Exported(Ok(count))) => {
+                self.tabs.set_status(format!("Exported {count} bookmarks."));
+            }
+            Event::Files(Outcome::Exported(Err(_))) => {
+                self.tabs
+                    .set_status("The bookmarks could not be written there.");
+            }
+            Event::Cleared(report) => {
+                if report.part == Part::SiteData {
+                    erase::release();
+                    if let Some(view) = self.views.get_mut(&CLEANER) {
+                        view.request_close(Closing::Remove);
+                    }
+                }
+                let Some(text) = self.clearing.as_mut().and_then(|c| c.report(&report)) else {
+                    return;
+                };
+                self.clearing = None;
+                self.tabs.set_status(text);
+            }
             Event::Metrics(metrics) => {
                 monitor::merge(self.tabs.metrics_mut(), metrics, self.start);
                 if self
@@ -124,7 +186,23 @@ impl Application {
                 return;
             }
             Event::Shell(_) => return,
+            Event::Tools(event) => {
+                let closed = matches!(event, Tools::Closed(_));
+                tools::finish(event);
+                if closed && self.shutdown {
+                    self.close_next();
+                }
+                return;
+            }
+            Event::Transfer(transfer) => {
+                self.transfer(transfer);
+                return;
+            }
             Event::Engine(key, notice) => {
+                if self.retired.iter().any(|v| v.key == key) {
+                    self.retired_notice(key, notice);
+                    return;
+                }
                 if self.views.get(&key.id).is_none_or(|v| v.key != key) {
                     return;
                 }
@@ -139,6 +217,7 @@ impl Application {
         let selected = id == self.tabs.active();
         let closing = self.shutdown || self.views.get(&id).is_some_and(|v| v.closing.is_some());
         match notice {
+            Notice::ReadyToClose if !self.shutdown && self.retire(id) => return,
             Notice::ReadyToClose => {
                 if let Some(view) = self.views.get_mut(&id) {
                     view.tear_down();
@@ -191,7 +270,11 @@ impl Application {
                 self.command(command);
                 return;
             }
-            Notice::Committed(visit) => self.tabs.committed(id, visit),
+            Notice::Committed(visit) => {
+                self.tabs.committed(id, visit);
+                let count = self.views.get(&id).map(|v| v.shield.count());
+                self.tabs.blocked(id, count.unwrap_or(0));
+            }
             Notice::Title(title) => self.tabs.title(id, &title),
             Notice::Favicon(serial, icon) => {
                 if !self.tabs.icon(id, serial, icon) {
@@ -232,10 +315,21 @@ impl Application {
                         Reading::Measured(monitor::elapsed(restore));
                 }
             }
+            Notice::OfferHttp => self.tabs.offer_http(id),
+            Notice::Blocked => {
+                let count = self.views.get(&id).map(|v| v.shield.count());
+                self.tabs.blocked(id, count.unwrap_or(0));
+            }
             Notice::Progress(value) => self.tabs.progress(id, value),
             Notice::Open(url, background) if selected => {
                 self.tabs.open_web(url, background);
                 self.sync(!background);
+                return;
+            }
+            Notice::Fullscreen(on) => self.tabs.set_fullscreen(id, on),
+            Notice::Context(context) if selected => {
+                self.window.open_page_menu(&context.menu);
+                self.context = self.views.get(&id).map(|v| (v.key, context));
                 return;
             }
             Notice::Failed(url, reason) => self.tabs.failed(id, url, reason),
@@ -249,6 +343,7 @@ impl Application {
 
     fn command(&mut self, command: Command) {
         let effect = self.tabs.dispatch(command);
+        self.protect();
         let active = self.tabs.active();
         let view = self.views.get(&active);
         let mut focus = false;
@@ -258,8 +353,17 @@ impl Application {
             Effect::ShowMenu => Some(Window::open_menu),
             _ => None,
         };
+        if matches!(effect, Effect::FocusAddress | Effect::LeaveFullscreen)
+            && let Some(view) = view
+        {
+            view.leave_fullscreen();
+        }
         match effect {
-            Effect::None | Effect::FocusAddress | Effect::FocusFind | Effect::ShowMenu => {}
+            Effect::None
+            | Effect::LeaveFullscreen
+            | Effect::FocusAddress
+            | Effect::FocusFind
+            | Effect::ShowMenu => {}
             Effect::FocusContent => focus = true,
             Effect::Find {
                 text,
@@ -330,6 +434,25 @@ impl Application {
                     self.tabs.set_status("The private window could not open.");
                 }
             }
+            Effect::ImportBookmarks => files::import(self.window.hwnd(), self.bus.clone()),
+            Effect::ExportBookmarks => {
+                let list = self.tabs.snapshot().bookmarks.clone();
+                files::export(self.window.hwnd(), self.bus.clone(), list);
+            }
+            Effect::Show(panel) => {
+                self.sync(false);
+                self.window.show_panel(panel);
+                return;
+            }
+            Effect::ClearSite(url) if self.clearing.is_none() => {
+                let host = self.any_host();
+                self.clearing = Some(Clearing::new(vec![Part::Cookies, Part::SiteData], false));
+                erase::cookies_of(&self.bus, url.host());
+                let site = origin(url.as_str()).map(str::to_owned);
+                erase::site_data(&self.bus, host, site.as_slice());
+            }
+            Effect::ClearSite(_) => {}
+            Effect::Clear { what, origins } => self.clear(what, &origins),
             Effect::Close(id) => {
                 if let Some(view) = self.views.get_mut(&id) {
                     view.request_close(Closing::Remove);
@@ -358,7 +481,21 @@ impl Application {
                     view.request_close(Closing::Discard);
                 }
             }
+            Effect::ToggleTools => {
+                if let Some(view) = view {
+                    view.toggle_tools();
+                }
+            }
+            Effect::InPage(action) => focus = self.act_on_page(action),
+            Effect::Download(id, action) => self.act_on_download(id, action),
+            Effect::ClearDownloads => {
+                self.downloads.clear();
+                self.show_downloads();
+            }
             Effect::CloseWindow => {
+                if !self.may_abandon_downloads() {
+                    return;
+                }
                 self.shutdown = true;
                 self.close_next();
                 return;
@@ -381,7 +518,7 @@ impl Application {
             self.window.hwnd(),
             self.bus.clone(),
             self.window.content_bounds(),
-            url,
+            url.as_str(),
             restore,
         ) {
             self.views.insert(id, view);
@@ -394,6 +531,85 @@ impl Application {
         }
     }
 
+    fn clear(&mut self, what: ClearData, origins: &[String]) {
+        if self.clearing.is_some() {
+            self.tabs
+                .set_status("Ferrum is still clearing. Try again in a moment.");
+            return;
+        }
+        let mut parts = Vec::new();
+        for (on, part) in [
+            (what.history, Part::History),
+            (what.cookies, Part::Cookies),
+            (what.cookies, Part::SiteData),
+            (what.cache, Part::Cache),
+        ] {
+            if on {
+                parts.push(part);
+            }
+        }
+        let kept = self.writer.is_some();
+        let marked = !kept || erase::schedule(&self.root, what.history, what.cookies).is_ok();
+        self.clearing = Some(Clearing::new(parts, what.cookies && kept));
+        self.tabs.set_status("Clearing browsing data…");
+        if what.history {
+            self.clear_history(marked);
+        }
+        if what.cookies {
+            erase::cookies(&self.bus);
+            let host = (!origins.is_empty()).then(|| self.any_host()).flatten();
+            erase::site_data(&self.bus, host, origins);
+        }
+        if what.cache {
+            erase::cache(&self.bus);
+        }
+    }
+
+    fn clear_history(&mut self, marked: bool) {
+        let bus = self.bus.clone();
+        let answer = move |success| {
+            bus.send(Event::Cleared(Report {
+                part: Part::History,
+                success,
+                count: 0,
+            }));
+        };
+        let Some(writer) = &self.writer else {
+            return answer(true);
+        };
+        let failed = answer.clone();
+        let saved = self.tabs.take_save().is_some_and(|data| {
+            writer
+                .save_then(data, move |ok| answer(ok && marked))
+                .is_ok()
+        });
+        if !saved {
+            failed(false);
+        }
+    }
+
+    /// A page to reach the storage of Chromium. All pages of a window share it.
+    fn any_host(&mut self) -> Option<cef::BrowserHost> {
+        let live = self.views.values().filter(|v| v.closing.is_none());
+        if let Some(host) = live.filter_map(WebView::host).next() {
+            return Some(host);
+        }
+        if self.views.contains_key(&CLEANER) {
+            return None;
+        }
+        self.generation += 1;
+        let key = Key {
+            id: CLEANER,
+            generation: self.generation,
+        };
+        let bounds = Default::default();
+        let window = self.window.hwnd();
+        let view = WebView::create(key, window, self.bus.clone(), bounds, "about:blank", false)?;
+        let host = view.host();
+        self.views.insert(CLEANER, view);
+        host
+    }
+
     fn place_views(&mut self) {
         let active = self.tabs.active();
         let bounds = self.window.content_bounds();
@@ -401,8 +617,18 @@ impl Application {
             if let Some(tab) = self.tabs.tab(*id) {
                 view.position(bounds, *id == active && tab.page == Page::Web, tab.muted);
                 view.show_find(tab.find.is_some());
+                if *id != active {
+                    view.leave_fullscreen();
+                }
             }
         }
+    }
+
+    /// Hands the privacy settings to Chromium. Only changes reach it.
+    fn protect(&mut self) {
+        let view = self.tabs.snapshot();
+        shield::set_rules(view.settings.block_trackers, self.tabs.unprotected());
+        self.prefs.apply(&view.settings, &view.dns_template);
     }
 
     fn sync(&mut self, focus: bool) {
@@ -427,6 +653,9 @@ impl Application {
         }
         if let Some(monitor) = &mut self.monitor {
             monitor.visibility(page == Some(Page::Performance));
+        }
+        if page == Some(Page::Downloads) && self.downloads.see() {
+            self.show_downloads();
         }
         self.window.update(self.tabs.snapshot());
         self.place_views();
@@ -461,6 +690,9 @@ impl Application {
         if self.views.values().any(|v| v.closing.is_some()) {
             return;
         }
+        if self.views.is_empty() && !self.close_retired() {
+            return;
+        }
         // Prefer recoverable pages. If another page vetoes shutdown, unrepeatable
         // requests still have the best chance to retain their live documents.
         if let Some(view) = self
@@ -471,7 +703,17 @@ impl Application {
             view.request_close(Closing::Shutdown);
             return;
         }
+        // Chromium must not shut down while a window of it is open.
+        if !tools::close_all() {
+            return;
+        }
         self.exited = true;
+        let last = self.tabs.snapshot().settings.clear_on_exit;
+        self.last.set(last);
+        if last.history {
+            self.tabs.dispatch(Command::ClearHistory);
+        }
+        self.downloads.clean_up();
         self.save();
         self.monitor.take();
         if let Some(mut writer) = self.writer.take()
@@ -489,5 +731,181 @@ impl Application {
         }
         self.window.destroy();
         cef::quit_message_loop();
+    }
+}
+
+impl Application {
+    /// Carries out a choice from the menu of a page, unless that page is gone. Returns
+    /// whether another page gets the keyboard.
+    fn act_on_page(&mut self, action: PageAction) -> bool {
+        let active = self.tabs.active();
+        let Some((key, context)) = self.context.take() else {
+            return false;
+        };
+        let Some(view) = self.views.get(&active).filter(|v| v.key == key) else {
+            return false;
+        };
+        let (url, background) = match context.act(action) {
+            Wish::Nothing => return false,
+            Wish::Copy(text) => {
+                self.window.copy(&text);
+                return false;
+            }
+            Wish::Inspect(at) => {
+                view.inspect(Some(at));
+                return false;
+            }
+            Wish::Save(url) => {
+                view.download(url.as_str());
+                return false;
+            }
+            Wish::Open { url, background } => (url, background),
+            Wish::Search(text) => {
+                let view = self.tabs.snapshot();
+                let (engine, own) = (view.settings.search, &view.search_template);
+                let Some(url) = bangs::search(engine, own, &text) else {
+                    return false;
+                };
+                (url, false)
+            }
+        };
+        self.tabs.open_web(url, background);
+        !background
+    }
+}
+
+/// Downloads outlive the tab that started them.
+impl Application {
+    fn transfer(&mut self, transfer: Transfer) {
+        let begun = match &transfer {
+            Transfer::Begin { key, .. } => Some(*key),
+            _ => None,
+        };
+        let ask = self.tabs.snapshot().settings.ask_download;
+        let ask = self.downloads.handle(transfer, ask);
+        self.show_downloads();
+        if self.shutdown {
+            // A page can still refuse to close, so the list stays correct.
+            return;
+        }
+        self.follow(ask);
+        // An address that turned out to be a file leaves no empty tab behind.
+        if let Some(key) = begun
+            && self.tabs.is_blank(key.id)
+            && let Some(view) = self.views.get_mut(&key.id)
+            && view.key == key
+        {
+            view.request_close(Closing::Remove);
+        }
+        for view in &mut self.retired {
+            if !self.downloads.is_running_from(view.key) {
+                view.request_close(Closing::Remove);
+            }
+        }
+        self.sync(false);
+    }
+
+    fn show_downloads(&mut self) {
+        let downloads = &self.downloads;
+        self.tabs
+            .set_downloads(downloads.list(), |id| downloads.running_from(id));
+    }
+
+    fn follow(&mut self, ask: Ask) {
+        match ask {
+            Ask::Nothing => {}
+            Ask::Status(text) => self.tabs.set_status(text),
+            Ask::Fetch(url) => {
+                let any = self.views.get(&self.tabs.active());
+                match any.or_else(|| self.views.values().next()) {
+                    Some(view) => view.download(url.as_str()),
+                    // Without a page a new tab makes the request. It closes when the
+                    // download begins.
+                    None => {
+                        self.tabs.open_web(url, false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn act_on_download(&mut self, id: DownloadId, action: DownloadAction) {
+        let (views, retired) = (&self.views, &self.retired);
+        let alive = |key| views.values().chain(retired).any(|v| v.key == key);
+        let ask = self.downloads.act(id, action, alive);
+        self.show_downloads();
+        self.follow(ask);
+        for view in &mut self.retired {
+            if !self.downloads.is_running_from(view.key) {
+                view.request_close(Closing::Remove);
+            }
+        }
+    }
+
+    /// Takes a closing browser out of its tab if it still has downloads.
+    fn retire(&mut self, id: TabId) -> bool {
+        let running = self
+            .views
+            .get(&id)
+            .is_some_and(|v| self.downloads.is_running_from(v.key));
+        if !running {
+            return false;
+        }
+        let Some(mut view) = self.views.remove(&id) else {
+            return false;
+        };
+        let selected = id == self.tabs.active();
+        match view.closing {
+            Some(Closing::Discard) => self.tabs.discard_confirmed(id),
+            _ => self.tabs.close_confirmed(id),
+        }
+        view.retire();
+        self.retired.push(view);
+        self.sync(selected);
+        true
+    }
+
+    fn retired_notice(&mut self, key: Key, notice: Notice) {
+        match notice {
+            Notice::ReadyToClose => {
+                if let Some(view) = self.retired.iter_mut().find(|v| v.key == key) {
+                    view.tear_down();
+                }
+            }
+            Notice::Closed => {
+                self.retired.retain(|v| v.key != key);
+                if self.shutdown {
+                    self.close_next();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// True when no browser of a closed tab is left.
+    fn close_retired(&mut self) -> bool {
+        self.downloads.abandon();
+        for view in &mut self.retired {
+            view.request_close(Closing::Shutdown);
+        }
+        self.retired.is_empty()
+    }
+
+    fn may_abandon_downloads(&mut self) -> bool {
+        if !self.downloads.is_unfinished() {
+            return true;
+        }
+        // SAFETY: Modal confirmation on the UI thread with a live owner and fixed text.
+        let choice = unsafe {
+            MessageBoxW(
+                self.window.hwnd() as _,
+                w!(
+                    "Close Ferrum and cancel downloads?\n\nSome downloads still run or wait for your decision. Their files will be deleted."
+                ),
+                w!("Ferrum"),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            )
+        };
+        choice == IDYES
     }
 }

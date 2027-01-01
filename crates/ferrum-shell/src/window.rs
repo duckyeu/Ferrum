@@ -1,7 +1,8 @@
 //! The browser window as the host sees it.
 use crate::app::{Msg, Shell};
+use crate::form::Subject;
 use crate::theme::System;
-use ferrum_contract::{Bounds, CommandSink, Snapshot};
+use ferrum_contract::{Bounds, CommandSink, PageMenu, Panel, Snapshot};
 use ferrum_ui::geom::size;
 use ferrum_ui::win::{self, Appearance, Options, w};
 use std::io;
@@ -50,6 +51,7 @@ impl Window {
             app.show(view, cx);
             (app.title(), appearance(app))
         });
+        self.0.set_fullscreen(view.fills_screen());
         self.0.set_title(&title);
         self.0.set_appearance(look);
     }
@@ -64,6 +66,24 @@ impl Window {
 
     pub fn open_menu(&mut self) {
         self.0.with(|_, cx| cx.send(Msg::AppMenu));
+    }
+
+    pub fn show_panel(&mut self, panel: Panel) {
+        self.0.with(|_, cx| match panel {
+            Panel::TabSearch => cx.send(Msg::TabSearch),
+            Panel::ClearData => cx.send(Msg::Form(Subject::ClearData)),
+        });
+    }
+
+    pub fn open_page_menu(&mut self, page: &PageMenu) {
+        self.0.with(|app, cx| {
+            let menu = app.page_menu(page);
+            app.open_menu_from_page(menu, page.keyboard, cx);
+        });
+    }
+
+    pub fn copy(&self, text: &str) {
+        self.0.copy(text);
     }
 
     /// Gives the keyboard to a page of our own.

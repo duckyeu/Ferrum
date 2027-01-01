@@ -4,11 +4,20 @@
 mod application;
 mod bootstrap;
 mod client;
+mod clock;
+mod context;
+mod downloads;
+mod erase;
 mod events;
+mod files;
+mod folders;
 mod icons;
 mod launch;
 mod monitor;
+mod prefs;
 mod probe;
+mod shield;
+mod tools;
 mod web;
 
 use cef::*;
@@ -16,6 +25,30 @@ use std::ffi::c_void;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+
+/// Says why the profile cannot be used. Nothing was changed.
+fn refuse(error: &std::io::Error) -> i32 {
+    use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
+    let message = match error.kind() {
+        std::io::ErrorKind::WouldBlock => {
+            w!("This profile is already open. Switch to its window or choose another profile.")
+        }
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::Unsupported => {
+            w!("Ferrum could not read this profile. The original data was left intact.")
+        }
+        _ => w!("Could not open the Ferrum profile. Check permissions and available space."),
+    };
+    // SAFETY: Browser process only. No user-controlled text reaches this dialog.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message,
+            w!("Ferrum"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+    4
+}
 
 /// # Safety
 /// Called only by the matching CEF bootstrap with its process-lifetime pointers.
@@ -43,34 +76,25 @@ pub unsafe extern "C" fn RunWinMain(
     if code >= 0 {
         return code;
     }
-    let launch = match launch::Launch::from_process() {
+    let mut launch = match launch::Launch::from_process() {
         Ok(launch) => launch,
         Err(error) => {
-            use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
-            let message = match error.kind() {
-                std::io::ErrorKind::InvalidInput => return 9,
-                std::io::ErrorKind::WouldBlock => w!(
-                    "This profile is already open. Switch to its window or choose another profile."
-                ),
-                std::io::ErrorKind::InvalidData | std::io::ErrorKind::Unsupported => {
-                    w!("Ferrum could not read this profile. The original data was left intact.")
-                }
-                _ => {
-                    w!("Could not open the Ferrum profile. Check permissions and available space.")
-                }
-            };
-            // SAFETY: Browser process only. No user-controlled text reaches this dialog.
-            unsafe {
-                MessageBoxW(
-                    std::ptr::null_mut(),
-                    message,
-                    w!("Ferrum"),
-                    MB_OK | MB_ICONERROR,
-                );
+            if error.kind() == std::io::ErrorKind::InvalidInput {
+                return 9;
             }
-            return 4;
+            return refuse(&error);
         }
     };
+    let clear = launch.tabs.snapshot().settings.clear_on_exit;
+    let root = launch.root.clone();
+    if launch.profile.is_some() {
+        // The last session may have ended before it could do this.
+        if erase::finish(&root, clear).is_err() {
+            launch
+                .tabs
+                .set_status("Ferrum could not clear all browsing data of the last session.");
+        }
+    }
     let settings = Settings {
         command_line_args_disabled: 1,
         root_cache_path: CefString::from(launch.root.to_string_lossy().as_ref()),
@@ -79,18 +103,51 @@ pub unsafe extern "C" fn RunWinMain(
         log_severity: LogSeverity::DISABLE,
         ..Default::default()
     };
-    let mut app = bootstrap::Policies::new(launch.tabs.snapshot().settings.hardware_acceleration);
+    let mut app = {
+        let settings = launch.tabs.snapshot().settings;
+        bootstrap::Policies::new(settings.hardware_acceleration, settings.privacy_signal)
+    };
     if initialize(Some(&args), Some(&settings), Some(&mut app), sandbox) == 0 {
         return 3;
     }
+    if !prefs::start() {
+        shutdown();
+        return 7;
+    }
+    launch.tabs.set_clock(clock::local);
+    if let Some(profile) = &mut launch.profile {
+        match profile.history() {
+            Ok(_) if clear.history => {
+                launch.tabs.dispatch(ferrum_contract::Command::ClearHistory);
+            }
+            Ok(history) => launch.tabs.set_history(history),
+            Err(error) => {
+                shutdown();
+                return refuse(&error);
+            }
+        }
+    }
+    let kept = launch.profile.is_some();
+    let mut clear = clear;
     let outcome = if launch.probe {
         probe::run()
-    } else if application::run(start, launch.tabs, launch.profile, launch.address).is_ok() {
+    } else if let Ok(last) = application::run(
+        start,
+        launch.tabs,
+        launch.profile,
+        launch.address,
+        root.clone(),
+    ) {
+        clear = last;
         0
     } else {
         6
     };
     shutdown();
+    if kept {
+        // What fails now is tried again at the next start.
+        let _ = erase::finish(&root, clear);
+    }
     if let Some(root) = launch.ephemeral
         && root.close().is_err()
     {

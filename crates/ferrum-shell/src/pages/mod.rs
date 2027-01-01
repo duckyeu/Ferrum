@@ -1,6 +1,8 @@
 //! Ferrum's own pages. They are drawn by the shell, so there is no privileged HTML and
 //! nothing a web page could reach.
+mod downloads;
 mod error;
+mod history;
 mod library;
 mod newtab;
 mod performance;
@@ -25,7 +27,9 @@ impl Shell {
             Page::Web => {}
             Page::NewTab => self.new_tab_page(ui),
             Page::Settings => self.settings_page(ui),
-            Page::History | Page::Bookmarks => self.library_page(ui),
+            Page::History => self.history_page(ui),
+            Page::Bookmarks => self.library_page(ui),
+            Page::Downloads => self.downloads_page(ui),
             Page::Performance => self.performance_page(ui),
             Page::Error => self.error_page(ui),
         }

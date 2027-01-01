@@ -98,6 +98,7 @@ impl Shell {
                 if title_bar && self.view.private {
                     self.private_badge(ui);
                 }
+                self.downloads_button(ui);
                 if title_bar && !left {
                     self.sidebar_toggle(ui);
                 }
@@ -216,6 +217,7 @@ impl Shell {
                 if large || tab.page != Page::Web || (focused && self.address.changed) {
                     return;
                 }
+                self.shield(ui, &tab, height - 6.0);
                 if tab.zoom_percent != 100 && tab.zoom_percent != 0 {
                     let id = Id::new("zoom");
                     ui.row()

@@ -1,20 +1,28 @@
 //! Browser-owned tab metadata survives the lifetime of a Chromium browser.
 //! There is one selected tab. A pinned prefix is preserved across every edit.
 use crate::{
-    navigation::{Destination, WebUrl, clean_title, internal_page, internal_url, resolve},
-    profile::{
-        MAX_BOOKMARKS, MAX_HISTORY, MAX_TABS, MAX_TRAIL, ProfileData, SavedTab, validated_settings,
+    bangs,
+    bookmarks::{self, MAX_BOOKMARKS},
+    groups, history,
+    navigation::{
+        Destination, WebUrl, bare_host, clean_title, host, internal_page, internal_url, origin,
+        resolve,
     },
+    privacy::{dns_server, downgrade, upgrade},
+    profile::{MAX_TABS, MAX_TRAIL, MAX_UNPROTECTED, ProfileData, SavedTab, validated_settings},
+    sites::{MAX_PINS, sites},
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Command, FindState, Icon, Layout, Lifecycle, Link, Page, Security, Settings, Snapshot, Tab,
-    TabId,
+    Bookmark, ClearData, ClosedTab, Command, DAY, Download, DownloadAction, DownloadId, FindState,
+    Group, History, Icon, Layout, Lifecycle, Link, Page, PageAction, PageVisit, Panel,
+    SearchEngine, SecureDns, Security, Settings, Snapshot, Tab, TabId,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 const CLOSED_LIMIT: usize = 25;
+const MAX_ORIGINS: usize = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Direction {
@@ -47,7 +55,23 @@ pub enum Effect {
     NewPrivateWindow,
     Close(TabId),
     ConfirmDiscard(TabId),
+    Download(DownloadId, DownloadAction),
+    ClearDownloads,
+    InPage(PageAction),
+    /// The page in front gives the screen back.
+    LeaveFullscreen,
+    ToggleTools,
     CloseWindow,
+    ImportBookmarks,
+    ExportBookmarks,
+    Show(Panel),
+    /// What the model itself keeps is already gone. The engine keeps the rest, and only
+    /// clears what sites store for origins that are named.
+    Clear {
+        what: ClearData,
+        origins: Vec<String>,
+    },
+    ClearSite(WebUrl),
 }
 
 #[derive(Clone, Copy)]
@@ -179,6 +203,7 @@ fn native(id: TabId, page: Page) -> Tab {
     let title = match page {
         Page::Settings => "Settings",
         Page::Bookmarks => "Bookmarks",
+        Page::Downloads => "Downloads",
         Page::History => "History",
         Page::Performance => "Performance",
         _ => "New tab",
@@ -193,13 +218,36 @@ fn native(id: TabId, page: Page) -> Tab {
     }
 }
 
+fn typed_scheme(input: &str, scheme: &str) -> bool {
+    input
+        .trim_start()
+        .get(..scheme.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+}
+
+fn is_unprotected(list: &HashSet<String>, url: &str) -> bool {
+    host(url).is_some_and(|host| list.contains(bare_host(host)))
+}
+
 pub struct Tabs {
     view: Snapshot,
     next_id: u64,
     trails: HashMap<TabId, Trail>,
-    closed: VecDeque<SavedTab>,
+    closed: VecDeque<(u64, SavedTab)>,
+    next_closed: u64,
+    /// The last tab opened behind the selected one. The next one follows it.
+    last_child: Option<TabId>,
+    pins: Vec<Link>,
     initial_acceleration: bool,
     dirty: bool,
+    /// Seconds since 1970 on the local clock.
+    clock: fn() -> i64,
+    initial_signal: bool,
+    /// Addresses we made secure, until something loads.
+    upgraded: HashMap<TabId, String>,
+    /// Hosts that may be used without encryption until the browser ends.
+    plain: HashSet<String>,
+    unprotected: Arc<HashSet<String>>,
 }
 
 impl Tabs {
@@ -209,24 +257,49 @@ impl Tabs {
                 profile,
                 private,
                 settings: validated_settings(data.settings),
-                bookmarks: if private { vec![] } else { data.bookmarks }.into(),
-                history: if private { vec![] } else { data.history }.into(),
+                bookmarks: if private {
+                    Default::default()
+                } else {
+                    data.bookmarks
+                },
+                history: if private {
+                    Default::default()
+                } else {
+                    data.history
+                },
+                dns_template: data.dns_template.into(),
+                search_template: data.search_template.into(),
+                today: history::utc_clock().div_euclid(DAY),
                 ..Default::default()
             },
             next_id: 1,
             trails: HashMap::new(),
             closed: VecDeque::new(),
+            next_closed: 1,
+            last_child: None,
+            pins: if private { Vec::new() } else { data.pins },
             initial_acceleration: data.settings.hardware_acceleration,
             dirty: false,
+            clock: history::utc_clock,
+            initial_signal: data.settings.privacy_signal,
+            upgraded: HashMap::new(),
+            plain: HashSet::new(),
+            unprotected: Arc::new(if private {
+                HashSet::new()
+            } else {
+                data.unprotected.into_iter().collect()
+            }),
         };
         let mut selected = None;
         if !private && tabs.view.settings.restore_session {
+            tabs.view.groups = data.groups.into();
             for (index, item) in data.tabs.into_iter().take(MAX_TABS).enumerate() {
                 let id = tabs.insert(item);
                 if index == data.active {
                     selected = Some(id);
                 }
             }
+            groups::repair(&mut tabs.view);
         }
         if tabs.view.tabs.is_empty() {
             tabs.insert(SavedTab::default());
@@ -235,6 +308,26 @@ impl Tabs {
         tabs.select(active);
         tabs.dirty = false;
         tabs
+    }
+
+    /// The host knows the time zone.
+    pub fn set_clock(&mut self, clock: fn() -> i64) {
+        self.clock = clock;
+        self.now();
+    }
+
+    /// The history is read while the engine starts.
+    pub fn set_history(&mut self, history: History) {
+        if !self.view.private {
+            self.view.history = history;
+            self.refresh_sites();
+        }
+    }
+
+    fn now(&mut self) -> i64 {
+        let now = (self.clock)();
+        self.view.today = now.div_euclid(DAY);
+        now
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -253,11 +346,40 @@ impl Tabs {
         &mut self.view.metrics
     }
 
+    pub fn set_downloads(&mut self, list: Arc<[Download]>, running: impl Fn(TabId) -> u32) {
+        self.view.downloads = list;
+        for tab in &mut self.view.tabs {
+            tab.transfers = running(tab.id);
+        }
+    }
+
+    /// The tab never showed a page, for example because its address was a download.
+    pub fn is_blank(&self, id: TabId) -> bool {
+        self.tab(id).is_some_and(|t| t.page == Page::Web)
+            && self
+                .trails
+                .get(&id)
+                .is_some_and(|t| t.document.is_none() && t.back.is_empty() && t.forward.is_empty())
+    }
+
     fn index(&self, id: TabId) -> Option<usize> {
         self.view.tabs.iter().position(|t| t.id == id)
     }
 
+    /// Tabs outside of collapsed groups. The selected one is always among them.
+    fn shown(&self) -> Vec<TabId> {
+        let tabs = self.view.tabs.iter();
+        tabs.filter(|t| !groups::hidden(&self.view, t))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// Adds a tab at the end.
     fn insert(&mut self, item: SavedTab) -> TabId {
+        self.insert_at(item, usize::MAX)
+    }
+
+    fn insert_at(&mut self, item: SavedTab, index: usize) -> TabId {
         let id = TabId(self.next_id);
         self.next_id += 1;
         let mut tab = if let Some(url) = WebUrl::parse(&item.url) {
@@ -292,14 +414,34 @@ impl Tabs {
             local
         };
         tab.pinned = item.pinned;
+        tab.group = item.group;
         tab.muted = item.muted;
+        let pinned = self.view.tabs.partition_point(|t| t.pinned);
         let index = if tab.pinned {
-            self.view.tabs.partition_point(|t| t.pinned)
+            pinned
         } else {
-            self.view.tabs.len()
+            index.clamp(pinned, self.view.tabs.len())
         };
         self.view.tabs.insert(index, tab);
         self.dirty = true;
+        id
+    }
+
+    /// A tab next to another one belongs to its group, unless it comes back to its own.
+    fn insert_next(&mut self, mut item: SavedTab, index: usize) -> TabId {
+        let own = item.group.take();
+        let own = own.filter(|id| self.view.groups.iter().any(|g| g.id == *id));
+        let before = index.checked_sub(1).and_then(|i| self.view.tabs.get(i));
+        let beside = before.and_then(|t| t.group);
+        let id = self.insert_at(item, index);
+        if let Some(i) = self.index(id)
+            && !self.view.tabs[i].pinned
+        {
+            self.view.tabs[i].group = beside;
+            if own.is_some() {
+                groups::assign(&mut self.view, id, own);
+            }
+        }
         id
     }
 
@@ -307,6 +449,7 @@ impl Tabs {
         let mut saved = SavedTab {
             pinned: tab.pinned,
             muted: tab.muted,
+            group: tab.group,
             ..Default::default()
         };
         if let Some(url) = internal_url(tab.page) {
@@ -334,9 +477,15 @@ impl Tabs {
         }
         let mut data = ProfileData::default();
         data.settings = self.view.settings;
-        data.history = self.view.history.to_vec();
-        data.bookmarks = self.view.bookmarks.to_vec();
+        data.history = self.view.history.clone();
+        data.bookmarks = self.view.bookmarks.clone();
+        data.search_template = self.view.search_template.to_string();
+        data.pins = self.pins.clone();
+        data.dns_template = self.view.dns_template.to_string();
+        data.unprotected = self.unprotected.iter().cloned().collect();
+        data.unprotected.sort_unstable();
         if data.settings.restore_session {
+            data.groups = self.view.groups.to_vec();
             for tab in &self.view.tabs {
                 if tab.id == self.active() {
                     data.active = data.tabs.len();
@@ -351,6 +500,7 @@ impl Tabs {
     fn select(&mut self, id: TabId) {
         let Some(index) = self.index(id) else { return };
         self.view.hovered_url = None;
+        self.last_child = None;
         if let Some(previous) = self.index(self.view.active) {
             let old = &mut self.view.tabs[previous];
             if old.lifecycle == Lifecycle::Active {
@@ -358,12 +508,67 @@ impl Tabs {
             }
         }
         self.view.active = id;
+        if groups::hidden(&self.view, &self.view.tabs[index])
+            && let Some(group) = self.view.tabs[index].group
+        {
+            groups::edit(&mut self.view, group, |g| g.collapsed = false);
+        }
         let tab = &mut self.view.tabs[index];
         tab.lifecycle = match tab.lifecycle {
             Lifecycle::Discarded | Lifecycle::Restoring => Lifecycle::Restoring,
             _ => Lifecycle::Active,
         };
         self.dirty = true;
+        self.refresh_sites();
+    }
+
+    /// Counting a long history takes a moment, so it only happens when it is shown.
+    fn refresh_sites(&mut self) {
+        let shown = self.view.selected().is_some_and(|t| t.page == Page::NewTab);
+        if shown && !self.view.private {
+            self.view.sites = sites(
+                &self.pins,
+                &self.view.history,
+                &self.view.bookmarks,
+                self.view.today,
+            )
+            .into();
+        }
+    }
+
+    fn pin_site(&mut self, old: Option<String>, site: Link) {
+        let Some(url) = WebUrl::parse(&site.url).map(WebUrl::into_string) else {
+            self.set_status("A shortcut needs a web address.");
+            return;
+        };
+        let pin = Link {
+            title: clean_title(&site.title),
+            url,
+        };
+        let at = |url: &str| self.pins.iter().position(|p| p.url == url);
+        let place = old.as_deref().and_then(at);
+        if at(&pin.url).is_some_and(|i| Some(i) != place) {
+            self.set_status("There is already a shortcut to this address.");
+            return;
+        }
+        match place {
+            Some(i) => self.pins[i] = pin,
+            None if self.pins.len() == MAX_PINS => {
+                self.set_status("Shortcut limit reached. Remove one to add another.");
+                return;
+            }
+            None => self.pins.push(pin),
+        }
+        self.dirty = true;
+        self.refresh_sites();
+    }
+
+    /// Next to the selected tab, or behind those that were opened from it.
+    fn next_place(&self) -> usize {
+        self.last_child
+            .and_then(|id| self.index(id))
+            .or_else(|| self.index(self.active()))
+            .map_or(usize::MAX, |i| i + 1)
     }
 
     fn add(&mut self, item: SavedTab) -> Effect {
@@ -371,14 +576,10 @@ impl Tabs {
             self.set_status("Tab limit reached. Close a tab to open another.");
             return Effect::None;
         }
-        let id = self.insert(item);
+        let next = self.index(self.active()).map_or(usize::MAX, |i| i + 1);
+        let id = self.insert_next(item, next);
         self.select(id);
-        if self
-            .view
-            .tabs
-            .last()
-            .is_some_and(|t| t.id == id && t.page == Page::NewTab)
-        {
+        if self.tab(id).is_some_and(|t| t.page == Page::NewTab) {
             Effect::FocusAddress
         } else {
             Effect::FocusContent
@@ -400,6 +601,7 @@ impl Tabs {
             let tab = &mut self.view.tabs[index];
             let mut replacement = native(tab.id, page);
             replacement.pinned = tab.pinned;
+            replacement.group = tab.group;
             *tab = replacement;
             self.dirty = true;
         } else {
@@ -419,7 +621,8 @@ impl Tabs {
         if background {
             if self.view.tabs.len() < MAX_TABS {
                 // A link opened in the background is lazy until selected.
-                self.insert(item);
+                let id = self.insert_next(item, self.next_place());
+                self.last_child = Some(id);
             }
             Effect::None
         } else {
@@ -428,9 +631,12 @@ impl Tabs {
     }
 
     fn submit(&mut self, input: &str) -> Effect {
-        match resolve(input, self.view.settings.search) {
+        let template = self.view.search_template.clone();
+        match resolve(input, self.view.settings.search, &template) {
             Some(Destination::Native(page)) => self.open_native(page),
             Some(Destination::Web(url)) => {
+                let typed = url;
+                let url = self.secure(input, &typed).unwrap_or(typed);
                 let Some(i) = self.index(self.active()) else {
                     return Effect::None;
                 };
@@ -448,6 +654,12 @@ impl Tabs {
                 tab.progress = 0.0;
                 tab.error = None;
                 self.dirty = true;
+                tab.offer_http = false;
+                if url.as_str().starts_with("https://") && !typed_scheme(input, "https://") {
+                    self.upgraded.insert(self.view.active, url.as_str().into());
+                } else {
+                    self.upgraded.remove(&self.view.active);
+                }
                 Effect::Navigate(url)
             }
             None => {
@@ -456,6 +668,72 @@ impl Tabs {
                 );
                 Effect::FocusAddress
             }
+        }
+    }
+
+    /// The address to open instead of one without encryption.
+    fn secure(&self, input: &str, url: &WebUrl) -> Option<WebUrl> {
+        if !self.view.settings.https_first {
+            return None;
+        }
+        if self.plain.contains(url.host()) {
+            return (!typed_scheme(input, "https://")).then(|| downgrade(url))?;
+        }
+        upgrade(url)
+    }
+
+    /// The upgraded page failed in a way that an unencrypted one might not.
+    pub fn offer_http(&mut self, id: TabId) {
+        if let Some(index) = self.index(id) {
+            let tab = &mut self.view.tabs[index];
+            tab.offer_http = tab.page == Page::Error && self.upgraded.get(&id) == Some(&tab.url);
+        }
+    }
+
+    fn use_http(&mut self) -> Effect {
+        let tab = self.view.selected().filter(|t| t.offer_http);
+        let Some(url) = tab.and_then(|t| downgrade(&WebUrl::parse(&t.url)?)) else {
+            return Effect::None;
+        };
+        self.plain.insert(url.host().into());
+        self.submit(url.as_str())
+    }
+
+    fn toggle_protection(&mut self) -> Effect {
+        let page = self.view.selected().filter(|t| t.page == Page::Web);
+        let Some(host) = page.and_then(|t| host(&t.url)).map(bare_host) else {
+            return Effect::None;
+        };
+        let host = host.to_owned();
+        let list = Arc::make_mut(&mut self.unprotected);
+        if !list.remove(&host) {
+            if list.len() == MAX_UNPROTECTED {
+                self.set_status("Too many sites are without protection already.");
+                return Effect::None;
+            }
+            list.insert(host);
+        }
+        self.mark_protection();
+        self.dirty = true;
+        Effect::Reload {
+            ignore_cache: false,
+        }
+    }
+
+    fn mark_protection(&mut self) {
+        for tab in &mut self.view.tabs {
+            tab.unprotected = is_unprotected(&self.unprotected, &tab.url);
+        }
+    }
+
+    /// Hosts without protection.
+    pub fn unprotected(&self) -> &Arc<HashSet<String>> {
+        &self.unprotected
+    }
+
+    pub fn blocked(&mut self, id: TabId, count: u32) {
+        if let Some(index) = self.index(id) {
+            self.view.tabs[index].blocked = count;
         }
     }
 
@@ -473,7 +751,32 @@ impl Tabs {
         } else {
             to.clamp(boundary, self.view.tabs.len())
         };
+        tab.group = if tab.pinned {
+            None
+        } else {
+            groups::landing(self.view.tabs.iter(), target, tab.group)
+        };
         self.view.tabs.insert(target, tab);
+        groups::repair(&mut self.view);
+        self.dirty = true;
+    }
+
+    fn edit_group(&mut self, to: Group) {
+        let inside = |t: &Tab| t.group == Some(to.id);
+        if to.collapsed && self.view.selected().is_some_and(inside) {
+            let index = self.view.tabs.iter().position(inside).unwrap_or(0);
+            let Some(next) = groups::nearest(&self.view, index, Some(to.id)) else {
+                self.set_status("There is no other tab to show.");
+                return;
+            };
+            self.select(next);
+        }
+        groups::edit(&mut self.view, to.id, |group| {
+            *group = Group {
+                name: groups::clean_name(&to.name),
+                ..to
+            };
+        });
         self.dirty = true;
     }
 
@@ -484,17 +787,50 @@ impl Tabs {
             if self.closed.len() == CLOSED_LIMIT {
                 self.closed.pop_front();
             }
-            self.closed.push_back(saved);
+            self.closed.push_back((self.next_closed, saved));
+            self.next_closed += 1;
         }
-        self.view.can_reopen = !self.closed.is_empty();
+        self.closed_changed();
         self.trails.remove(&id);
+        self.upgraded.remove(&id);
         if self.view.tabs.is_empty() {
             self.insert(SavedTab::default());
         }
         if self.view.active == id {
-            self.select(self.view.tabs[index.min(self.view.tabs.len() - 1)].id);
+            let next = groups::nearest(&self.view, index, None);
+            self.select(next.unwrap_or(self.view.tabs[0].id));
         }
+        groups::repair(&mut self.view);
         self.dirty = true;
+    }
+
+    fn closed_changed(&mut self) {
+        self.view.can_reopen = !self.closed.is_empty();
+        self.view.closed = self
+            .closed
+            .iter()
+            .rev()
+            .map(|(id, tab)| ClosedTab {
+                id: *id,
+                title: if tab.title.is_empty() {
+                    internal_page(&tab.url)
+                        .map_or(String::new(), |page| native(TabId(0), page).title)
+                } else {
+                    tab.title.clone()
+                },
+                url: tab.url.clone(),
+            })
+            .collect();
+    }
+
+    fn reopen(&mut self, index: Option<usize>) -> Effect {
+        if self.view.tabs.len() < MAX_TABS
+            && let Some((_, item)) = index.and_then(|i| self.closed.remove(i))
+        {
+            self.closed_changed();
+            return self.add(item);
+        }
+        Effect::None
     }
 
     pub fn can_discard(&self, id: TabId) -> bool {
@@ -532,6 +868,7 @@ impl Tabs {
         *tab = Tab {
             id,
             pinned: tab.pinned,
+            group: tab.group,
             lifecycle: if id == self.view.active {
                 Lifecycle::Active
             } else {
@@ -562,6 +899,7 @@ impl Tabs {
             return;
         }
         tab.find = None;
+        tab.fullscreen = false;
         tab.lifecycle = if id == self.view.active {
             Lifecycle::Restoring
         } else {
@@ -580,7 +918,11 @@ impl Tabs {
 
     fn set_settings(&mut self, settings: Settings) {
         self.view.settings = validated_settings(settings);
-        self.view.restart_required = self.initial_acceleration != settings.hardware_acceleration;
+        if settings.search == SearchEngine::Custom && self.view.search_template.is_empty() {
+            self.view.settings.search = SearchEngine::default();
+        }
+        self.view.restart_required = self.initial_acceleration != settings.hardware_acceleration
+            || self.initial_signal != settings.privacy_signal;
         self.dirty = true;
     }
 
@@ -601,20 +943,104 @@ impl Tabs {
             } else {
                 bookmarks.insert(
                     0,
-                    Link {
+                    Bookmark {
                         url: tab.url.clone(),
                         title: tab.title.clone(),
+                        folder: String::new(),
                     },
                 );
             }
         } else {
             return;
         }
-        self.view.bookmarks = bookmarks.into();
+        self.set_bookmarks(bookmarks);
+    }
+
+    fn set_bookmarks(&mut self, list: Vec<Bookmark>) {
+        self.view.bookmarks = list.into();
+        let marked: HashSet<&str> = self.view.bookmarks.iter().map(|b| &*b.url).collect();
         for tab in &mut self.view.tabs {
-            tab.bookmarked = self.view.bookmarks.iter().any(|b| b.url == tab.url);
+            tab.bookmarked = marked.contains(tab.url.as_str());
         }
         self.dirty = true;
+    }
+
+    fn edit_bookmark(&mut self, url: &str, to: Bookmark) {
+        let mut list = self.view.bookmarks.to_vec();
+        let Some(index) = list.iter().position(|b| b.url == url) else {
+            return;
+        };
+        let Some(to) = bookmarks::sanitize([to]).pop() else {
+            self.set_status("A bookmark needs a web address.");
+            return;
+        };
+        if to.url != url && list.iter().any(|b| b.url == to.url) {
+            self.set_status("Another bookmark already has this address.");
+            return;
+        }
+        list[index] = to;
+        self.set_bookmarks(list);
+    }
+
+    /// Adds the bookmarks of a file and says what happened to all of them.
+    pub fn import_bookmarks(&mut self, import: bookmarks::Import) {
+        let total = import.bookmarks.len();
+        let room = MAX_BOOKMARKS - self.view.bookmarks.len();
+        let (list, added) = bookmarks::merge(&self.view.bookmarks, import.bookmarks);
+        let mut text = match (added, total) {
+            (0, 0) => "This file has no bookmarks.".into(),
+            (0, _) if room > 0 => "All of these bookmarks are already here.".into(),
+            (1, _) => "Imported 1 bookmark.".to_owned(),
+            _ => format!("Imported {added} bookmarks."),
+        };
+        if added == room && added < total {
+            text += " The bookmark limit is reached.";
+        }
+        if import.skipped > 0 {
+            text += &format!(" Skipped {} without a web address.", import.skipped);
+        }
+        if added > 0 {
+            self.set_bookmarks(list);
+        }
+        self.set_status(text);
+    }
+
+    fn forget(&mut self, gone: impl Fn(&PageVisit) -> bool) {
+        self.view.history = history::without(&self.view.history, gone);
+        self.dirty = true;
+    }
+
+    fn clear(&mut self, what: ClearData) -> Effect {
+        if !what.any() {
+            return Effect::None;
+        }
+        let origins = if what.cookies {
+            self.origins()
+        } else {
+            Vec::new()
+        };
+        if what.history {
+            self.view.history = Default::default();
+            self.closed.clear();
+            self.closed_changed();
+            self.refresh_sites();
+            self.dirty = true;
+        }
+        Effect::Clear { what, origins }
+    }
+
+    /// Of open tabs and of the history, newest first.
+    fn origins(&self) -> Vec<String> {
+        let tabs = self.view.tabs.iter().filter(|t| t.page == Page::Web);
+        let visits = self.view.history.iter().map(|v| &*v.url);
+        let mut seen = HashSet::new();
+        tabs.map(|t| t.url.as_str())
+            .chain(visits)
+            .filter_map(origin)
+            .filter(|o| seen.insert(o.to_owned()))
+            .take(MAX_ORIGINS)
+            .map(str::to_owned)
+            .collect()
     }
 
     fn travel(&mut self, direction: Direction) -> Effect {
@@ -643,21 +1069,24 @@ impl Tabs {
             self.view.status = None;
         }
         let active = self.active();
+        self.now();
         match command {
             Submit(text) => return self.submit(&text),
             NewTab => return self.add(SavedTab::default()),
             Open(page) => return self.open_native(page),
             Select(id) => { self.select(id); return Effect::FocusContent; }
             Cycle(step) => {
-                let len = self.view.tabs.len() as i64;
-                let index = (self.index(active).unwrap_or(0) as i64 + i64::from(step)).rem_euclid(len);
-                self.select(self.view.tabs[index as usize].id);
+                let shown = self.shown();
+                let index = shown.iter().position(|id| *id == active).unwrap_or(0) as i64;
+                let index = (index + i64::from(step)).rem_euclid(shown.len() as i64);
+                self.select(shown[index as usize]);
                 return Effect::FocusContent;
             }
             SelectIndex(index) => {
-                let idx = if index == usize::MAX { self.view.tabs.len() - 1 } else { index };
-                if let Some(tab) = self.view.tabs.get(idx) {
-                    self.select(tab.id);
+                let shown = self.shown();
+                let idx = if index == usize::MAX { shown.len() - 1 } else { index };
+                if let Some(id) = shown.get(idx) {
+                    self.select(*id);
                     return Effect::FocusContent;
                 }
             }
@@ -667,10 +1096,50 @@ impl Tabs {
             Discard(id) if self.can_discard(id) => return Effect::ConfirmDiscard(id),
             Discard(_) => self.set_status("Only loaded, unpinned background pages with a recoverable address can be discarded."),
             Reopen => {
-                if self.view.tabs.len() < MAX_TABS && let Some(item) = self.closed.pop_back() {
-                    self.view.can_reopen = !self.closed.is_empty();
-                    return self.add(item);
+                return self.reopen(self.closed.len().checked_sub(1));
+            }
+            ReopenClosed(id) => {
+                return self.reopen(self.closed.iter().position(|c| c.0 == id));
+            }
+            SetSearch(template) => {
+                if let Some(template) = bangs::custom(&template) {
+                    self.view.search_template = template.into();
+                    let mut settings = self.view.settings;
+                    settings.search = SearchEngine::Custom;
+                    self.set_settings(settings);
+                } else {
+                    self.set_status("A search address needs %s behind the name of the server.");
                 }
+            }
+            NewGroup { tab, name, color } => {
+                if !groups::create(&mut self.view, tab, &name, color) {
+                    self.set_status("There are too many groups already.");
+                }
+                self.dirty = true;
+            }
+            SetGroup(tab, group) => {
+                groups::assign(&mut self.view, tab, group);
+                // The selected tab is always visible.
+                self.select(active);
+                return Effect::None;
+            }
+            EditGroup(group) => self.edit_group(group),
+            MoveGroup { id, forward } => {
+                groups::shift(&mut self.view, id, forward);
+                self.dirty = true;
+            }
+            Ungroup(id) => {
+                for tab in &mut self.view.tabs {
+                    tab.group = tab.group.filter(|g| *g != id);
+                }
+                groups::repair(&mut self.view);
+                self.dirty = true;
+            }
+            PinSite { old, site } => self.pin_site(old, site),
+            UnpinSite(url) => {
+                self.pins.retain(|p| p.url != url);
+                self.dirty = true;
+                self.refresh_sites();
             }
             Duplicate(id) => {
                 if let Some(mut item) = self.tab(id).and_then(|t| self.saved(t)) {
@@ -696,7 +1165,22 @@ impl Tabs {
             Back => return self.travel(Direction::Back),
             Forward => return self.travel(Direction::Forward),
             FocusContent => return Effect::FocusContent,
-            FocusAddress => return Effect::FocusAddress,
+            FocusAddress => {
+                // The field is part of the bars, which are hidden.
+                let full = self.tab(active).is_some_and(|t| t.fullscreen);
+                self.view.fullscreen &= self.tab(active).is_some_and(|t| t.page == Page::NewTab);
+                if full {
+                    self.set_fullscreen(active, false);
+                }
+                return Effect::FocusAddress;
+            }
+            ToggleTools => return Effect::ToggleTools,
+            ToggleFullscreen => {
+                if self.tab(active).is_some_and(|t| t.fullscreen) {
+                    return Effect::LeaveFullscreen;
+                }
+                self.view.fullscreen ^= true;
+            }
             ShowMenu => return Effect::ShowMenu,
             ShowFind | FindNext { .. } | StopFind | Find { .. } => {
                 let Some(i) = self.index(active) else { return Effect::None };
@@ -740,13 +1224,38 @@ impl Tabs {
             NewPrivateWindow => return Effect::NewPrivateWindow,
             ToggleBookmark => self.bookmark(None),
             RemoveBookmark(url) => self.bookmark(Some(url)),
-            ClearHistory => {
-                self.view.history = Default::default();
-                self.closed.clear();
-                self.view.can_reopen = false;
-                self.dirty = true;
+            ClearHistory => return self.clear(ClearData { history: true, ..Default::default() }),
+            Clear(what) => return self.clear(what),
+            UseHttp => return self.use_http(),
+            ToggleProtection => return self.toggle_protection(),
+            SetDns(server) => {
+                if let Some(server) = dns_server(&server) {
+                    self.view.dns_template = server.into();
+                    let mut settings = self.view.settings;
+                    settings.secure_dns = SecureDns::Custom;
+                    self.set_settings(settings);
+                } else {
+                    self.set_status("Enter an encrypted address of a DNS server.");
+                }
             }
+            ClearSite => {
+                let page = self.tab(active).filter(|t| t.page == Page::Web);
+                if let Some(url) = page.and_then(|t| WebUrl::parse(&t.url)) {
+                    return Effect::ClearSite(url);
+                }
+            }
+            Show(panel) => return Effect::Show(panel),
+            Download(id, action) => return Effect::Download(id, action),
+            ClearDownloads => return Effect::ClearDownloads,
+            InPage(action) => return Effect::InPage(action),
             LayoutChanged => {}
+            RemoveVisit { url, day } => {
+                self.forget(|v| v.day() == day && *v.url == *url);
+            }
+            EditBookmark { url, to } => self.edit_bookmark(&url, to),
+            ImportBookmarks => return Effect::ImportBookmarks,
+            ExportBookmarks => return Effect::ExportBookmarks,
+            RemoveDay(day) => self.forget(|v| v.day() == day),
         }
         Effect::None
     }
@@ -781,6 +1290,9 @@ impl Tabs {
             tab.title = url.as_str().chars().take(128).collect();
         }
         tab.url = url.into_string();
+        tab.offer_http = false;
+        tab.unprotected = is_unprotected(&self.unprotected, &tab.url);
+        self.upgraded.remove(&id);
         tab.security = if tab.url.starts_with("https://") {
             Security::Https
         } else {
@@ -802,11 +1314,9 @@ impl Tabs {
         }
         tab.title = title;
         if !tab.loading
-            && let Some(link) = self.view.history.iter().position(|l| l.url == tab.url)
+            && let Some(list) = history::retitle(&self.view.history, &tab.url, &tab.title)
         {
-            std::sync::Arc::make_mut(&mut self.view.history)[link]
-                .title
-                .clone_from(&tab.title);
+            self.view.history = list;
         }
         self.dirty = true;
     }
@@ -849,20 +1359,9 @@ impl Tabs {
         trail.recoverable &= visit.safe_get;
         self.dirty = true;
         if !self.view.private && trail.recoverable {
-            let mut links = Vec::with_capacity((self.view.history.len() + 1).min(MAX_HISTORY));
-            links.push(Link {
-                title: tab.title.clone(),
-                url: tab.url.clone(),
-            });
-            links.extend(
-                self.view
-                    .history
-                    .iter()
-                    .filter(|l| l.url != tab.url)
-                    .take(MAX_HISTORY - 1)
-                    .cloned(),
-            );
-            self.view.history = links.into();
+            let (url, title) = (tab.url.clone(), tab.title.clone());
+            let now = self.now();
+            self.view.history = history::record(&self.view.history, &url, &title, now);
         }
         true
     }
@@ -872,6 +1371,13 @@ impl Tabs {
             && value.is_finite()
         {
             self.view.tabs[index].progress = value.clamp(0.0, 1.0) as f32;
+        }
+    }
+
+    pub fn set_fullscreen(&mut self, id: TabId, on: bool) {
+        if let Some(index) = self.index(id) {
+            let tab = &mut self.view.tabs[index];
+            tab.fullscreen = on && tab.page == Page::Web;
         }
     }
 
@@ -943,6 +1449,7 @@ impl Tabs {
         // Never reuse the previous tab URL as a fallback for an unsafe failure.
         tab.url = retry.map(WebUrl::into_string).unwrap_or_default();
         tab.page = Page::Error;
+        tab.fullscreen = false;
         tab.find = None;
         tab.favicon = None;
         if self.view.active == id {
@@ -950,6 +1457,7 @@ impl Tabs {
         }
         tab.title = "Page unavailable".into();
         tab.error = Some(message.into());
+        tab.offer_http = false;
         tab.security = Security::Failed;
         tab.loading = false;
         tab.lifecycle = if self.view.active == id {

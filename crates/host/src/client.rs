@@ -1,5 +1,7 @@
-//! CEF callback adapters. No CEF reference crosses the event queue.
+//! CEF callback adapters. The only CEF references that cross the event queue are
+//! answers, which stay on the UI thread.
 use crate::events::{Event, Events, Key, Notice};
+use crate::shield::{self, Filter, Shield};
 use cef::*;
 use ferrum_contract::{Command, shortcut};
 use ferrum_core::find::FindRequests;
@@ -21,10 +23,19 @@ pub struct Target {
     pub find_requests: Arc<Mutex<FindRequests>>,
     pub icon_requested: Arc<AtomicU64>,
     pub navigations: Arc<Mutex<Navigations>>,
+    /// Addresses of downloads that answered a form.
+    pub forms: Arc<Mutex<Vec<String>>>,
+    /// The tab is gone. Only its downloads keep the browser alive, on an empty page.
+    pub retired: Arc<AtomicBool>,
+    /// The next page menu was asked for with a key.
+    pub menu_key: Arc<AtomicBool>,
+    /// The page fills the screen, and Escape ends that before the page can see the key.
+    pub fullscreen: Arc<AtomicBool>,
+    pub shield: Arc<Shield>,
 }
 
 impl Target {
-    fn send(&self, notice: Notice) {
+    pub fn send(&self, notice: Notice) {
         self.bus.send(Event::Engine(self.key, notice));
     }
 
@@ -91,11 +102,15 @@ wrap_client! {
         fn find_handler(&self) -> Option<FindHandler> { Some(Find::new(self.target.clone())) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(Loading::new(self.target.clone())) }
         fn keyboard_handler(&self) -> Option<KeyboardHandler> { Some(Keyboard::new(self.target.clone())) }
-        fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.target.clone())) }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            let filter = Filter::new(self.target.clone());
+            Some(Requests::new(self.target.clone(), filter))
+        }
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(Permissions::new(self.target.clone())) }
         fn focus_handler(&self) -> Option<FocusHandler> { Some(Focus::new(self.target.clone())) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(Dialogs::new(self.target.clone())) }
-        fn download_handler(&self) -> Option<DownloadHandler> { Some(Downloads::new(self.target.clone())) }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(crate::context::Handler::new(self.target.clone())) }
+        fn download_handler(&self) -> Option<DownloadHandler> { Some(crate::downloads::Handler::new(self.target.clone())) }
     }
 }
 
@@ -132,6 +147,7 @@ wrap_display_handler! {
         fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if let Some(frame) = frame.filter(|f| f.is_main() != 0)
                 && let Some(url) = url.and_then(|url| WebUrl::parse(&url.to_string())) {
+                self.target.shield.arrive(url.as_str());
                 let entry = current_entry(browser.as_deref());
                 let key = CefString::from(&frame.identifier()).to_string();
                 let visit = self.target.visits().commit(key, url, entry);
@@ -152,6 +168,10 @@ wrap_display_handler! {
             if let (Some(browser), Some(icons)) = (browser, icons) {
                 crate::icons::request(&self.target, browser, icons);
             }
+        }
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
+            self.target.fullscreen.store(fullscreen != 0, Ordering::Release);
+            self.target.send(Notice::Fullscreen(fullscreen != 0));
         }
         fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
             self.target.send(Notice::Progress(progress));
@@ -213,6 +233,10 @@ wrap_load_handler! {
                     let decision = self.target.visits().failure(url.as_ref());
                     if let Failure::Show { retry } = decision {
                         self.target.send(Notice::Failed(retry, describe_failure(code)));
+                        // Without a name or a connection nothing would change.
+                        if !matches!(code, Errorcode::NAME_NOT_RESOLVED | Errorcode::INTERNET_DISCONNECTED) {
+                            self.target.send(Notice::OfferHttp);
+                        }
                     }
                 }
             }
@@ -221,13 +245,22 @@ wrap_load_handler! {
 }
 
 wrap_request_handler! {
-    struct Requests { target: Target }
+    struct Requests { target: Target, filter: ResourceRequestHandler }
     impl RequestHandler {
+        fn resource_request_handler(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            _request: Option<&mut Request>, navigation: i32, _download: i32, _initiator: Option<&CefString>,
+            _disable: Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            shield::watches(frame, navigation).then(|| self.filter.clone())
+        }
+
         fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>,
             _user_gesture: i32, _is_redirect: i32) -> i32 {
             let (Some(frame), Some(request)) = (frame, request) else { return 1 };
             let raw = CefString::from(&request.url()).to_string();
             let main = frame.is_main() != 0;
+            if main && self.target.retired.load(Ordering::Acquire) {
+                return i32::from(raw != "about:blank");
+            }
             if !main && (matches!(raw.as_str(), "about:blank" | "about:srcdoc")
                 || raw.starts_with("blob:") || raw.starts_with("data:")) {
                 return 0;
@@ -238,6 +271,7 @@ wrap_request_handler! {
             };
             if main {
                 let get = CefString::from(&request.method()).to_string() == "GET" && request.post_data().is_none();
+                self.target.shield.begin(url.as_str());
                 self.target.visits().begin(url, get);
             }
             0
@@ -318,15 +352,22 @@ wrap_find_handler! {
 wrap_keyboard_handler! {
     struct Keyboard { target: Target }
     impl KeyboardHandler {
-        fn on_pre_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>,
+        fn on_pre_key_event(&self, browser: Option<&mut Browser>, event: Option<&KeyEvent>,
             _os: Option<&mut cef::sys::MSG>, _is_shortcut: Option<&mut i32>) -> i32 {
             use cef::sys::cef_event_flags_t as Flag;
             let Some(event) = event else { return 0 };
             if event.type_ != KeyEventType::RAWKEYDOWN { return 0; }
+            if event.windows_key_code == 0x1b && self.target.fullscreen.load(Ordering::Acquire) {
+                if let Some(host) = browser.and_then(|b| b.host()) { host.exit_fullscreen(1); }
+                return 1;
+            }
             if event.windows_key_code == 0x1b && self.target.find_visible.load(Ordering::Acquire) {
                 self.target.send(Notice::Command(Command::StopFind));
                 return 1;
             }
+            let key = event.windows_key_code;
+            let shift = event.modifiers & Flag::EVENTFLAG_SHIFT_DOWN.0 as u32 != 0;
+            self.target.menu_key.store(key == 0x5d || (key == 0x79 && shift), Ordering::Release);
             let has = |flag: Flag| event.modifiers & flag.0 as u32 != 0;
             if let Some(cmd) = shortcut(event.windows_key_code as u32, has(Flag::EVENTFLAG_CONTROL_DOWN),
                 has(Flag::EVENTFLAG_SHIFT_DOWN), has(Flag::EVENTFLAG_ALT_DOWN)) {
@@ -353,23 +394,6 @@ wrap_jsdialog_handler! {
             if choice != IDYES { self.target.send(Notice::CloseCancelled); }
             answer.cont(i32::from(choice == IDYES), None);
             1
-        }
-    }
-}
-
-// Until download prompts and provenance tracking are implemented, never allow a
-// renderer to initiate an unreviewed write to a user-selected filesystem path.
-wrap_download_handler! {
-    struct Downloads { target: Target }
-    impl DownloadHandler {
-        fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> i32 {
-            self.target.send(Notice::Status("This build does not save downloads."));
-            0
-        }
-        fn on_before_download(&self, _browser: Option<&mut Browser>, _item: Option<&mut DownloadItem>,
-            _name: Option<&CefString>, _callback: Option<&mut BeforeDownloadCallback>) -> i32 {
-            self.target.send(Notice::Status("This build does not save downloads."));
-            0
         }
     }
 }

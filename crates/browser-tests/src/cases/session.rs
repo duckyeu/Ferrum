@@ -1,6 +1,6 @@
 //! Tab layouts, what a profile keeps, and what must not be kept.
 use crate::Test;
-use crate::browser::{Browser, CTRL_SHIFT, Mouse, wait};
+use crate::browser::{Browser, CTRL, CTRL_SHIFT, Mouse, wait};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[track_caller]
@@ -22,7 +22,7 @@ pub fn layouts(test: &Test) {
     // The page is a card with a gap of 6 beside and below it.
     let [x, top, wide, _] = b.page_area().expect("no page is visible");
     assert!(near(x, 6.0) && top < 90.0, "the page starts at {x}, {top}");
-    b.key(VK_A, CTRL_SHIFT);
+    b.key(VK_OEM_COMMA, CTRL_SHIFT);
     wait_page_area(&b, "room for a sidebar", |a| {
         near(a[0], 232.0) && near(a[2], wide - 226.0) && a[1] < top
     });
@@ -47,9 +47,9 @@ pub fn layouts(test: &Test) {
         near(a[0], 6.0) && near(a[2], wide - 226.0)
     });
     test.picture(&b, "right");
-    b.key(VK_A, CTRL_SHIFT);
+    b.key(VK_OEM_COMMA, CTRL_SHIFT);
     wait_page_area(&b, "tabs at the top", |a| near(a[2], wide));
-    b.key(VK_A, CTRL_SHIFT);
+    b.key(VK_OEM_COMMA, CTRL_SHIFT);
     wait_page_area(&b, "tabs at the side", |a| near(a[0], 232.0));
     b.stop();
     let state = test.state("test").expect("no saved state");
@@ -116,6 +116,9 @@ pub fn settings(test: &Test) {
     );
     b.open("ferrum://bookmarks", "Bookmarks");
     b.open("ferrum://history", "History");
+    wait("the saved visit", || {
+        test.visited("test") == [test.site.url("/one")]
+    });
     wait("the visited page in the history", || {
         b.elements()
             .iter()
@@ -123,10 +126,7 @@ pub fn settings(test: &Test) {
     });
     b.click_named("Clear history…");
     b.click_named("Clear");
-    wait("an empty history", || {
-        test.state("test")
-            .is_some_and(|s| s["history"].as_array().is_some_and(Vec::is_empty))
-    });
+    wait("an empty history", || test.visited("test").is_empty());
     b.stop();
 }
 
@@ -162,4 +162,46 @@ pub fn storage(test: &Test) {
         .filter(|name| name.to_string_lossy().starts_with("ferrum-private-"))
         .collect();
     assert!(left.is_empty(), "a private window left {left:?}");
+}
+
+/// Groups are made from the menu of a tab, hide their tabs and survive a restart.
+pub fn groups(test: &Test) {
+    let b = test.browser(&["--profile", "test"]);
+    b.open(&test.site.url("/one"), "First rendered");
+    for (path, title) in [("/two", "Second rendered"), ("/words", "Words")] {
+        b.key(VK_T, CTRL);
+        b.wait_page("New tab");
+        b.open(&test.site.url(path), title);
+    }
+    b.click_tab("First rendered", Mouse::Right);
+    b.click_named("Add to new group…");
+    b.write("form.name", "Work");
+    b.click_named("Green");
+    test.picture(&b, "form");
+    b.click_named("Save");
+    b.need_named("Group Work, 1 tab");
+    b.click_tab("Second rendered", Mouse::Right);
+    b.click_named("Add to “Work”");
+    b.need_named("Group Work, 2 tabs");
+    test.picture(&b, "open");
+    b.click("tab-group");
+    b.wait_tabs(1);
+    test.picture(&b, "hidden");
+    b.key(VK_TAB, CTRL);
+    b.wait_page("Words");
+    b.stop();
+
+    let b = test.browser(&["--profile", "test"]);
+    b.wait_page("Words");
+    b.need_named("Group Work, 2 tabs");
+    b.wait_tabs(1);
+    b.key(VK_OEM_COMMA, CTRL_SHIFT);
+    b.need_named("Collapse sidebar");
+    test.picture(&b, "sidebar hidden");
+    b.click("tab-group");
+    b.wait_tabs(3);
+    b.click_tab("Second rendered", Mouse::Left);
+    b.wait_page("Second rendered");
+    test.picture(&b, "sidebar");
+    b.stop();
 }

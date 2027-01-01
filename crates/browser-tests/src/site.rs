@@ -8,6 +8,9 @@ use std::time::Duration;
 /// Blue, green and red of the background of every page.
 pub const BACKGROUND: [u8; 3] = [0x58, 0x46, 0x12];
 
+/// Bytes of a file under `/file/`, unless it is a slow one.
+pub const FILE_SIZE: usize = 100_000;
+
 type Counts = Arc<Mutex<HashMap<String, usize>>>;
 
 pub struct Site {
@@ -35,6 +38,11 @@ impl Site {
         format!("{}{path}", self.origin)
     }
 
+    /// From now on `broken` files arrive whole.
+    pub fn mend(&self) {
+        self.counts.lock().unwrap().insert("mended".into(), 1);
+    }
+
     /// Requests for a path, or for a method and a path such as `POST /form`.
     pub fn count(&self, request: &str) -> usize {
         *self.counts.lock().unwrap().get(request).unwrap_or(&0)
@@ -54,25 +62,52 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
         return Ok(());
     };
     let mut length = 0;
+    let mut start = 0;
+    let mut signal = false;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? <= 2 {
             break;
         }
         if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("range")
+        {
+            let from = value.trim().strip_prefix("bytes=");
+            start = from
+                .and_then(|v| v.split('-').next()?.parse().ok())
+                .unwrap_or(0);
+        }
+        if let Some((name, value)) = header.split_once(':')
             && name.eq_ignore_ascii_case("content-length")
         {
             length = value.trim().parse::<u64>().unwrap_or(0).min(1024);
         }
+        signal |= header.to_ascii_lowercase().trim_end() == "sec-gpc: 1";
     }
     std::io::copy(&mut reader.by_ref().take(length), &mut std::io::sink())?;
     let nth = {
         let mut counts = counts.lock().unwrap();
         *counts.entry(format!("{method} {path}")).or_default() += 1;
+        if signal {
+            *counts.entry(format!("signal {path}")).or_default() += 1;
+        }
         let n = counts.entry(path.to_owned()).or_default();
         *n += 1;
         *n
     };
+    if let Some(name) = path.strip_prefix("/file/") {
+        let mended = counts.lock().unwrap().contains_key("mended");
+        return file(&mut stream, name, start, nth, mended);
+    }
+    if path == "/picture.png" {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\n\
+             Content-Length: {}\r\n\r\n",
+            PICTURE.len()
+        )?;
+        return stream.write_all(PICTURE);
+    }
     match path {
         // No answer at all is a real failure of a form that was sent.
         "/lost" if method == "POST" => return Ok(()),
@@ -97,6 +132,53 @@ fn serve(stream: TcpStream, counts: &Counts, origin: &str) -> Result<()> {
         body.len()
     )
 }
+
+/// Files to download. `slow` ones arrive in small pieces, `cut` ones lose their
+/// connection in the middle of the first answer and `broken` ones until they are mended.
+fn file(stream: &mut TcpStream, name: &str, start: usize, nth: usize, mended: bool) -> Result<()> {
+    let (slow, cut) = (name.starts_with("slow"), name.starts_with("cut"));
+    let total: usize = if slow { 8_000_000 } else { FILE_SIZE };
+    let data: Vec<u8> = (start..total).map(|i| (i % 251) as u8).collect();
+    let status = if start > 0 {
+        "206 Partial Content"
+    } else {
+        "200 OK"
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\
+         Content-Disposition: attachment; filename*=UTF-8''{name}\r\nAccept-Ranges: bytes\r\n\
+         ETag: \"one\"\r\nLast-Modified: Thu, 01 Jan 2026 00:00:00 GMT\r\n\
+         Content-Length: {}\r\n",
+        data.len()
+    )?;
+    if start > 0 {
+        let last = total - 1;
+        write!(stream, "Content-Range: bytes {start}-{last}/{total}\r\n")?;
+    }
+    stream.write_all(b"\r\n")?;
+    if name.starts_with("broken") && !mended {
+        return stream.write_all(&data[..1000.min(data.len())]);
+    }
+    if cut && nth == 1 {
+        return stream.write_all(&data[..total / 2]);
+    }
+    if slow {
+        for piece in data.chunks(40_000) {
+            stream.write_all(piece)?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        return Ok(());
+    }
+    stream.write_all(&data)
+}
+
+/// One pixel.
+const PICTURE: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 16, 114, 139, 248, 15, 0, 2,
+    206, 1, 176, 176, 204, 26, 231, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
 
 const COVER: &str = "position:fixed;inset:0;width:100%;height:100%";
 
@@ -129,8 +211,75 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
                 + &ready("Page with a link")
         }
         "/popup" => button("Open", "window.open('/two')") + &ready("Opener"),
+        "/places" => {
+            "<style>*{margin:0}img{display:block;width:400px;height:200px}\
+             textarea{position:fixed;left:0;top:300px;width:400px;height:100px}</style>\
+             <a href='/two'><img src='/picture.png'></a><textarea></textarea>\
+             <script>const f=document.querySelector('textarea');\
+             f.oninput=()=>{document.title=('Field '+f.value).trim()};\
+             f.onselect=()=>{document.title='Selected '+f.value.slice(f.selectionStart,\
+             f.selectionEnd)}</script>"
+                .to_owned()
+                + &ready("Places")
+        }
+        "/video" => {
+            button(
+                "Fill the screen",
+                "document.documentElement.requestFullscreen()",
+            ) + "<script>document.onfullscreenchange=()=>{document.title=document.fullscreenElement?\
+                   'Full':'Small'}</script>"
+                + &ready("Page with a video")
+        }
+        "/export" => {
+            button(
+                "Export",
+                "const a=document.createElement('a');a.href=window.URL.createObjectURL(new \
+                 Blob(['made by the page']));a.download='export.txt';a.click();\
+                 document.title='Exported'",
+            ) + &ready("Page with an export")
+        }
+        "/files" => {
+            format!("<a style='{COVER}' target=_blank href='/file/linked.txt'>A file</a>")
+                + &ready("Page with a file")
+        }
         "/storage" => "<script>document.title=localStorage.test||'Isolated storage';\
                        localStorage.test='Saved storage'</script>"
+            .into(),
+        // Everything a page can store. Chromium cannot create the cache below a very long
+        // path, as the folders of the tests sometimes are. The name is what a search in the profile looks for.
+        "/store" => "<script>(async()=>{document.cookie='jar=ferrumcrumb;max-age=9000';\
+             localStorage.jar='ferrumcrumb';\
+             try{let c=await caches.open('ferrumcrumb');\
+             await c.put('/x',new Response('ferrumcrumb'))}catch{}\
+             let o=indexedDB.open('ferrumcrumb');\
+             o.onupgradeneeded=()=>o.result.createObjectStore('ferrumcrumb').put('ferrumcrumb',1);\
+             o.onsuccess=()=>{o.result.close();document.title='Stored'}})().catch(e=>document.title=''+e)</script>"
+            .into(),
+        "/look" => "<script>(async()=>{let n=[];if(document.cookie)n.push('cookie');\
+             if(localStorage.jar)n.push('local');if((await indexedDB.databases()).length)n.push('database');\
+             if((await caches.keys()).length)n.push('cache');\
+             document.title=n.length?'Found '+n.join(' '):'Found nothing'})()</script>"
+            .into(),
+        "/tracked" => "<script>let n=0;const ask=i=>{const p=new Image();p.onerror=()=>{\
+             if(++n==3)document.title='Tracked 3'};\
+             p.src='http://www.google-analytics.com:1/'+i};for(let i=0;i<3;i++)ask(i)</script>"
+            .into(),
+        "/framed" => {
+            let other = origin.replace("127.0.0.1", "localhost");
+            format!(
+                "<script>onmessage=e=>{{document.title='Third '+e.data}}</script>\
+                 <iframe src='{other}/third'></iframe>"
+            )
+        }
+        "/third" => "<script>document.cookie='third=1;SameSite=None;Secure';\
+             parent.postMessage(document.cookie?'kept':'refused','*')</script>"
+            .into(),
+        "/signal" => {
+            "<script>document.title='Signal '+(navigator.globalPrivacyControl||'off')</script>"
+                .into()
+        }
+        _ if path.starts_with("/searched?") => "<script>document.title=\
+             'Searched '+new URLSearchParams(location.search).get('for')</script>"
             .into(),
         "/post" => send_form("/receipt"),
         "/receipt" if method == "POST" => title("Posted"),

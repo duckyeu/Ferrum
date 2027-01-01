@@ -1,7 +1,15 @@
 //! Versioned profile records and a coalescing, single-writer atomic store.
 //! This store never accepts credentials, cookies, POST data, or HTML.
+use crate::bangs;
+use crate::bookmarks;
+use crate::groups::{MAX_GROUPS, clean_name};
+use crate::history::{self, Log};
 use crate::navigation::{WebUrl, clean_title, internal_page};
-use ferrum_contract::{Accent, Link, MemoryProfile, Settings};
+use crate::privacy;
+use crate::sites::MAX_PINS;
+use ferrum_contract::{
+    Accent, Bookmark, Group, GroupId, History, Link, MemoryProfile, SearchEngine, Settings,
+};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -13,9 +21,8 @@ use tempfile::NamedTempFile;
 const VERSION: u32 = 1;
 const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_TABS: usize = 512;
-pub const MAX_BOOKMARKS: usize = 1_000;
-pub const MAX_HISTORY: usize = 500;
 pub const MAX_TRAIL: usize = 24;
+pub const MAX_UNPROTECTED: usize = 1000;
 
 /// A profile name is a single directory component. Windows treats device names,
 /// trailing dots and DOS device extensions specially even under an absolute path.
@@ -64,16 +71,35 @@ pub struct SavedTab {
     /// Recoverable GET navigation only, nearest entry last.
     pub back: Vec<String>,
     pub forward: Vec<String>,
+    #[serde(default)]
+    pub group: Option<GroupId>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProfileData {
     version: u32,
     pub settings: Settings,
-    pub bookmarks: Vec<Link>,
-    pub history: Vec<Link>,
+    #[serde(with = "shared")]
+    pub bookmarks: Arc<[Bookmark]>,
+    /// Older profiles kept their history here. It now has a file of its own.
+    #[serde(rename = "history")]
+    legacy: Vec<Link>,
+    #[serde(skip)]
+    pub history: History,
     pub tabs: Vec<SavedTab>,
     pub active: usize,
+    #[serde(default)]
+    pub dns_template: String,
+    /// Hosts the user turned the protection off for.
+    #[serde(default)]
+    pub unprotected: Vec<String>,
+    #[serde(default)]
+    pub search_template: String,
+    /// Shortcuts on the new tab page.
+    #[serde(default)]
+    pub pins: Vec<Link>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
 }
 
 impl Default for ProfileData {
@@ -81,10 +107,16 @@ impl Default for ProfileData {
         Self {
             version: VERSION,
             settings: Settings::default(),
-            bookmarks: vec![],
-            history: vec![],
+            bookmarks: Arc::default(),
+            legacy: vec![],
+            history: History::default(),
             tabs: vec![],
             active: 0,
+            search_template: String::new(),
+            pins: vec![],
+            groups: vec![],
+            dns_template: String::new(),
+            unprotected: vec![],
         }
     }
 }
@@ -99,16 +131,23 @@ pub fn validated_settings(mut settings: Settings) -> Settings {
     settings
 }
 
-fn sanitize_links(links: &mut Vec<Link>, max: usize) {
-    links.truncate(max);
-    links.retain_mut(|link| {
-        let Some(url) = WebUrl::parse(&link.url) else {
-            return false;
-        };
-        link.url = url.into_string();
-        link.title = clean_title(&link.title);
-        true
-    });
+/// Unchanged lists are shared with the browser instead of copied for every save.
+mod shared {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        list: &Arc<[T]>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        list.as_ref().serialize(to)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Arc<[T]>, D::Error> {
+        Vec::deserialize(from).map(Into::into)
+    }
 }
 
 impl ProfileData {
@@ -121,8 +160,29 @@ impl ProfileData {
             ));
         }
         self.settings = validated_settings(self.settings);
-        sanitize_links(&mut self.bookmarks, MAX_BOOKMARKS);
-        sanitize_links(&mut self.history, MAX_HISTORY);
+        self.bookmarks = bookmarks::sanitize(self.bookmarks.iter().cloned()).into();
+        self.dns_template = privacy::dns_server(&self.dns_template).unwrap_or_default();
+        self.unprotected.truncate(MAX_UNPROTECTED);
+        self.search_template = bangs::custom(&self.search_template).unwrap_or_default();
+        if self.search_template.is_empty() && self.settings.search == SearchEngine::Custom {
+            self.settings.search = SearchEngine::default();
+        }
+        self.groups.truncate(MAX_GROUPS);
+        for group in &mut self.groups {
+            group.name = clean_name(&group.name);
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.groups.retain(|g| seen.insert(g.id));
+        self.pins.truncate(MAX_PINS);
+        self.pins.retain_mut(|pin| {
+            pin.title = clean_title(&pin.title);
+            let url = WebUrl::parse(&pin.url).map(WebUrl::into_string);
+            url.is_some_and(|url| {
+                pin.url = url;
+                true
+            })
+        });
+        self.legacy.truncate(500);
         self.tabs.truncate(MAX_TABS);
         if !self.settings.restore_session {
             self.tabs.clear();
@@ -224,10 +284,9 @@ fn encode_record(mut data: ProfileData, limit: usize) -> io::Result<Vec<u8>> {
         Err(e) if e.io_error_kind() == Some(ErrorKind::FileTooLarge) => {}
         Err(e) => return Err(e.into()),
     }
-    // Keep settings, user bookmarks and all current tab addresses. Add recent
-    // history next, then one level of navigation per tab at a time. Never drop
-    // the nearest Back or Forward entry while preserving a more distant one.
-    let history = std::mem::take(&mut data.history);
+    // Keep settings, user bookmarks and all current tab addresses. Add one level
+    // of navigation per tab at a time. Never drop the nearest Back or Forward
+    // entry while preserving a more distant one.
     let mut trails: Vec<_> = data
         .tabs
         .iter_mut()
@@ -242,17 +301,6 @@ fn encode_record(mut data: ProfileData, limit: usize) -> io::Result<Vec<u8>> {
     serde_json::to_writer(&mut output, &data)?;
     let mut remaining = limit - output.bytes.len();
     let mut scratch = Vec::new();
-    for link in history {
-        if !reserve_item(
-            &link,
-            !data.history.is_empty(),
-            &mut remaining,
-            &mut scratch,
-        )? {
-            break;
-        }
-        data.history.push(link);
-    }
     for _ in 0..MAX_TRAIL {
         for (tab, (back, forward)) in data.tabs.iter_mut().zip(&mut trails) {
             for (dest, source) in [(&mut tab.back, back), (&mut tab.forward, forward)] {
@@ -276,9 +324,12 @@ fn encode_record(mut data: ProfileData, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 fn write_record(file: &Path, data: ProfileData) -> io::Result<()> {
-    let bytes = encode_record(data, MAX_DOCUMENT_BYTES as usize)?;
+    replace_file(file, &encode_record(data, MAX_DOCUMENT_BYTES as usize)?)
+}
+
+pub(crate) fn replace_file(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut temp = NamedTempFile::new_in(file.parent().ok_or(ErrorKind::InvalidInput)?)?;
-    temp.write_all(&bytes)?;
+    temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     // Same-directory replacement keeps an interrupted write from truncating the last record.
     temp.persist(file).map_err(|e| e.error)?;
@@ -287,6 +338,11 @@ fn write_record(file: &Path, data: ProfileData) -> io::Result<()> {
 
 pub struct Profile {
     pub directory: PathBuf,
+    /// Reads the history while the engine starts.
+    reader: Option<JoinHandle<io::Result<Log>>>,
+    log: Option<Log>,
+    /// History that still has to move to its own file.
+    legacy: Vec<Link>,
     _lock: File,
 }
 
@@ -304,19 +360,42 @@ impl Profile {
             .write(true)
             .open(directory.join("profile.lock"))?;
         lock.try_lock().map_err(io::Error::from)?;
-        let data = read_record(&directory.join("state.json"))?;
+        let mut data = read_record(&directory.join("state.json"))?;
+        let legacy = std::mem::take(&mut data.legacy);
+        let folder = directory.clone();
+        let reader = thread::Builder::new()
+            .name("history-reader".into())
+            .spawn(move || Log::open(&folder))?;
         Ok((
             Self {
                 directory,
+                reader: Some(reader),
+                log: None,
+                legacy,
                 _lock: lock,
             },
             data,
         ))
     }
 
+    /// Everything that was visited, once it is read. Comes separately from the rest so
+    /// the window does not wait for a long history.
+    pub fn history(&mut self) -> io::Result<History> {
+        if let Some(reader) = self.reader.take() {
+            let log = reader
+                .join()
+                .map_err(|_| io::Error::other("History reader stopped"))??;
+            self.log = Some(log);
+        }
+        let log = self.log.as_ref().ok_or(ErrorKind::InvalidData)?;
+        Ok(history::adopt(log.history().clone(), &self.legacy))
+    }
+
     /// Keep the lock in the worker until the last accepted snapshot has been written.
-    pub fn writer(self, report_failure: impl Fn() + Send + 'static) -> io::Result<Writer> {
-        let pending = Arc::new(Mutex::new(None));
+    pub fn writer(mut self, report_failure: impl Fn() + Send + 'static) -> io::Result<Writer> {
+        self.history()?;
+        let mut log = self.log.take().ok_or(ErrorKind::InvalidData)?;
+        let pending = Arc::new(Mutex::new(Pending::default()));
         let next = Arc::clone(&pending);
         let (wake, rx) = mpsc::sync_channel::<()>(1);
         let worker = thread::Builder::new()
@@ -325,12 +404,23 @@ impl Profile {
                 let path = self.directory.join("state.json");
                 let mut last_result = Ok(());
                 while rx.recv().is_ok() {
-                    let snapshot = next.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    if let Some(data) = snapshot {
-                        last_result = write_record(&path, data);
+                    let Pending { data, done } =
+                        std::mem::take(&mut *next.lock().unwrap_or_else(|e| e.into_inner()));
+                    if let Some(data) = data {
+                        let history = log.save(&data.history);
+                        // The old copy only goes when the new file is complete.
+                        last_result = if history.is_err() && !self.legacy.is_empty() {
+                            history
+                        } else {
+                            self.legacy.clear();
+                            write_record(&path, data).and(history)
+                        };
                         if last_result.is_err() {
                             report_failure();
                         }
+                    }
+                    for answer in done {
+                        answer(last_result.is_ok());
                     }
                 }
                 drop(self);
@@ -344,18 +434,45 @@ impl Profile {
     }
 }
 
+/// Learns whether a revision reached the disk.
+type Done = Box<dyn FnOnce(bool) + Send>;
+
+#[derive(Default)]
+struct Pending {
+    data: Option<ProfileData>,
+    /// A newer revision replaces the data and still answers for the older ones.
+    done: Vec<Done>,
+}
+
 /// A single pending value bounds memory during rapid interaction. Saving never
 /// waits for filesystem I/O. Shutdown drains the newest accepted revision.
 pub struct Writer {
-    pending: Arc<Mutex<Option<ProfileData>>>,
+    pending: Arc<Mutex<Pending>>,
     wake: Option<mpsc::SyncSender<()>>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl Writer {
     pub fn save(&self, data: ProfileData) -> io::Result<()> {
+        self.accept(data, None)
+    }
+
+    /// Reports from the writing thread when this revision or a newer one is on the disk.
+    pub fn save_then(
+        &self,
+        data: ProfileData,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) -> io::Result<()> {
+        self.accept(data, Some(Box::new(done)))
+    }
+
+    fn accept(&self, data: ProfileData, done: Option<Done>) -> io::Result<()> {
         let wake = self.wake.as_ref().ok_or(ErrorKind::BrokenPipe)?;
-        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(data);
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.data = Some(data);
+            pending.done.extend(done);
+        }
         match wake.try_send(()) {
             Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
             Err(mpsc::TrySendError::Disconnected(())) => Err(ErrorKind::BrokenPipe.into()),
@@ -415,22 +532,47 @@ mod tests {
             .unwrap();
         assert!(Profile::open(root.path(), &name).is_err());
         let other = ProfileName::parse("work").unwrap();
-        let (_profile, blank) = Profile::open(root.path(), &other).unwrap();
-        assert!(blank.history.is_empty());
+        let (mut profile, _) = Profile::open(root.path(), &other).unwrap();
+        assert!(profile.history().unwrap().is_empty());
         for i in 0..50 {
-            record.history.push(Link {
-                title: format!("item {i}"),
-                url: format!("https://example.test/{i}"),
-            });
+            let url = format!("https://example.test/{i}");
+            record.history = history::record(&record.history, &url, &format!("item {i}"), i);
             writer.save(record.clone()).unwrap();
         }
         record.settings.theme = Theme::Dark;
         writer.save(record).unwrap();
         writer.finish().unwrap();
-        let (_, saved) = Profile::open(root.path(), &name).unwrap();
-        assert_eq!(saved.history.len(), 50);
+        let (mut profile, saved) = Profile::open(root.path(), &name).unwrap();
+        let history = profile.history().unwrap();
+        assert_eq!(history.len(), 50);
         assert_eq!(saved.settings.theme, Theme::Dark);
-        assert_eq!(saved.history[49].title, "item 49");
+        assert_eq!(&*history[0].title, "item 49");
+    }
+
+    #[test]
+    fn a_save_is_confirmed_once_it_is_on_the_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let name = ProfileName::default();
+        let (profile, mut record) = Profile::open(root.path(), &name).unwrap();
+        let path = profile.directory.join("history.log");
+        let mut writer = profile.writer(|| ()).unwrap();
+        record.history = history::record(&record.history, "https://gone.test/", "Gone", 1);
+        writer.save(record.clone()).unwrap();
+        record.history = History::default();
+        let (tell, told) = mpsc::channel();
+        writer
+            .save_then(record.clone(), move |ok| {
+                // Nothing was ever written if both revisions became one.
+                let left = fs::read_to_string(path).unwrap_or_default();
+                let left = left.contains("gone.test");
+                tell.send((ok, left)).unwrap();
+            })
+            .unwrap();
+        // A newer revision may replace the one with the question.
+        writer.save(record).unwrap();
+        assert_eq!(told.recv().unwrap(), (true, false));
+        writer.finish().unwrap();
+        assert!(told.recv().is_err());
     }
 
     #[test]
@@ -461,10 +603,12 @@ mod tests {
         let (profile, mut data) = Profile::open(root.path(), &name).unwrap();
         let path = profile.directory.join("state.json");
         data.settings.theme = Theme::Light;
-        data.bookmarks.push(Link {
+        data.bookmarks = [Bookmark {
             title: "Keep me".into(),
             url: "https://book.test/".into(),
-        });
+            folder: "Folder".into(),
+        }]
+        .into();
         let long = "x".repeat(8000);
         data.tabs = (0..100)
             .map(|id| SavedTab {
@@ -500,30 +644,63 @@ mod tests {
     }
 
     #[test]
-    fn budget_uses_encoded_lengths_and_preserves_a_recent_prefix() {
+    fn budget_uses_encoded_lengths_and_preserves_the_nearest_trail() {
         let data = ProfileData {
-            history: (0..30)
-                .map(|i| Link {
-                    title: format!("Quoted \"{i}\" 👋"),
-                    url: format!("https://test.example/{i}"),
-                })
-                .collect(),
+            tabs: vec![SavedTab {
+                title: "Quoted \"x\" 👋".into(),
+                back: (0..20)
+                    .map(|i| format!("https://test.example/{i:02}"))
+                    .collect(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let mut prefix = data.clone();
-        prefix.history.truncate(3);
+        prefix.tabs[0].back.drain(..17);
         let bytes = serde_json::to_vec(&prefix).unwrap();
         assert_eq!(encode_record(data, bytes.len()).unwrap(), bytes);
         assert!(encode_record(prefix, 4).is_err());
     }
 
     #[test]
+    fn the_history_of_an_older_profile_moves_without_loss() {
+        let root = tempfile::tempdir().unwrap();
+        let name = ProfileName::default();
+        let folder = root.path().join("default");
+        fs::create_dir(&folder).unwrap();
+        let old = r#"{"version":1,"settings":{"theme":"Dark"},"bookmarks":[],"history":[
+            {"title":"New","url":"https://new.test/"},{"title":"Old","url":"https://old.test/"},
+            {"title":"Bad","url":"file:///x"}],"tabs":[],"active":0}"#;
+        fs::write(folder.join("state.json"), old).unwrap();
+        for round in 0..3 {
+            let (mut profile, mut data) = Profile::open(root.path(), &name).unwrap();
+            data.history = profile.history().unwrap();
+            let seen: Vec<_> = data.history.iter().map(|v| (&*v.title, v.time)).collect();
+            assert_eq!(seen, [("New", 0), ("Old", 0)], "round {round}");
+            if round == 0 {
+                // Nothing was saved, so the old file is untouched.
+                assert_eq!(fs::read_to_string(folder.join("state.json")).unwrap(), old);
+                continue;
+            }
+            let mut writer = profile.writer(|| panic!("save failed")).unwrap();
+            writer.save(data).unwrap();
+            writer.finish().unwrap();
+        }
+        let state = fs::read_to_string(folder.join("state.json")).unwrap();
+        assert!(!state.contains("new.test") && state.contains("\"history\":[]"));
+    }
+
+    #[test]
     fn stored_data_cannot_request_privileged_or_unsafe_navigation() {
-        let mut data = ProfileData::default();
-        data.bookmarks.push(Link {
-            title: "x".into(),
-            url: "file:///C:/test".into(),
-        });
+        let mut data = ProfileData {
+            bookmarks: [Bookmark {
+                title: "x".into(),
+                url: "file:///C:/test".into(),
+                folder: String::new(),
+            }]
+            .into(),
+            ..Default::default()
+        };
         data.tabs.push(SavedTab {
             url: "https://example.test".into(),
             back: vec!["javascript:x".into(), "https://other.test".into()],
