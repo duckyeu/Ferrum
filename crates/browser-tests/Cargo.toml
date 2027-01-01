@@ -8,6 +8,9 @@ publish.workspace = true
 
 [dependencies]
 ferrum-ui = { path = "../ferrum-ui" }
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 serde_json.workspace = true
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",

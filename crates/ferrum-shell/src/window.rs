@@ -71,6 +71,7 @@ impl Window {
     pub fn show_panel(&mut self, panel: Panel) {
         self.0.with(|_, cx| match panel {
             Panel::TabSearch => cx.send(Msg::TabSearch),
+            Panel::Import => cx.send(Msg::Import),
             Panel::ClearData => cx.send(Msg::Form(Subject::ClearData)),
         });
     }

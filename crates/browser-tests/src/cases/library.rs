@@ -20,6 +20,7 @@ pub fn files(test: &Test) {
     let b = test.browser(&["--profile", "test"]);
     b.open("ferrum://bookmarks", "Bookmarks");
     b.click_named("Import…");
+    b.click_named("From a file…");
     b.choose_file(&import);
     b.need_named("Imported 2 bookmarks. Skipped 1 without a web address.");
     b.need_named("Work & more");
@@ -43,6 +44,73 @@ pub fn files(test: &Test) {
         test.state("test")
             .is_some_and(|s| s["bookmarks"][1]["folder"] == "Work & more")
     });
+}
+
+/// Another browser's profile made for this test: nothing is read before the user
+/// chooses, a browser that is still running is left alone, and its files never change.
+pub fn migrate(test: &Test) {
+    let folder = test
+        .root
+        .join("BraveSoftware/Brave-Browser/User Data/Default");
+    std::fs::create_dir_all(&folder).unwrap();
+    let bookmarks = format!(
+        r#"{{"roots":{{"bookmark_bar":{{"children":[{{"type":"folder","name":"Work","children":[
+            {{"type":"url","name":"From Brave","url":"{}"}}]}}]}}}}}}"#,
+        test.site.url("/one")
+    );
+    std::fs::write(folder.join("Bookmarks"), &bookmarks).unwrap();
+    let database = folder.join("History");
+    let db = rusqlite::Connection::open(&database).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER,
+             last_visit_time INTEGER, hidden INTEGER);
+         INSERT INTO urls VALUES (1,'{}','Visited in Brave',3,13344473600000000,0);",
+        test.site.url("/two")
+    ))
+    .unwrap();
+    let before = std::fs::read(&database).unwrap();
+
+    let b = test.browser(&["--profile", "test"]);
+    b.open("ferrum://bookmarks", "Bookmarks");
+    let import = |choices: &[&str]| {
+        b.click_named("Import…");
+        b.need_named("Brave");
+        for choice in choices {
+            b.click_switch(choice);
+        }
+        b.click_named("Import");
+    };
+    import(&[]);
+    b.need_named("Choose what to import.");
+    test.picture(&b, "import");
+    b.click_named("Cancel");
+
+    // A running browser keeps its database open for writing.
+    let writer = std::fs::OpenOptions::new().append(true).open(&database);
+    import(&["Bookmarks", "History"]);
+    b.need_named("Imported 1 bookmark. Close Brave completely to import its visited pages.");
+    b.need_named("Work");
+    drop((writer.unwrap(), db));
+    import(&["Bookmarks", "History"]);
+    b.need_named("All bookmarks are already here. Imported 1 visited page.");
+    b.open("ferrum://history", "History");
+    wait("the visited page", || {
+        b.elements()
+            .iter()
+            .any(|e| e.name.contains("Visited in Brave"))
+    });
+    b.stop();
+    assert!(
+        test.visited("test")
+            .iter()
+            .any(|line| line.contains("/two")),
+        "the imported history was not saved"
+    );
+    assert_eq!(std::fs::read(&database).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("Bookmarks")).unwrap(),
+        bookmarks
+    );
 }
 
 const CLEARED: &str = "Cleared the history, 1 cookie, the data of 1 site and cached files. \

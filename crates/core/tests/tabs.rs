@@ -883,3 +883,39 @@ fn a_group_stays_open_when_nothing_else_could_be_shown() {
     t.dispatch(TogglePin(t.active()));
     assert!(t.snapshot().groups.is_empty());
 }
+
+#[test]
+fn an_import_needs_a_known_browser_and_is_never_private() {
+    use ferrum_contract::Command;
+    let want = |browser| Command::ImportFrom {
+        browser,
+        bookmarks: true,
+        history: true,
+    };
+    for private in [false, true] {
+        let mut t = Tabs::new("test".into(), private, Default::default());
+        assert!(matches!(t.dispatch(want(0)), Effect::None));
+        t.set_browsers(vec![ferrum_contract::BrowserProfile {
+            name: "Brave".into(),
+            bookmarks: true,
+            history: false,
+        }]);
+        let effect = t.dispatch(want(0));
+        if private {
+            assert!(matches!(effect, Effect::None));
+        } else {
+            // Only what this browser has.
+            assert!(matches!(
+                effect,
+                Effect::ImportFrom {
+                    browser: 0,
+                    bookmarks: true,
+                    history: false,
+                }
+            ));
+        }
+        assert!(matches!(t.dispatch(want(1)), Effect::None));
+        let effect = t.dispatch(Command::FindBrowsers);
+        assert_eq!(matches!(effect, Effect::None), private);
+    }
+}

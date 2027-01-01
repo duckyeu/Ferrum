@@ -1,0 +1,30 @@
+[
+  {
+    "file": "asn1-rs-MIT.txt",
+    "sha256": "a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513",
+    "repository": "https://github.com/rusticata/asn1-rs.git",
+    "revisions": {
+      "asn1-rs-impl-0.2.0": "a20e5f7319c896737ad0f2557037817b91ad854f"
+    }
+  },
+  {
+    "file": "accesskit-MIT.txt",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+    "repository": "https://github.com/AccessKit/accesskit",
+    "revisions": {
+      "accesskit-0.25.2": "f3026222559c7f5f46d8f25cb7404de68eb149f0",
+      "accesskit_consumer-0.39.3": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8",
+      "accesskit_windows-0.35.3": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8"
+    }
+  },
+  {
+    "file": "cef-rs-MIT.txt",
+    "sha256": "968a067d2458015543add393bbde51ef3f330ea122cf7b3380ea62e5a8945aee",
+    "repository": "https://github.com/tauri-apps/cef-rs",
+    "revisions": {
+      "cef-158.1.1+158.0.7": "6c4b3df07387a600a2dc77e0a8cf2f4c87cdcb46",
+      "cef-dll-sys-158.1.1+158.0.7": "6c4b3df07387a600a2dc77e0a8cf2f4c87cdcb46",
+      "download-cef-3.0.1": "bacdb41c17f30f4eca4a6f747586fbf7f280ab90"
+    }
+  }
+]

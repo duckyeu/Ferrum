@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Browsers are heavy. More at once would make their timing unreliable.
-const PARALLEL: usize = 3;
+const MAX_PARALLEL: usize = 3;
 const LIMIT: Duration = Duration::from_secs(180);
 
 pub type Case = (&'static str, fn(&Test));
@@ -51,6 +51,7 @@ impl Test {
             .args(arguments)
             .current_dir(self.exe.parent().unwrap_or(Path::new(".")))
             .env("LOCALAPPDATA", &self.root)
+            .env("APPDATA", self.root.join("roaming"))
             .env("TEMP", &temp)
             .env("TMP", &temp)
             .env("FERRUM_TEST_DOWNLOADS", self.downloads())
@@ -194,12 +195,17 @@ fn run(options: &Options) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let total = chosen.len();
-    // Measurements would disturb each other.
-    let parallel = if options.measure { 1 } else { PARALLEL };
     let queue = Mutex::new(chosen);
     let failed = Mutex::new(Vec::new());
+    let workers = std::env::var("FERRUM_TEST_JOBS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, MAX_PARALLEL);
+    // Measurements would disturb each other.
+    let workers = if options.measure { 1 } else { workers };
     std::thread::scope(|scope| {
-        for _ in 0..parallel.min(total) {
+        for _ in 0..workers.min(total) {
             scope.spawn(|| {
                 loop {
                     let Some((name, _)) = queue.lock().unwrap().pop_front() else {
@@ -224,10 +230,17 @@ fn run(options: &Options) -> ExitCode {
 
 fn supervise(name: &str, options: &Options) -> bool {
     let start = Instant::now();
-    let unique = format!("{name}-{}", std::process::id());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let unique = format!("{name}-{}-{nonce:x}", std::process::id());
     let root = target().join("browser-tests").join(&unique);
     let attempt = || -> windows::core::Result<Option<u32>> {
-        std::fs::create_dir_all(root.join("temp"))?;
+        std::fs::create_dir_all(target().join("browser-tests"))?;
+        std::fs::create_dir(&root)?;
+        std::fs::create_dir(root.join("temp"))?;
+        std::fs::create_dir(root.join("roaming"))?;
         let root = plain(&root.canonicalize()?);
         let desktop = desktop::Desktop::create(&format!("FerrumTest-{unique}"))?;
         let worker = desktop.start(

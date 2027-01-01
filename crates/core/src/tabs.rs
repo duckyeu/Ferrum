@@ -17,9 +17,9 @@ use crate::{
     visits::{HistoryPosition, Visit},
 };
 use ferrum_contract::{
-    Bookmark, ClearData, ClosedTab, Command, Cost, DAY, Download, DownloadAction, DownloadId,
-    FindState, Freed, Group, History, Icon, Layout, Lifecycle, Link, Page, PageAction, PageVisit,
-    Panel, Reason, SearchEngine, SecureDns, Security, Settings, Snapshot, Tab, TabId,
+    Bookmark, BrowserProfile, ClearData, ClosedTab, Command, Cost, DAY, Download, DownloadAction,
+    DownloadId, FindState, Freed, Group, History, Icon, Layout, Lifecycle, Link, Page, PageAction,
+    PageVisit, Panel, Reason, SearchEngine, SecureDns, Security, Settings, Snapshot, Tab, TabId,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -66,6 +66,12 @@ pub enum Effect {
     ToggleTools,
     CloseWindow,
     FreeMemory,
+    FindBrowsers,
+    ImportFrom {
+        browser: usize,
+        bookmarks: bool,
+        history: bool,
+    },
     ImportBookmarks,
     ExportBookmarks,
     Show(Panel),
@@ -1076,6 +1082,25 @@ impl Tabs {
         self.set_status(text);
     }
 
+    pub fn set_browsers(&mut self, found: Vec<BrowserProfile>) {
+        self.view.browsers = found.into();
+    }
+
+    /// Takes over lists that were merged with the present ones.
+    pub fn merged(&mut self, bookmarks: Option<Vec<Bookmark>>, history: Option<History>) {
+        if self.view.private {
+            return;
+        }
+        if let Some(list) = bookmarks {
+            self.set_bookmarks(list);
+        }
+        if let Some(list) = history {
+            self.view.history = list;
+            self.dirty = true;
+        }
+        self.refresh_sites();
+    }
+
     fn forget(&mut self, gone: impl Fn(&PageVisit) -> bool) {
         self.view.history = history::without(&self.view.history, gone);
         self.dirty = true;
@@ -1326,6 +1351,26 @@ impl Tabs {
                 self.forget(|v| v.day() == day && *v.url == *url);
             }
             EditBookmark { url, to } => self.edit_bookmark(&url, to),
+            FindBrowsers if !self.view.private => return Effect::FindBrowsers,
+            FindBrowsers => {}
+            ImportFrom {
+                browser,
+                bookmarks,
+                history,
+            } => {
+                let found = self.view.browsers.get(browser);
+                if let Some(found) = found.filter(|_| !self.view.private) {
+                    let (bookmarks, history) =
+                        (bookmarks && found.bookmarks, history && found.history);
+                    if bookmarks || history {
+                        return Effect::ImportFrom {
+                            browser,
+                            bookmarks,
+                            history,
+                        };
+                    }
+                }
+            }
             ImportBookmarks => return Effect::ImportBookmarks,
             ExportBookmarks => return Effect::ExportBookmarks,
             RemoveDay(day) => self.forget(|v| v.day() == day),

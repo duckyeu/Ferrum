@@ -56,6 +56,12 @@ pub enum Msg {
     GroupMenu(GroupId),
     /// Chosen in the form of a group.
     GroupColor(GroupColor),
+    /// Shows the browsers that were found.
+    Import,
+    /// Selects one of them.
+    Source(usize),
+    /// Chooses a bookmark file in place of a browser.
+    ImportFile,
     /// Something was chosen in a menu.
     Chosen(Rc<Msg>),
     Suggest(usize),
@@ -642,6 +648,19 @@ impl App for Shell {
                 if let Some(menu) = self.group_menu(id, cx) {
                     self.open_menu(menu, cx);
                 }
+            }
+            Msg::Import => {
+                let found = self.view.browsers.clone();
+                self.open_form(Subject::Import(found, 0), cx);
+            }
+            Msg::Source(i) => {
+                if let Some(form) = &mut self.form {
+                    form.choose_source(i);
+                }
+            }
+            Msg::ImportFile => {
+                self.end_form(false, cx);
+                self.send(Command::ImportBookmarks);
             }
             Msg::GroupColor(color) => {
                 if let Some(form) = &mut self.form {

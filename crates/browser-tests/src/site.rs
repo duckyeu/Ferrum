@@ -299,7 +299,9 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
         "/receipt" => title("Replayed"),
         "/unsent" => send_form("/lost"),
         "/lost" => title("Unexpected GET"),
-        "/dirty" => {
+        "/dirty-post" => send_form("/dirty-receipt"),
+        "/dirty-receipt" if method != "POST" => title("Unexpected GET"),
+        "/dirty" | "/dirty-receipt" => {
             button(
                 "Edit",
                 "onbeforeunload=e=>{e.preventDefault();e.returnValue=true};\

@@ -12,6 +12,7 @@ mod events;
 mod files;
 mod folders;
 mod icons;
+mod imports;
 mod launch;
 mod monitor;
 mod page;
@@ -151,6 +152,9 @@ pub unsafe extern "C" fn RunWinMain(
             0
         }
     };
+    // Drop the UI-thread DevTools registration before CEF tears down, even
+    // when the user closed the window during a pending data-clear operation.
+    erase::release();
     shutdown();
     if kept {
         // What fails now is tried again at the next start.

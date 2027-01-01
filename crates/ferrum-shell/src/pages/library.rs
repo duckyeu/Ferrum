@@ -45,7 +45,7 @@ impl Shell {
                 shell.page_title(ui, "Bookmarks", "");
                 ui.spacer().done();
                 if !shell.view.private {
-                    let import = Msg::Do(Command::ImportBookmarks);
+                    let import = Msg::Do(Command::FindBrowsers);
                     button(ui, &c, Id::new("import"), "Import…", false, import);
                 }
                 if !list.is_empty() {

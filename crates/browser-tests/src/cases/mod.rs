@@ -6,6 +6,7 @@ mod library;
 mod lifecycle;
 mod pages;
 mod privacy;
+mod security;
 mod session;
 mod web;
 
@@ -14,6 +15,9 @@ use crate::Case;
 pub const ALL: &[Case] = &[
     ("engine-probe", engine::probe),
     ("engine-sandbox", engine::sandbox),
+    ("security-launch", security::launch),
+    ("security-certificate", security::certificate),
+    ("security-unload", security::unload),
     ("pages-travel", pages::travel),
     ("pages-failure", pages::failure),
     ("pages-links", pages::links),
@@ -28,6 +32,7 @@ pub const ALL: &[Case] = &[
     ("session-storage", session::storage),
     ("lifecycle-hidden", lifecycle::hidden),
     ("library-files", library::files),
+    ("library-migrate", library::migrate),
     ("lifecycle-freeze", lifecycle::freeze),
     ("lifecycle-rest", lifecycle::rest),
     ("lifecycle-protect", lifecycle::protect),

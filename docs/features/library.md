@@ -4,7 +4,9 @@
 
 **History** (Ctrl+H) lists visits by day with their time. The search finds all words in titles and addresses. One entry or a whole day can be removed.
 
-**Bookmarks** (Ctrl+Shift+O) have a title, an address and an optional folder. Folders are one level deep. "Import…" and "Export…" use the file dialogs of Windows and the HTML bookmark file that other browsers read and write. Ferrum never looks into the profile of another browser and does not import passwords.
+**Bookmarks** (Ctrl+Shift+O) have a title, an address and an optional folder. Folders are one level deep. "Export…" writes the HTML bookmark file that other browsers read.
+
+**Import** (the button on the bookmarks page) lists the profiles of Brave, Chrome, Edge, Vivaldi, Opera, Opera GX, Arc, Chromium, Firefox and Zen on this computer. The user picks one and chooses bookmarks, history or both. Nothing is chosen at first, and no list or history is read before "Import" is pressed. "From a file…" takes an HTML bookmark file. Passwords, cookies and extensions are not imported.
 
 **Address field.** `!w iron` or `iron !w` searches one site directly. The small list of these words is in `crates/core/src/bangs.rs`. They are resolved on this computer, so no search engine learns which one was used. A word that is not in the list stays part of an ordinary search. "Your own search engine" in the settings takes any address with `%s` in the place of the words.
 
@@ -25,6 +27,8 @@
 `history.log` in the profile has one line per visit. A visit appends a line and never rewrites the file. Removing something writes it anew, so removed pages do not stay on the disk. Visits of the same page on the same day share an entry with a counter. The history is read on a thread while Chromium starts.
 
 Older profiles kept the history in `state.json`. Its entries are taken over and shown as visits without a date. Lines that cannot be read are skipped. Before Ferrum rewrites a file with such lines, it keeps a copy named `history.damaged-1.log`. Clearing the history deletes these copies too.
+
+Import (`crates/migration`) opens the files of the other browser for reading only and never changes them. It reads a database into memory and lets SQLite work on that copy. While the other browser runs it may still be writing, so its history is refused with the request to close it. From Chromium browsers and Firefox come the last visit of each page and its number of visits, not every single visit. Entries that are already here stay as they are, and importing twice adds nothing. If the user clears the history meanwhile, the import of history is dropped. Case `library-migrate`.
 
 The bookmark file is untrusted. The parser takes only `http` and `https` addresses and reads at most 64 MiB, 5,000 bookmarks and 32 nested folders. It renders and requests nothing.
 

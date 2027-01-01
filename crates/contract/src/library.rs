@@ -88,3 +88,12 @@ pub struct Site {
     pub url: String,
     pub pinned: bool,
 }
+
+/// A profile of another browser on this computer, without its place on the disk.
+/// The commands name it by its index in the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserProfile {
+    pub name: Arc<str>,
+    pub bookmarks: bool,
+    pub history: bool,
+}

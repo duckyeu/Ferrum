@@ -586,7 +586,57 @@ fn a_bookmark_is_edited_in_a_form() {
     );
     assert!(!b.rt.is_modal());
     b.click(Id::new("import"));
+    assert_eq!(b.take(), [Command::FindBrowsers]);
+}
+
+#[test]
+fn an_import_starts_only_with_a_browser_and_a_choice() {
+    let form = |i: u64| crate::form::FORM.with(i);
+    let open = |view| {
+        let mut b = Bench::new(view);
+        b.activate();
+        b.rt.with(|_, cx| cx.send(Msg::Import));
+        b.settle();
+        b
+    };
+    let mut b = open(four());
+    assert!(b.rt.is_modal());
+    b.click(form(3));
     assert_eq!(b.take(), [Command::ImportBookmarks]);
+    assert!(!b.rt.is_modal());
+
+    let found = |name: &str, history| ferrum_contract::BrowserProfile {
+        name: name.into(),
+        bookmarks: true,
+        history,
+    };
+    let mut view = four();
+    view.browsers = [found("Brave", true), found("Opera", false)].into();
+    let mut b = open(view.clone());
+    b.click(form(2));
+    assert!(b.take().is_empty(), "nothing was chosen");
+    b.click(form(50));
+    b.click(form(51));
+    b.click(form(101));
+    b.click(form(2));
+    assert!(b.take().is_empty(), "Opera has no history here");
+    b.click(form(100));
+    b.click(form(2));
+    assert_eq!(
+        b.take(),
+        [Command::ImportFrom {
+            browser: 0,
+            bookmarks: true,
+            history: true,
+        }]
+    );
+    assert!(!b.rt.is_modal());
+    // A long list scrolls and leaves the buttons in the window.
+    view.browsers = (0..40)
+        .map(|i| found(&format!("Browser {i}"), true))
+        .collect();
+    let b = open(view);
+    assert!(b.rt.ui.rect(form(2)).unwrap().bottom() < 800.0);
 }
 
 #[test]

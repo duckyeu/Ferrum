@@ -13,18 +13,22 @@ Run `Ferrum.exe` from its folder and keep all files of the folder together. Only
 | `Ferrum.exe --private` | A private window |
 | `Ferrum.exe https://example.org` | One address |
 
-## Bring your bookmarks
+## Bring your bookmarks and history
 
-Brave, Chrome, Edge and Firefox can all export bookmarks as an HTML file from their bookmark manager. In Ferrum, open **Menu → Bookmarks → Import…** and choose that file. Deeper folders become one folder.
+1. Close the other browser completely. Brave, Chrome and Edge can keep running in the background: look for their icon next to the clock.
+2. In Ferrum, open **Menu → Bookmarks → Import…**.
+3. Pick the browser, turn on **Bookmarks**, **History** or both, and press **Import**.
 
-History, passwords, cookies and extensions cannot be imported yet. Do not export your passwords for Ferrum: such a file is readable by anyone, and Ferrum has no password store so far.
+Ferrum finds Brave, Chrome, Edge, Vivaldi, Opera, Opera GX, Arc, Chromium, Firefox and Zen. It changes nothing in the other browser, and importing twice adds nothing twice. If your browser is missing, export its bookmarks as an HTML file and choose **From a file…**.
+
+Passwords, cookies and extensions cannot be imported yet, so you have to sign in to websites again. Do not export your passwords for Ferrum: such a file is readable by anyone.
 
 ## Tabs
 
 - **Position:** tabs are at the top, left or right. Change it in the settings or with Ctrl+Shift+comma, without a restart. A sidebar can be resized at its edge or reduced to icons.
 - **Groups:** right-click a tab to start a group or to add the tab to one. Click the name to hide or show its tabs, right-click it to rename, recolour, move or close the group.
 - **Search:** Ctrl+Shift+A finds open tabs and recently closed ones.
-- **Sleep:** right-click a tab and choose **Put tab to sleep…** to release its memory. The page loads again when you select it. Ferrum warns first, because text you typed into the page can be lost.
+- **Sleep:** tabs you have not used for a while rest on their own. After 5 minutes a page stops working in the background, after 2 hours it is closed to free memory, sooner if memory runs out. The tab stays and the page loads again when you select it. Pages with typed text, sound or uploads and pinned tabs stay awake. Right-click a tab to put it to sleep now or to keep its site awake, or choose how eager Ferrum is in the settings under "Performance".
 - **Also in the menu of a tab:** pin, duplicate, mute and close others.
 
 ## Address field

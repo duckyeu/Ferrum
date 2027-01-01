@@ -2,6 +2,9 @@
 # cmake, cef-dll-sys, the linker and Chromium (including the cache manifest).
 function Get-FerrumTreeDigest([string]$Directory) {
     $base = (Resolve-Path -LiteralPath $Directory).Path
+    if ([IO.File]::GetAttributes($base) -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Unexpected link at the root of the verified directory.'
+    }
     $pending = [Collections.Generic.Stack[string]]::new()
     $pending.Push($base)
     $names = [Collections.Generic.List[string]]::new()
@@ -9,7 +12,7 @@ function Get-FerrumTreeDigest([string]$Directory) {
         $folder = $pending.Pop()
         foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($folder)) {
             $attrib = [IO.File]::GetAttributes($entry)
-            if ($attrib -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in the CEF cache.' }
+            if ($attrib -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in the verified directory.' }
             $name = $entry.Substring($base.Length + 1).Replace('\','/')
             if ($attrib -band [IO.FileAttributes]::Directory) {
                 $pending.Push($entry)

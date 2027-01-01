@@ -3,12 +3,14 @@
 use crate::events::{Event, Events};
 use cef::*;
 use ferrum_contract::ClearData;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
+use std::os::windows::fs::MetadataExt;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 /// Asks for erasing files as soon as Chromium does not run.
 const MARK: &str = "erase.txt";
@@ -109,7 +111,7 @@ fn send(bus: &Events, part: Part, success: bool, count: i32) {
 wrap_delete_cookies_callback! {
     struct CookiesGone { bus: Events }
     impl DeleteCookiesCallback {
-        fn on_complete(&self, count: i32) { send(&self.bus, Part::Cookies, true, count); }
+        fn on_complete(&self, count: i32) { send(&self.bus, Part::Cookies, count >= 0, count.max(0)); }
     }
 }
 
@@ -129,20 +131,23 @@ pub fn cookies(bus: &Events) {
     }
 }
 
-/// Whether a cookie with this domain is one of a host, of its parents or of its children.
+/// CEF prefixes domain cookies with a dot. A host-only cookie never
+/// belongs to the target's parents, siblings or children.
 fn belongs(domain: &str, host: &str) -> bool {
-    let domain = domain.trim_start_matches('.');
-    let inside = |a: &str, b: &str| {
-        a.strip_suffix(b)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-    };
-    !domain.is_empty() && (inside(host, domain) || inside(domain, host))
+    if domain.is_empty() || host.is_empty() {
+        return false;
+    }
+    if let Some(parent) = domain.strip_prefix('.') {
+        return !parent.is_empty() && (host == parent || host.ends_with(domain));
+    }
+    domain == host
 }
 
 /// Chromium has no call for the end of a visit. It lets go of the visitor instead.
 struct Tally {
     bus: Events,
     count: AtomicI32,
+    submitted: AtomicBool,
 }
 
 wrap_completion_callback! {
@@ -154,6 +159,10 @@ wrap_completion_callback! {
 
 impl Drop for Tally {
     fn drop(&mut self) {
+        if !self.submitted.load(Ordering::Acquire) {
+            send(&self.bus, Part::Cookies, false, 0);
+            return;
+        }
         let mut done = Flushed::new(self.bus.clone(), self.count.load(Ordering::Relaxed));
         // The answer comes after the deletions, which use the same channel.
         if cookie_manager_get_global_manager(None)
@@ -183,9 +192,13 @@ pub fn cookies_of(bus: &Events, host: &str) {
     let tally = Arc::new(Tally {
         bus: bus.clone(),
         count: AtomicI32::new(0),
+        submitted: AtomicBool::new(false),
     });
     if let Some(manager) = cookie_manager_get_global_manager(None) {
-        manager.visit_all_cookies(Some(&mut OfSite::new(host.to_owned(), tally)));
+        // Keep the last reference here until Chromium accepts the request.
+        let accepted =
+            manager.visit_all_cookies(Some(&mut OfSite::new(host.to_owned(), tally.clone())));
+        tally.submitted.store(accepted != 0, Ordering::Release);
     }
 }
 
@@ -196,76 +209,129 @@ pub fn cache(bus: &Events) {
     }
 }
 
-/// Protocol numbers of our requests, away from those of anybody else.
-const FIRST: i32 = 7000;
+/// A DevTools observer sees unrelated traffic as well. Match the precise IDs
+/// allocated by Chromium for this operation. Count each result at most once.
+#[derive(Default)]
+struct Replies {
+    waiting: HashSet<i32>,
+    failed: bool,
+    dispatched: bool,
+    finished: bool,
+}
 
-/// Answers that are still missing, and whether all others were good.
-struct Requests {
-    waiting: usize,
-    success: bool,
+impl Replies {
+    fn submitted(&mut self, id: i32) {
+        if id <= 0 || !self.waiting.insert(id) {
+            self.failed = true;
+        }
+    }
+
+    fn result(&mut self, id: i32, ok: bool) {
+        if self.waiting.remove(&id) {
+            self.failed |= !ok;
+        }
+    }
+
+    fn complete(&mut self) -> Option<bool> {
+        if self.finished || !self.dispatched || !self.waiting.is_empty() {
+            return None;
+        }
+        self.finished = true;
+        Some(!self.failed)
+    }
+
+    fn abort(&mut self) {
+        self.failed = true;
+        self.dispatched = true;
+        self.waiting.clear();
+    }
+}
+
+struct Batch {
+    bus: Events,
     sites: i32,
+    replies: Mutex<Replies>,
+}
+
+impl Batch {
+    fn update(&self, change: impl FnOnce(&mut Replies)) {
+        let result = {
+            let mut replies = self.replies.lock().unwrap_or_else(|e| e.into_inner());
+            if replies.finished {
+                return;
+            }
+            change(&mut replies);
+            replies.complete()
+        };
+        if let Some(ok) = result {
+            send(&self.bus, Part::SiteData, ok, self.sites);
+        }
+    }
 }
 
 thread_local! {
-    /// The observer of the running requests. Dropping it detaches it from the page.
     static OBSERVER: RefCell<Option<Registration>> = const { RefCell::new(None) };
-    static REQUESTS: Cell<Option<Requests>> = const { Cell::new(None) };
-}
-
-/// Counts this many answers. The last one ends the requests.
-fn answer(bus: &Events, answers: usize, success: bool) {
-    let Some(mut open) = REQUESTS.take() else {
-        return;
-    };
-    open.waiting = open.waiting.saturating_sub(answers);
-    open.success &= success;
-    if open.waiting == 0 {
-        send(bus, Part::SiteData, open.success, open.sites);
-    } else {
-        REQUESTS.set(Some(open));
-    }
 }
 
 wrap_dev_tools_message_observer! {
-    struct SiteDataGone { bus: Events }
+    struct SiteDataGone { batch: Arc<Batch> }
     impl DevToolsMessageObserver {
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, id: i32, success: i32,
             _result: Option<&[u8]>) {
-            if id >= FIRST { answer(&self.bus, 1, success != 0); }
+            self.batch.update(|pending| pending.result(id, success != 0));
         }
         fn on_dev_tools_agent_detached(&self, _browser: Option<&mut Browser>) {
-            answer(&self.bus, usize::MAX, false);
+            self.batch.update(Replies::abort);
         }
     }
 }
 
-/// What these origins store. CEF only offers this through the protocol of its developer
-/// tools, inside this process and without any port, and only for one origin at a time.
-/// Any page will do for the requests.
+wrap_task! {
+    struct Deadline { pending: Weak<Batch> }
+    impl Task {
+        fn execute(&self) {
+            if let Some(batch) = self.pending.upgrade() { batch.update(Replies::abort); }
+        }
+    }
+}
+
+/// Clear named origins through the in-process protocol. Missing registrations,
+/// rejections and a lost page are failures, never a successful zero count.
 pub fn site_data(bus: &Events, host: Option<BrowserHost>, origins: &[String]) {
-    REQUESTS.set(Some(Requests {
-        waiting: origins.len().max(1),
-        success: true,
-        sites: origins.len() as i32,
-    }));
     if origins.is_empty() {
-        return answer(bus, 1, true);
+        return send(bus, Part::SiteData, true, 0);
     }
     let Some(host) = host else {
-        return answer(bus, usize::MAX, false);
+        return send(bus, Part::SiteData, false, 0);
     };
-    OBSERVER.set(host.add_dev_tools_message_observer(Some(&mut SiteDataGone::new(bus.clone()))));
+    let batch = Arc::new(Batch {
+        bus: bus.clone(),
+        sites: origins.len() as i32,
+        replies: Mutex::default(),
+    });
+    let Some(registration) =
+        host.add_dev_tools_message_observer(Some(&mut SiteDataGone::new(batch.clone())))
+    else {
+        return send(bus, Part::SiteData, false, 0);
+    };
+    OBSERVER.set(Some(registration));
     let text = |s: &str| CefString::from(s);
-    for (id, origin) in (FIRST..).zip(origins) {
-        let started = dictionary_value_create().is_some_and(|mut parameters| {
-            parameters.set_string(Some(&text("origin")), Some(&text(origin)));
-            parameters.set_string(Some(&text("storageTypes")), Some(&text("all")));
-            let method = text("Storage.clearDataForOrigin");
-            host.execute_dev_tools_method(id, Some(&method), Some(&mut parameters)) != 0
+    let method = text("Storage.clearDataForOrigin");
+    for origin in origins {
+        let id = dictionary_value_create().map_or(0, |mut parameters| {
+            if parameters.set_string(Some(&text("origin")), Some(&text(origin))) == 0
+                || parameters.set_string(Some(&text("storageTypes")), Some(&text("all"))) == 0
+            {
+                return 0;
+            }
+            host.execute_dev_tools_method(0, Some(&method), Some(&mut parameters))
         });
-        if !started {
-            answer(bus, 1, false);
-        }
+        batch.update(|pending| pending.submitted(id));
+    }
+    batch.update(|pending| pending.dispatched = true);
+    let mut timer = Deadline::new(Arc::downgrade(&batch));
+    if post_delayed_task(ThreadId::UI, Some(&mut timer), 15_000) == 0 {
+        batch.update(Replies::abort);
     }
 }
 
@@ -319,7 +385,22 @@ const CACHE: &[&str] = &[
     "Default/Shared Dictionary",
 ];
 
+/// All paths below are fixed names under Chromium or Chromium/Default.
+/// A redirected directory must never turn site cleanup into an operation on
+/// another tree. Check both ancestors and the leaf before any deletion.
+fn ordinary(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+            Err(io::ErrorKind::InvalidData.into())
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn remove(path: &Path) -> io::Result<()> {
+    ordinary(path)?;
     let result = match fs::symlink_metadata(path) {
         Ok(kind) if kind.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),
@@ -334,15 +415,18 @@ fn remove(path: &Path) -> io::Result<()> {
 /// Chromium counts visits of sites in its settings.
 fn forget_engagement(root: &Path) -> io::Result<()> {
     let path = root.join("Default/Preferences");
-    let text = match fs::read(&path) {
-        Ok(text) => text,
+    let source = match fs::File::open(&path) {
+        Ok(source) => source,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    // Chromium handles an unreadable file itself.
-    let Ok(mut all) = serde_json::from_slice::<serde_json::Value>(&text) else {
-        return Ok(());
-    };
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let mut text = Vec::new();
+    source.take(LIMIT + 1).read_to_end(&mut text)?;
+    if text.len() as u64 > LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut all = serde_json::from_slice::<serde_json::Value>(&text)?;
     if let Some(list) = all
         .pointer_mut("/profile/content_settings/exceptions")
         .and_then(|v| v.as_object_mut())
@@ -353,6 +437,7 @@ fn forget_engagement(root: &Path) -> io::Result<()> {
         if list.len() != before {
             let mut file = tempfile::NamedTempFile::new_in(root.join("Default"))?;
             serde_json::to_writer(&mut file, &all)?;
+            file.as_file().sync_all()?;
             file.persist(&path).map_err(|e| e.error)?;
         }
     }
@@ -364,8 +449,13 @@ const LATER_STORAGE: &str = "storage";
 
 /// Remembers what has to go once Chromium has ended, even if this browser ends badly.
 pub fn schedule(root: &Path, history: bool, storage: bool) -> io::Result<()> {
-    let history = history || scheduled(root, LATER_HISTORY);
-    let storage = storage || scheduled(root, LATER_STORAGE);
+    if !history && !storage {
+        return Ok(());
+    }
+    ordinary(root)?;
+    let (past_history, past_storage) = scheduled(root)?;
+    let history = history || past_history;
+    let storage = storage || past_storage;
     let mut text = String::new();
     for (on, line) in [(history, LATER_HISTORY), (storage, LATER_STORAGE)] {
         if on {
@@ -373,11 +463,35 @@ pub fn schedule(root: &Path, history: bool, storage: bool) -> io::Result<()> {
             text.push('\n');
         }
     }
-    fs::write(root.join(MARK), text)
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(root.join(MARK)).map_err(|e| e.error)?;
+    Ok(())
 }
 
-fn scheduled(root: &Path, what: &str) -> bool {
-    fs::read_to_string(root.join(MARK)).is_ok_and(|text| text.lines().any(|line| line == what))
+fn scheduled(root: &Path) -> io::Result<(bool, bool)> {
+    let path = root.join(MARK);
+    ordinary(&path)?;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((false, false)),
+        Err(e) => return Err(e),
+    };
+    let mut text = String::new();
+    file.take(129).read_to_string(&mut text)?;
+    if text.len() > 128 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let (mut history, mut storage) = (false, false);
+    for line in text.lines() {
+        match line {
+            LATER_HISTORY => history = true,
+            LATER_STORAGE => storage = true,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    Ok((history, storage))
 }
 
 /// Ferrum once let Chromium keep a history of its own.
@@ -390,8 +504,12 @@ fn has_old_history(root: &Path) -> bool {
 /// Erases these kinds of data and what was scheduled. Only call this while Chromium does
 /// not run.
 pub fn finish(root: &Path, mut what: ClearData) -> io::Result<()> {
-    what.history |= scheduled(root, LATER_HISTORY) || has_old_history(root);
-    let storage = what.cookies || scheduled(root, LATER_STORAGE);
+    ordinary(root)?;
+    ordinary(&root.join("Default"))?;
+    ordinary(&root.join("Default/Preferences"))?;
+    let (history, storage) = scheduled(root)?;
+    what.history |= history || has_old_history(root);
+    let storage = what.cookies || storage;
     let mut result = Ok(());
     for (on, list) in [
         (what.history, HISTORY),
@@ -409,4 +527,82 @@ pub fn finish(root: &Path, mut what: ClearData) -> io::Result<()> {
     // A helper process can hold a file for a moment. The next start tries again.
     result?;
     remove(&root.join(MARK))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_cookie_selection_respects_host_only_scope_and_label_boundaries() {
+        for domain in ["maps.example.test", ".maps.example.test", ".example.test"] {
+            assert!(belongs(domain, "maps.example.test"));
+        }
+        for domain in [
+            "example.test",
+            "login.maps.example.test",
+            ".login.maps.example.test",
+            ".ample.test",
+            "maps.example.test.other",
+            "",
+            ".",
+        ] {
+            assert!(!belongs(domain, "maps.example.test"));
+        }
+    }
+
+    #[test]
+    fn count_only_outstanding_requests_and_finish_once() {
+        let mut pending = Replies::default();
+        pending.submitted(71);
+        pending.submitted(80);
+        pending.dispatched = true;
+        pending.result(7001, true);
+        pending.result(71, true);
+        pending.result(71, false);
+        assert_eq!(pending.complete(), None);
+        pending.result(80, true);
+        assert_eq!(pending.complete(), Some(true));
+        pending.abort();
+        assert_eq!(pending.complete(), None);
+    }
+
+    #[test]
+    fn dispatch_and_observer_failures_never_look_like_success() {
+        for id in [0, 5] {
+            let mut pending = Replies::default();
+            pending.submitted(5);
+            pending.submitted(id);
+            pending.dispatched = true;
+            pending.result(5, true);
+            assert_eq!(pending.complete(), Some(false));
+        }
+        let mut pending = Replies::default();
+        pending.submitted(1);
+        pending.abort();
+        assert_eq!(pending.complete(), Some(false));
+    }
+
+    #[test]
+    fn durable_cleanup_merges_requests_preserves_other_files_and_refuses_bad_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for entry in ["Default/Local Storage", "Default/Cache", "Default/Sessions"] {
+            fs::create_dir_all(root.join(entry)).unwrap();
+        }
+        let mark = root.join(MARK);
+        fs::write(&mark, "unknown").unwrap();
+        assert!(schedule(root, true, false).is_err());
+        assert!(finish(root, ClearData::default()).is_err());
+        assert!(root.join("Default/Sessions").is_dir());
+        fs::remove_file(&mark).unwrap();
+        schedule(root, true, false).unwrap();
+        schedule(root, false, true).unwrap();
+        assert_eq!(scheduled(root).unwrap(), (true, true));
+        finish(root, ClearData::default()).unwrap();
+        assert!(!mark.exists());
+        assert!(!root.join("Default/Sessions").exists());
+        assert!(!root.join("Default/Local Storage").exists());
+        assert!(root.join("Default/Cache").is_dir());
+    }
 }
