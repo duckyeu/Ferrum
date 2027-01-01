@@ -29,7 +29,11 @@ Comfortable density has 32 px tabs and rows and a 40 px toolbar, compact 28 and 
 
 The page is a rounded card with a hairline border. The gap runs along both sides and the bottom. A maximized window has no gap and no round corners, so the scroll bar reaches the edge of the screen. The corners are painted over the page by the topmost layer of the window; Chromium's window stays rectangular. `content_bounds()` is exactly the rectangle inside the hairline.
 
-With tabs beside the page the toolbar is the title bar. The sidebar has a row for a new tab, pinned tabs as a grid, the other tabs, and a foot with the number of tabs, the measured memory and buttons for History, Bookmarks, Performance and Settings. `PLACES` in `sidebar.rs` lists these buttons. Icons only is 48 px wide. A small window narrows the sidebar so that the toolbar keeps 440 px.
+With tabs beside the page the toolbar is the title bar. The sidebar has a row for a new tab, pinned tabs as a grid, the other tabs, and a foot with the number of tabs, the measured memory and buttons for History, Bookmarks, Downloads, Performance and Settings. `PLACES` in `sidebar.rs` lists these buttons. Icons only is 48 px wide. A small window narrows the sidebar so that the toolbar keeps 520 px. If less than 640 px are left beside the sidebar, the address field drops the star and the number on the shield before it drops the host.
+
+A tab group is a tinted label in the colour of the group and a 2 px line: under the label and its tabs in the strip, beside its tabs in the sidebar. A group that hides its tabs shows their number. In the icons-only sidebar the label is that number. Group colours are made from hues and keep a contrast of 3:1 to their background.
+
+Downloads, history and bookmarks are lists on hairlines with the same width, search field and row buttons. The progress of a download runs along its hairline. Forms, tab search and dialogs share the surface, border, shadow and radius of menus; the action that carries a form out is the only filled button.
 
 The address field is centred between the buttons, at most 680 px wide. At rest it shows the host brightly and the rest of the address faintly; with the keyboard in it, it shows the complete address. Suggestions have the width of the field. The new tab page holds the only address field while it is shown.
 
@@ -40,8 +44,9 @@ Springs are critically damped, can turn round at any moment and never overshoot.
 | What | How |
 | --- | --- |
 | Selected tab, segmented choice | One highlight slides to its new place |
+| Tab groups | Label and line slide along with their tabs, the tabs after a hidden group close the gap |
 | Tabs | New ones grow, closed ones shrink, neighbours follow, a dropped tab settles |
-| Menus, suggestions, dialogs, hints, messages, find bar | Fade in over a few pixels and fade out, done by the compositor without painting again |
+| Menus, suggestions, dialogs, forms, tab search, hints, messages, find bar | Fade in over a few pixels and fade out, done by the compositor without painting again |
 | Ferrum's pages | Come in over 8 px within about 140 ms and can be used from the first frame |
 | Sidebar | Slides over the page, which is resized once and not in every frame |
 
