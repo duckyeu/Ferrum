@@ -344,6 +344,14 @@ impl Browser {
             window,
             uia: Automation::new().expect("no UI Automation"),
         };
+        // Any resize repairs the frame, so look at what a person gets at the start.
+        let (mut frame, mut inside) = (RECT::default(), [POINT::default()]);
+        // SAFETY: The outputs are live locals.
+        unsafe {
+            let _ = GetWindowRect(window, &mut frame);
+            MapWindowPoints(Some(window), None, &mut inside);
+        }
+        assert_eq!(inside[0].y, frame.top, "Windows draws a second title bar");
         browser.resize(1120, 760);
         browser
     }
