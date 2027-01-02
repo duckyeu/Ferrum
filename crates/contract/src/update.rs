@@ -39,10 +39,7 @@ impl Update {
     /// Whether the user can ask for a check now.
     pub fn can_check(&self) -> bool {
         use UpdateState::*;
-        matches!(
-            self.state,
-            Unknown | Current | Waiting | Failed(_)
-        )
+        matches!(self.state, Unknown | Current | Waiting | Failed(_))
     }
 
     /// Whether this copy can be updated at all.

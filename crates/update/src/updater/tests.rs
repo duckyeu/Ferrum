@@ -96,7 +96,10 @@ fn serve(stream: TcpStream, shared: &Mutex<Pages>) -> std::io::Result<()> {
         Some(Page::Liar(bytes, length)) => (bytes.clone(), length, bytes.len()),
     };
     let status = if from > 0 {
-        format!("206 Part\r\nContent-Range: bytes {from}-{}/{length}", length - 1)
+        format!(
+            "206 Part\r\nContent-Range: bytes {from}-{}/{length}",
+            length - 1
+        )
     } else {
         "200 OK".into()
     };
@@ -148,7 +151,10 @@ fn release(folder: &Path, version: &str, engine: &str) -> Release {
     fill(&from, version, engine);
     let mut manifest = sample(version);
     let mut files = Vec::new();
-    for (kind, package) in [Kind::App, Kind::Engine].into_iter().zip(&mut manifest.packages) {
+    for (kind, package) in [Kind::App, Kind::Engine]
+        .into_iter()
+        .zip(&mut manifest.packages)
+    {
         let (index, hash) = stored_index(&from, kind).unwrap();
         let mut bytes = Vec::new();
         package::pack(&from, &index, &mut bytes).unwrap();
@@ -264,7 +270,12 @@ fn an_ordinary_update_downloads_only_the_small_package() {
     // Nothing tells this computer from others.
     let sent = place.server.shared.lock().unwrap().headers.to_lowercase();
     for line in sent.lines().filter(|l| !l.is_empty()) {
-        let allowed = ["get ", "user-agent: ferrum-updater", "host: ", "connection: "];
+        let allowed = [
+            "get ",
+            "user-agent: ferrum-updater",
+            "host: ",
+            "connection: ",
+        ];
         assert!(allowed.iter().any(|a| line.starts_with(a)), "{line}");
     }
 }
@@ -365,11 +376,7 @@ fn hostile_answers_change_nothing() {
             Page::Redirect(format!("/releases/{latest}")),
             Problem::Elsewhere,
         ),
-        (
-            &signature,
-            Page::File(stranger.to_vec()),
-            Problem::Unsigned,
-        ),
+        (&signature, Page::File(stranger.to_vec()), Problem::Unsigned),
         (&signature, Page::File(vec![0; 64]), Problem::Unsigned),
         (&signature, Page::Endless, Problem::Unknown),
         (&package, Page::File(changed), Problem::Damaged),
@@ -385,12 +392,14 @@ fn hostile_answers_change_nothing() {
         // WinHTTP ends at the length that was announced, so this lie has no effect.
         if result == Ok(Outcome::Ready("0.2.0".into())) {
             assert!(path == package, "{path}");
-            place.root.change(|s| {
-                s.current = place.installed.entry.clone();
-                s.previous = None;
-                s.trial = None;
-            })
-            .unwrap();
+            place
+                .root
+                .change(|s| {
+                    s.current = place.installed.entry.clone();
+                    s.previous = None;
+                    s.trial = None;
+                })
+                .unwrap();
             continue;
         }
         assert_eq!(result, Err(problem), "{path}");

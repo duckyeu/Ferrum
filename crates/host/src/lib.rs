@@ -87,6 +87,13 @@ pub unsafe extern "C" fn RunWinMain(
     let installed = std::env::current_exe()
         .ok()
         .and_then(|exe| ferrum_update::install::Installed::from_program(&exe));
+    // A version that does not start, for the tests. Builds for users do not contain this.
+    #[cfg(debug_assertions)]
+    if let Some(installed) = &installed
+        && std::env::var("FERRUM_TEST_BROKEN").is_ok_and(|v| v == installed.entry.version)
+    {
+        return 5;
+    }
     let mut launch = match launch::Launch::from_process() {
         Ok(launch) => launch,
         Err(error) => {
@@ -145,7 +152,13 @@ pub unsafe extern "C" fn RunWinMain(
     let window = if launch.probe {
         None
     } else {
-        match application::open(start, launch.tabs, launch.profile, root.clone(), installed.clone()) {
+        match application::open(
+            start,
+            launch.tabs,
+            launch.profile,
+            root.clone(),
+            installed.clone(),
+        ) {
             Ok(window) => Some(window),
             Err(_) => return 6,
         }

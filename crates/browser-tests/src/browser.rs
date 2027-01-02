@@ -5,17 +5,20 @@ use crate::uia::{Automation, Element};
 use ferrum_ui::win::shot::Picture;
 use std::cell::Cell;
 use std::path::Path;
-use std::process::Child;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+    WaitForSingleObject,
+};
 use windows::Win32::UI::Accessibility::{UIA_CONTROLTYPE_ID, UIA_TabItemControlTypeId};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, Owned, PCWSTR, w};
 
 const PATIENCE: Duration = Duration::from_secs(12);
 
@@ -57,8 +60,40 @@ pub const CTRL_SHIFT: Mods = Mods {
     ..CTRL
 };
 
+/// A browser that this program started, or that a launcher did.
+struct Process {
+    id: u32,
+    handle: Owned<HANDLE>,
+}
+
+impl Process {
+    #[track_caller]
+    fn open(id: u32) -> Self {
+        let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
+        // SAFETY: The handle is closed by its owner.
+        let handle = unsafe { OpenProcess(rights, false, id).map(|h| Owned::new(h)) };
+        Self {
+            id,
+            handle: handle.expect("the browser is gone"),
+        }
+    }
+
+    /// The exit code once it ended.
+    fn end(&self) -> Option<u32> {
+        let mut code = 0;
+        // SAFETY: The handle is open and the output is a live local.
+        unsafe {
+            if WaitForSingleObject(*self.handle, 0) != WAIT_OBJECT_0 {
+                return None;
+            }
+            GetExitCodeProcess(*self.handle, &mut code).ok()?;
+        }
+        Some(code)
+    }
+}
+
 pub struct Browser {
-    process: Child,
+    process: Process,
     pub window: HWND,
     uia: Automation,
 }
@@ -133,6 +168,23 @@ fn window_of(process: u32, class: &str) -> Option<HWND> {
         last = Some(window);
     }
     None
+}
+
+/// Process and window of every browser on this desktop.
+fn browser_windows() -> Vec<(u32, HWND)> {
+    let (mut found, mut last) = (Vec::new(), None);
+    // SAFETY: Plain queries of windows. The output is a live local.
+    unsafe {
+        while let Ok(next) = FindWindowExW(None, last, w!("Ferrum.BrowserWindow"), PCWSTR::null()) {
+            let mut owner = 0;
+            GetWindowThreadProcessId(next, Some(&mut owner));
+            if IsWindowVisible(next).as_bool() {
+                found.push((owner, next));
+            }
+            last = Some(next);
+        }
+    }
+    found
 }
 
 /// Class and title of everything a process shows.
@@ -337,10 +389,27 @@ impl Browser {
                 .filter(|&w| unsafe { IsWindowVisible(w) }.as_bool());
             window.is_some()
         });
-        let window = window.unwrap_or_default();
+        Self::attach(id, window.unwrap_or_default())
+    }
+
+    /// The next browser window that appears on this desktop, whoever started it.
+    #[track_caller]
+    pub fn appears(except: Option<u32>, limit: Duration) -> Self {
+        let mut found = None;
+        let ok = soon(limit, || {
+            found = browser_windows().into_iter().find(|w| Some(w.0) != except);
+            found.is_some()
+        });
+        assert!(ok, "no browser window appeared");
+        let (id, window) = found.unwrap_or_default();
+        Self::attach(id, window)
+    }
+
+    #[track_caller]
+    fn attach(id: u32, window: HWND) -> Self {
         CURRENT.set(Some(window));
         let browser = Self {
-            process,
+            process: Process::open(id),
             window,
             uia: Automation::new().expect("no UI Automation"),
         };
@@ -389,7 +458,7 @@ impl Browser {
         at[2] = elapsed();
         let uia = Automation::new().expect("no UI Automation");
         let browser = Self {
-            process,
+            process: Process::open(id),
             window,
             uia,
         };
@@ -439,11 +508,11 @@ impl Browser {
     }
 
     pub fn id(&self) -> u32 {
-        self.process.id()
+        self.process.id
     }
 
     pub fn has_ended(&mut self) -> bool {
-        !matches!(self.process.try_wait(), Ok(None))
+        self.process.end().is_some()
     }
 
     /// Closes the window and expects a clean end.
@@ -455,9 +524,12 @@ impl Browser {
 
     /// Ends the browser without a chance to clean up.
     #[track_caller]
-    pub fn crash(mut self) {
-        self.process.kill().expect("the browser did not end");
-        let _ = self.process.wait();
+    pub fn crash(self) {
+        // SAFETY: The handle is open and has this right.
+        unsafe {
+            TerminateProcess(*self.process.handle, 1).expect("the browser did not end");
+            WaitForSingleObject(*self.process.handle, INFINITE);
+        }
         CURRENT.set(None);
         // Its helpers hold files of the profile until they notice.
         std::thread::sleep(Duration::from_millis(1500));
@@ -471,12 +543,12 @@ impl Browser {
     pub fn wait_end(&mut self) {
         let mut status = None;
         wait("the end of the browser", || {
-            status = self.process.try_wait().ok().flatten();
+            status = self.process.end();
             status.is_some()
         });
         CURRENT.set(None);
         let status = status.unwrap_or_default();
-        assert!(status.success(), "the browser ended with {status}");
+        assert_eq!(status, 0, "the browser ended with an error");
     }
 
     // The window

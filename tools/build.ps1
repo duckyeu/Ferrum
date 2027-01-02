@@ -36,8 +36,20 @@ if ($Check) {
 }
 $mode = 'debug'
 if ($Release) { $flags += '--release'; $mode = 'release' }
-cargo build -p ferrum @flags
-if ($LASTEXITCODE) { throw 'Browser build failed.' }
+$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+if ($Release) {
+    # A fresh Windows has no Visual C++ runtime, and nobody needs to know where this was
+    # built. Later paths win, so the more exact ones come last.
+    $homes = @(@($env:USERPROFILE,'~'), @($cargo,'cargo'), @($root,'ferrum'))
+    $maps = $homes | ForEach-Object { "--remap-path-prefix=$($_[0])=$($_[1])" }
+    $env:CARGO_ENCODED_RUSTFLAGS = (@('-Ctarget-feature=+crt-static') + $maps) -join [char]0x1f
+}
+try {
+    cargo build -p ferrum -p ferrum-launcher @flags
+    if ($LASTEXITCODE) { throw 'Browser build failed.' }
+} finally {
+    Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+}
 Copy-Item -LiteralPath "$env:CEF_PATH\bootstrap.exe" -Destination "$target\$mode\Ferrum.exe" -Force
 Write-Host "Built $target\$mode\Ferrum.exe"
 if ($Smoke) {

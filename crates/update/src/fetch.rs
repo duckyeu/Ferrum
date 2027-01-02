@@ -81,7 +81,9 @@ impl Source {
 
     /// Whether Ferrum may ask this address, first or after a redirect.
     fn allows(&self, url: &Url) -> bool {
-        if !url.username().is_empty() || url.password().is_some() || url.as_str().len() > MAX_ADDRESS
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.as_str().len() > MAX_ADDRESS
         {
             return false;
         }
@@ -298,7 +300,12 @@ fn go_on(stop: &AtomicBool) -> Result<(), Problem> {
 }
 
 /// A small file, at most `limit` bytes.
-pub fn get(source: &Source, url: &Url, limit: usize, stop: &AtomicBool) -> Result<Vec<u8>, Problem> {
+pub fn get(
+    source: &Source,
+    url: &Url,
+    limit: usize,
+    stop: &AtomicBool,
+) -> Result<Vec<u8>, Problem> {
     let (answer, _) = open(source, url, 0)?;
     let mut bytes = vec![0; limit + 1];
     let mut used = 0;

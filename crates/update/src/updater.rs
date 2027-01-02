@@ -41,7 +41,10 @@ fn download(
 ) -> Result<Vec<PathBuf>, Problem> {
     let folder = installed.root.downloads();
     fs::create_dir_all(&folder)?;
-    let names: Vec<String> = wanted.iter().map(|p| format!("{}.part", p.sha256)).collect();
+    let names: Vec<String> = wanted
+        .iter()
+        .map(|p| format!("{}.part", p.sha256))
+        .collect();
     // What belongs to another release will never be finished.
     for entry in fs::read_dir(&folder)?.flatten() {
         if !names.iter().any(|n| entry.file_name() == n.as_str()) {

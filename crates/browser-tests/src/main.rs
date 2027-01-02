@@ -88,7 +88,7 @@ impl Test {
         Some(Browser::launch(command))
     }
 
-    fn is_debug(&self) -> bool {
+    pub fn is_debug(&self) -> bool {
         self.exe.parent().is_some_and(|dir| dir.ends_with("debug"))
     }
 

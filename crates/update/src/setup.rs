@@ -395,10 +395,7 @@ mod tests {
         let state = root.state().unwrap();
         assert_eq!(state.current.version, "0.2.0");
         assert_eq!(state.previous.unwrap().version, "0.1.0");
-        assert_eq!(
-            install(&places, &from),
-            Err(Refusal::Newer("0.2.0".into()))
-        );
+        assert_eq!(install(&places, &from), Err(Refusal::Newer("0.2.0".into())));
         places.renew(&root, "0.3.0").unwrap();
         assert_eq!(read("DisplayVersion").as_deref(), Some("0.3.0"));
 

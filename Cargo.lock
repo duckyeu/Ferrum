@@ -205,6 +205,7 @@ name = "browser-tests"
 version = "0.1.0"
 dependencies = [
  "ferrum-ui",
+ "ferrum-update",
  "rcgen",
  "rusqlite",
  "rustls",

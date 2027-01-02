@@ -26,6 +26,29 @@ pub fn index_name(kind: Kind) -> &'static str {
     }
 }
 
+/// What comes from CEF unchanged, besides everything in `locales`. Its starter does too, but
+/// it has the name of the program that runs, so it stays with the app.
+pub const ENGINE: [&str; 14] = [
+    "chrome_elf.dll",
+    "libcef.dll",
+    "icudtl.dat",
+    "v8_context_snapshot.bin",
+    "resources.pak",
+    "chrome_100_percent.pak",
+    "chrome_200_percent.pak",
+    "d3dcompiler_47.dll",
+    "dxcompiler.dll",
+    "vk_swiftshader.dll",
+    "vk_swiftshader_icd.json",
+    "vulkan-1.dll",
+    "LICENSE.txt",
+    "CREDITS.html",
+];
+
+pub fn is_engine(path: &str) -> bool {
+    path.starts_with("locales/") || ENGINE.contains(&path)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
@@ -77,7 +100,12 @@ fn is_index(path: &str) -> bool {
 
 impl Index {
     /// Hashes files of a folder.
-    pub fn of(folder: &Path, kind: Kind, version: &str, mut paths: Vec<String>) -> io::Result<Self> {
+    pub fn of(
+        folder: &Path,
+        kind: Kind,
+        version: &str,
+        mut paths: Vec<String>,
+    ) -> io::Result<Self> {
         paths.sort_unstable();
         let mut files = Vec::with_capacity(paths.len());
         for path in paths {
@@ -101,8 +129,8 @@ impl Index {
         if bytes.len() > MAX_INDEX as usize {
             return Err(damaged("The list of files is too long"));
         }
-        let index: Self =
-            serde_json::from_slice(bytes).map_err(|_| damaged("The list of files is unreadable"))?;
+        let index: Self = serde_json::from_slice(bytes)
+            .map_err(|_| damaged("The list of files is unreadable"))?;
         index.check()?;
         Ok(index)
     }
@@ -259,9 +287,7 @@ impl Read for Chain<'_> {
 fn blocks(total: u64) -> impl Iterator<Item = usize> {
     let whole = total / BLOCK as u64;
     let rest = (total % BLOCK as u64) as usize;
-    (0..whole)
-        .map(|_| BLOCK)
-        .chain((rest > 0).then_some(rest))
+    (0..whole).map(|_| BLOCK).chain((rest > 0).then_some(rest))
 }
 
 /// Writes a package.
@@ -368,7 +394,9 @@ pub fn unpack(
                 Some(now) => now,
                 None => Target::new(folder, items.next().ok_or_else(|| damaged("Too much"))?)?,
             };
-            let part = rest.len().min(usize::try_from(now.missing).unwrap_or(rest.len()));
+            let part = rest
+                .len()
+                .min(usize::try_from(now.missing).unwrap_or(rest.len()));
             now.file.write_all(&rest[..part])?;
             now.hash.add(&rest[..part])?;
             now.missing -= part as u64;
@@ -606,7 +634,9 @@ mod tests {
             list("1.0.0", vec![item("a", 200 << 20)]),
             list(
                 "1.0.0",
-                (0..=MAX_FILES).map(|n| item(&format!("f{n:05}"), 1)).collect(),
+                (0..=MAX_FILES)
+                    .map(|n| item(&format!("f{n:05}"), 1))
+                    .collect(),
             ),
         ] {
             assert!(bad.check().is_err());

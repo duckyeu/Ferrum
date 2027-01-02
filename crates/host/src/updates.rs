@@ -293,8 +293,5 @@ pub fn restart(installed: &Installed, profile: &str) -> bool {
     if profile != "default" {
         command.args(["--profile", profile]);
     }
-    command
-        .current_dir(installed.root.path())
-        .spawn()
-        .is_ok()
+    command.current_dir(installed.root.path()).spawn().is_ok()
 }

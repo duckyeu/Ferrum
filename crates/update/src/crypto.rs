@@ -317,7 +317,10 @@ mod tests {
             hex(&sha256(b"abc").unwrap()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        assert_eq!(sha256_of(&b"abc"[..]).unwrap(), (sha256(b"abc").unwrap(), 3));
+        assert_eq!(
+            sha256_of(&b"abc"[..]).unwrap(),
+            (sha256(b"abc").unwrap(), 3)
+        );
         // RFC 6979, appendix A.2.5: P-256, SHA-256, message "sample".
         let key = unhex::<64>(
             "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6\

@@ -9,6 +9,7 @@ mod pages;
 mod privacy;
 mod security;
 mod session;
+mod updates;
 mod web;
 
 use crate::Case;
@@ -57,6 +58,10 @@ pub const ALL: &[Case] = &[
     ("web-menus", web::menus),
     ("web-fullscreen", web::fullscreen),
     ("web-tools", web::tools),
+    ("updates-folder", updates::folder),
+    ("updates-install", updates::install),
+    ("updates-broken", updates::broken),
+    ("updates-release", updates::release),
     ("asks-permissions", asks::permissions),
     ("asks-embedded", asks::embedded),
     ("asks-private", asks::private),

@@ -4,7 +4,7 @@ use ferrum_update::crypto::{PublicKey, hex, sha256_of};
 use ferrum_update::manifest::{
     FILE, Kind, MAX_BYTES, Manifest, Package, SCHEMA, SIGNATURE_FILE, Standing, Verdict, Version,
 };
-use ferrum_update::package::{self, Index, files_in, index_name, stored_index};
+use ferrum_update::package::{self, Index, files_in, index_name, is_engine, stored_index};
 use ferrum_update::{CHANNEL, PLATFORM, PRODUCT, now};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -14,29 +14,6 @@ use std::sync::atomic::AtomicBool;
 const KINDS: [Kind; 2] = [Kind::App, Kind::Engine];
 const DAY: u64 = 24 * 3600;
 static GO: AtomicBool = AtomicBool::new(false);
-
-/// What comes from CEF unchanged. `Ferrum.exe` does too, but it carries the name of the
-/// program that runs, so it stays with the app.
-fn is_engine(path: &str) -> bool {
-    path.starts_with("locales/")
-        || matches!(
-            path,
-            "chrome_elf.dll"
-                | "libcef.dll"
-                | "icudtl.dat"
-                | "v8_context_snapshot.bin"
-                | "resources.pak"
-                | "chrome_100_percent.pak"
-                | "chrome_200_percent.pak"
-                | "d3dcompiler_47.dll"
-                | "dxcompiler.dll"
-                | "vk_swiftshader.dll"
-                | "vk_swiftshader_icd.json"
-                | "vulkan-1.dll"
-                | "LICENSE.txt"
-                | "CREDITS.html"
-        )
-}
 
 fn refuse(text: impl Into<String>) -> io::Error {
     io::Error::other(text.into())
@@ -49,10 +26,7 @@ pub fn index(folder: &Path, version: &str, engine: &str) -> io::Result<()> {
         .into_iter()
         .filter(|path| KINDS.iter().all(|k| path != index_name(*k)))
         .partition(|path| !is_engine(path));
-    for (kind, version, files) in [
-        (Kind::App, version, ours),
-        (Kind::Engine, engine, chromium),
-    ] {
+    for (kind, version, files) in [(Kind::App, version, ours), (Kind::Engine, engine, chromium)] {
         let list = Index::of(folder, kind, version, files)?.bytes()?;
         fs::write(folder.join(index_name(kind)), list)?;
     }
@@ -233,7 +207,10 @@ mod tests {
         let renewed = renew(&at("out"), &trusted, &keys, 200).unwrap();
         assert!(renewed.expires > made.expires && renewed.packages == made.packages);
         assert!(renew(&at("out"), &trusted, &keys, 1000).is_err(), "years");
-        assert!(make(&at("app"), &at("out"), &keys, 90).is_err(), "not empty");
+        assert!(
+            make(&at("app"), &at("out"), &keys, 90).is_err(),
+            "not empty"
+        );
         let package = at("out").join(&made.packages[0].name);
         let mut bytes = fs::read(&package).unwrap();
         *bytes.last_mut().unwrap() ^= 1;

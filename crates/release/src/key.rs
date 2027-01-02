@@ -46,7 +46,9 @@ fn protect(data: &[u8], seal: bool) -> io::Result<Vec<u8>> {
             CryptUnprotectData(&data, null_mut(), &context, null(), null(), quiet, &mut out)
         };
         if done == 0 || out.pbData.is_null() {
-            return Err(wrong("This key belongs to another Windows user or computer"));
+            return Err(wrong(
+                "This key belongs to another Windows user or computer",
+            ));
         }
         let bytes = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
         let copy = bytes.to_vec();
@@ -122,7 +124,9 @@ impl Key {
     /// A copy that only a passphrase protects, for a safe place away from this computer.
     pub fn back_up(&self, file: &Path, passphrase: &[u8]) -> io::Result<()> {
         if self.test || passphrase.len() < 16 {
-            return Err(wrong("A backup needs a real key and a passphrase of at least 16 characters"));
+            return Err(wrong(
+                "A backup needs a real key and a passphrase of at least 16 characters",
+            ));
         }
         let mut salt = [0; 32];
         // SAFETY: The output is a live local of this length.

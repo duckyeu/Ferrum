@@ -267,7 +267,10 @@ impl Root {
             .filter(|e| self.is_complete(e))
             .collect();
         found.sort_by_key(Entry::number);
-        found.pop().map(State::new).ok_or(ErrorKind::NotFound.into())
+        found
+            .pop()
+            .map(State::new)
+            .ok_or(ErrorKind::NotFound.into())
     }
 
     pub fn state(&self) -> io::Result<State> {
@@ -278,10 +281,14 @@ impl Root {
     pub fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> io::Result<T> {
         let lock = lock_file(&self.0, "state.lock")?;
         lock.lock()?;
-        let before = self.state()?;
-        let mut state = before.clone();
+        // What had to be guessed is always written, so it is guessed only once.
+        let before = self.read().ok();
+        let mut state = match &before {
+            Some(state) => state.clone(),
+            None => self.rescue()?,
+        };
         let result = change(&mut state);
-        if state != before || !self.0.join(STATE).is_file() {
+        if before.as_ref() != Some(&state) {
             self.write(&state)?;
         }
         Ok(result)
@@ -499,9 +506,9 @@ impl Installed {
     pub fn proved(&self) -> io::Result<bool> {
         let news = match self.root.state() {
             Ok(state) if state.trial.is_none() => Ok(false),
-            _ => self.root.change(|state| {
-                state.current == self.entry && state.trial.take().is_some()
-            }),
+            _ => self
+                .root
+                .change(|state| state.current == self.entry && state.trial.take().is_some()),
         };
         process::tell_started();
         news
@@ -618,10 +625,16 @@ pub(crate) mod tests {
         fs::write(folder.join("libcef.dll"), format!("engine {engine}")).unwrap();
         fs::write(folder.join("locales/en-US.pak"), b"words").unwrap();
         let app = [PROGRAM, LIBRARY, LAUNCHER].map(String::from).to_vec();
-        let rest = ["libcef.dll", "locales/en-US.pak"].map(String::from).to_vec();
+        let rest = ["libcef.dll", "locales/en-US.pak"]
+            .map(String::from)
+            .to_vec();
         for (kind, version, files) in [(Kind::App, version, app), (Kind::Engine, engine, rest)] {
             let index = Index::of(folder, kind, version, files).unwrap();
-            fs::write(folder.join(package::index_name(kind)), index.bytes().unwrap()).unwrap();
+            fs::write(
+                folder.join(package::index_name(kind)),
+                index.bytes().unwrap(),
+            )
+            .unwrap();
         }
     }
 
@@ -635,8 +648,7 @@ pub(crate) mod tests {
     }
 
     pub fn fresh(folder: &tempfile::TempDir) -> Root {
-        Root::at(folder.path().join("Programs"))
-            .prepared()
+        Root::at(folder.path().join("Programs")).prepared()
     }
 
     impl Root {
@@ -696,10 +708,16 @@ pub(crate) mod tests {
         let one = add(&root, "0.1.0");
         let state = root.state().unwrap();
         assert_eq!((&state.current, &state.previous), (&one, &None));
-        assert_eq!(state.trial, None, "a first version has nothing to go back to");
+        assert_eq!(
+            state.trial, None,
+            "a first version has nothing to go back to"
+        );
         let two = add(&root, "0.2.0");
         let state = root.state().unwrap();
-        assert_eq!((&state.current, &state.previous), (&two, &Some(one.clone())));
+        assert_eq!(
+            (&state.current, &state.previous),
+            (&two, &Some(one.clone()))
+        );
         assert!(state.trial.is_some());
         assert_eq!(state.highest, 2000);
         // The second one never ran, so the first one stays the one to go back to.
@@ -828,7 +846,11 @@ pub(crate) mod tests {
         let mut actor = Actor::default();
         launch(&root, &mut actor).unwrap();
         assert_eq!(actor.started, ["0.1.0"]);
-        for state in ["", "{}", "{\"schema\":1,\"current\":{\"version\":\"0.1.0\",\"folder\":\"..\"}}"] {
+        for state in [
+            "",
+            "{}",
+            "{\"schema\":1,\"current\":{\"version\":\"0.1.0\",\"folder\":\"..\"}}",
+        ] {
             fs::write(root.0.join(STATE), state).unwrap();
             let mut actor = Actor::default();
             launch(&root, &mut actor).unwrap();
@@ -862,7 +884,10 @@ pub(crate) mod tests {
             .unwrap();
         root.installed(&all[3]).settle().unwrap();
         let left = |n: usize| root.folder(&all[n]).is_dir();
-        assert_eq!([left(0), left(1), left(2), left(3)], [true, false, true, true]);
+        assert_eq!(
+            [left(0), left(1), left(2), left(3)],
+            [true, false, true, true]
+        );
         assert!(root.is_complete(&all[0]));
         assert!(root.is_running());
         assert!(!root.versions().join(".new-1-0").exists());
@@ -889,13 +914,18 @@ pub(crate) mod tests {
             let switched = complete.and_then(|entry| root.switch(entry, &work));
             assert!(switched.is_err(), "{missing}");
         }
-        assert!(root.switch(Entry::new(Version(0, 9, 0), "abcdef01"), &work).is_err());
+        assert!(
+            root.switch(Entry::new(Version(0, 9, 0), "abcdef01"), &work)
+                .is_err()
+        );
         assert_eq!(fs::read(root.0.join(STATE)).unwrap(), before);
         assert!(root.is_complete(&one));
         let names = fs::read_dir(root.versions()).unwrap().flatten();
-        assert!(!names.map(|e| e.file_name()).any(|n| {
-            n.to_string_lossy().starts_with(STAGING)
-        }));
+        assert!(
+            !names
+                .map(|e| e.file_name())
+                .any(|n| { n.to_string_lossy().starts_with(STAGING) })
+        );
     }
 
     #[test]

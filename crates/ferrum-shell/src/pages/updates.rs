@@ -12,12 +12,7 @@ const OFF: &str = "Automatic updates are off. Chromium is a target of attacks, s
 
 /// A sentence about the state, and what can be done about it.
 fn status(state: &UpdateState, automatic: bool) -> (Cow<'static, str>, Control) {
-    let check = || {
-        Control::Button(
-            "Check now",
-            Msg::Do(Command::Update(UpdateAction::Check)),
-        )
-    };
+    let check = || Control::Button("Check now", Msg::Do(Command::Update(UpdateAction::Check)));
     let word = |text: &str| Control::Text(text.into());
     match state {
         UpdateState::NotInstalled => (
