@@ -94,7 +94,6 @@ impl Process {
 
 /// Starts a program that ends by itself and returns its number. Windows keeps nothing of it
 /// that needs a `wait`.
-#[expect(clippy::zombie_processes)]
 pub fn start(mut command: std::process::Command) -> u32 {
     let process = command.spawn();
     process.expect("the program did not start").id()
