@@ -37,6 +37,15 @@ Only the holder of the key. GitHub, its download servers and the encrypted conne
 
 An update downloads the engine only if no installed version has the same one. Otherwise its files are checked against their hashes and linked into the new folder (NTFS hard links), which takes no space. If the disk has no links they are copied. A broken download continues where it stopped.
 
+Measured with a release build of 0.1.0 on 2 January 2027:
+
+| | Download | Unpacked |
+| --- | --- | --- |
+| app, which is an ordinary update | 3.6 MB | 12.5 MB |
+| engine | 135.3 MB | 440.7 MB |
+| manifest and signature, which is a check | 875 bytes | |
+| archive for the first installation | 199.2 MB | 453.2 MB |
+
 The format is simple: a list of files with size and SHA-256, then their contents in blocks of 32 MiB, packed with LZMS by the Windows Compression API. Paths with `..`, drives, streams, device names, links or a second spelling of the same name are refused, as are wrong sizes, wrong hashes and anything after the end.
 
 ## On the disk
