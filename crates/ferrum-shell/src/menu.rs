@@ -228,7 +228,7 @@ impl Shell {
             items.extend([
                 Item::Line,
                 Item::new(
-                    Icon::Reopen,
+                    Icon::Update,
                     "Restart to update",
                     "",
                     send(Command::Update(UpdateAction::Restart)),

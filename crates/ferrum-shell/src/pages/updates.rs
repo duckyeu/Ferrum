@@ -120,7 +120,7 @@ impl Shell {
         IconButton {
             width: self.m.control + 4.0,
             height: self.m.control,
-            ..IconButton::new(Icon::Reopen, &label, "update")
+            ..IconButton::new(Icon::Update, &label, "update")
         }
         .show(
             ui,

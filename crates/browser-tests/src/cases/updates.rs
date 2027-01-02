@@ -299,12 +299,13 @@ pub fn install(test: &Test) {
     b.answer(IDNO);
     b.wait_page("Typed");
     b.click("update");
+    let tabs = b.tabs().len();
     b.answer(IDYES);
     let old = b.id();
     b.wait_end();
     let b = Browser::appears(Some(old), Duration::from_secs(30));
     assert_eq!(running(&b), NEW);
-    b.wait_tabs(2);
+    b.wait_tabs(tabs);
     b.wait_page("Empty field");
     b.open("ferrum://passwords", "Passwords");
     b.need_named("vault-site.test, synthetic-user");

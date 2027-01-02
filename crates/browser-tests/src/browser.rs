@@ -92,10 +92,12 @@ impl Process {
     }
 }
 
-/// Starts a program that ends by itself. Windows keeps nothing of it that needs a `wait`.
+/// Starts a program that ends by itself and returns its number. Windows keeps nothing of it
+/// that needs a `wait`.
 #[expect(clippy::zombie_processes)]
-pub fn start(mut command: std::process::Command) -> std::process::Child {
-    command.spawn().expect("the program did not start")
+pub fn start(mut command: std::process::Command) -> u32 {
+    let process = command.spawn();
+    process.expect("the program did not start").id()
 }
 
 pub struct Browser {
@@ -438,8 +440,7 @@ impl Browser {
     #[track_caller]
     pub fn start_timed(test: &Test, arguments: &[&str], title: &str) -> (Self, [f64; 3]) {
         let begin = Instant::now();
-        let process = start(test.command(arguments));
-        let id = process.id();
+        let id = start(test.command(arguments));
         let mut window = HWND::default();
         let mut at = [0.0; 3];
         let elapsed = || begin.elapsed().as_secs_f64() * 1000.0;
