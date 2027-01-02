@@ -2,7 +2,7 @@
 
 A Chromium browser for Windows, written in Rust. Pages are rendered by the Chromium Embedded Framework in its sandbox. Everything around them, from the tab strip to the settings, is drawn by a small native toolkit in this repository, without a web page or Electron in between.
 
-**This is a development build. There are no releases and no update service yet, so do not use it as your daily browser.**
+**This is a development build. There are no releases yet and so no updates, so do not use it as your daily browser.**
 
 ## Build
 
@@ -28,6 +28,9 @@ The first build downloads the pinned CEF archive and checks it against the SHA-2
 | `crates/resources` | Process measurements and memory policy |
 | `crates/ferrum-ui` | The toolkit: layout, painting, motion, accessibility |
 | `crates/ferrum-shell` | The browser's interface |
+| `crates/update` | Signed updates and installed versions |
+| `crates/launcher` | Starts the installed version, installs and removes Ferrum |
+| `crates/release` | Makes and signs the files of a release |
 | `crates/browser-tests` | Tests that drive the real browser |
 
 [Using Ferrum](docs/guide.md) is the guide for users, [TASKS.md](TASKS.md) lists what works and what is missing. [ARCHITECTURE.md](ARCHITECTURE.md) explains the boundaries, [docs/testing.md](docs/testing.md) the tests, [ROADMAP.md](ROADMAP.md) what is planned.

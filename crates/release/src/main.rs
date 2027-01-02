@@ -102,8 +102,9 @@ fn passphrase(question: &str) -> io::Result<String> {
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-/// Opens the keys and decides who is trusted. Real keys must be known to the browser, and a
-/// test key never stands beside a real one.
+/// Opens the keys and decides who is trusted. The first one must be known to this browser. A
+/// second one may be an old key that only installed copies still know. A test key never
+/// stands beside a real one.
 fn trust(files: &[String]) -> io::Result<(Vec<Key>, Vec<PublicKey>)> {
     let known = parse_keys(include_str!("../../update/release-keys.txt"))
         .ok_or_else(|| io::Error::other("release-keys.txt is damaged"))?;
@@ -122,7 +123,8 @@ fn trust(files: &[String]) -> io::Result<(Vec<Key>, Vec<PublicKey>)> {
     if known.is_empty() {
         return Err(io::Error::other("release-keys.txt has no key yet"));
     }
-    if keys.iter().any(|k| !known.contains(&k.private.public())) {
+    let first = keys.first().map(|k| k.private.public());
+    if first.is_some_and(|k| !known.contains(&k)) {
         return Err(io::Error::other(
             "release-keys.txt does not have this key, so no browser would accept it",
         ));

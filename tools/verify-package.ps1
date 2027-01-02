@@ -8,8 +8,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot\sdk.ps1"
 $package = Get-Item -LiteralPath $Directory
-if (!$package.PSIsContainer -or $package.Name -notmatch '^Ferrum-([0-9.]+)-win64-dev-([a-f0-9]{12})$') {
-    throw 'Select the versioned Ferrum development package directory.'
+if (!$package.PSIsContainer -or $package.Name -notmatch '^Ferrum-([0-9.]+)-win64-(?:dev|stable)-([a-f0-9]{12})$') {
+    throw 'Select the versioned Ferrum package directory.'
 }
 $prefix = $Matches[2]
 if (!$ExpectedSha256) {

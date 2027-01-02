@@ -1,5 +1,7 @@
 [CmdletBinding()]
-param([switch]$Offline, [switch]$Smoke)
+# -Public makes the folder that tools/release.ps1 publishes. Without it the package says that it
+# is for local checks only.
+param([switch]$Offline, [switch]$Smoke, [switch]$Public)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -17,6 +19,8 @@ $revision = git rev-parse --verify HEAD
 if ($LASTEXITCODE) { throw 'A source revision is required for a versioned package.' }
 $changes = @(git status --porcelain --untracked-files=normal)
 if ($LASTEXITCODE) { throw 'Could not identify source state.' }
+if ($Public -and $changes.Count) { throw 'A public package needs a clean source tree.' }
+$kind = if ($Public) { 'stable' } else { 'dev' }
 $dist = Join-Path $project 'dist'
 $null = New-Item -ItemType Directory -Force -Path $dist
 $stageName = 'stage-' + [Guid]::NewGuid().ToString('N').Substring(0,16)
@@ -31,6 +35,7 @@ try {
     # Cargo output tree, which can include unrelated tooling, PDBs or stale DLLs.
     Copy-Item -LiteralPath "$project\target\release\ferrum.dll" -Destination $stage
     Copy-Item -LiteralPath "$cef\bootstrap.exe" -Destination "$stage\Ferrum.exe"
+    Copy-Item -LiteralPath "$project\target\release\ferrum-launcher.exe" -Destination "$stage\Install-Ferrum.exe"
     foreach ($name in @(
         'chrome_elf.dll','libcef.dll','icudtl.dat','v8_context_snapshot.bin','resources.pak',
         'chrome_100_percent.pak','chrome_200_percent.pak','d3dcompiler_47.dll','dxcompiler.dll',
@@ -41,7 +46,7 @@ try {
     $build = [ordered]@{
         product = 'Ferrum'
         version = $version
-        channel = 'local-development'
+        channel = if ($Public) { 'stable' } else { 'local-development' }
         signed = $false
         sourceRevision = $revision
         sourceModified = ($changes.Count -gt 0)
@@ -54,7 +59,22 @@ try {
         cefTreeSha256 = (Get-Content -Raw -LiteralPath "$PSScriptRoot\sdk.sha256").Trim()
     }
     [IO.File]::WriteAllText("$stage\BUILD.json",($build | ConvertTo-Json),$utf8)
-    [IO.File]::WriteAllText("$stage\DEVELOPMENT.txt",@'
+    if ($Public) {
+        [IO.File]::WriteAllText("$stage\README.txt",@'
+Ferrum for Windows x64
+
+Start Install-Ferrum.exe to install Ferrum for your Windows account. It needs no administrator
+and keeps itself up to date. The folder can be deleted afterwards.
+
+Ferrum.exe also runs from this folder without an installation. Such a copy does not update
+itself, so it does not get security fixes.
+
+The programs carry no Windows signature, so Windows may warn before the first start. Only take
+this file from https://github.com/duckyeu/Ferrum/releases.
+Notices are in LICENSE.txt, CREDITS.html, RUST-DEPENDENCIES.txt and licenses.
+'@,$utf8)
+    } else {
+        [IO.File]::WriteAllText("$stage\DEVELOPMENT.txt",@'
 Ferrum for Windows x64
 Unsigned engineering build for local validation only. No automatic security updates.
 Do not distribute, use for sensitive browsing or register as the default browser.
@@ -62,8 +82,13 @@ Keep Ferrum.exe, ferrum.dll, the Chromium runtime, locales and notices together.
 Launch under a disposable profile with Ferrum.exe --profile evaluation
 Local application state is stored in %LOCALAPPDATA%\Ferrum\Profiles\evaluation.
 '@,$utf8)
+    }
+    # The lists of files that an installation and an update compare with.
+    if ($pin.name -notmatch 'chromium-(\d+\.\d+\.\d+\.\d+)') { throw 'The SDK pin has no Chromium version.' }
+    cargo run -q -p ferrum-release --locked --offline -- index --folder $stage --version $version --engine $Matches[1]
+    if ($LASTEXITCODE) { throw 'The lists of files could not be written.' }
     $hash = Get-FerrumTreeDigest $stage
-    $name = "Ferrum-$version-win64-dev-" + $hash.Substring(0,12)
+    $name = "Ferrum-$version-win64-$kind-" + $hash.Substring(0,12)
     $output = Join-Path $dist $name
     $owned = (Resolve-Path -LiteralPath $stage).Path
     if ((Split-Path -Parent $owned) -ne $dist -or (Split-Path -Leaf $owned) -ne $stageName -or
@@ -80,7 +105,7 @@ Local application state is stored in %LOCALAPPDATA%\Ferrum\Profiles\evaluation.
         if ((Get-FerrumTreeDigest $output) -ne $hash) { throw 'Package changed while running its checks.' }
     }
     [IO.File]::WriteAllText("$output.sha256",$hash,$utf8)
-    Write-Host "Local development build at $output\Ferrum.exe"
+    Write-Host "Package at $output"
     Write-Host "Tree SHA-256 $hash"
 } finally {
     if (Test-Path -LiteralPath $stage) {

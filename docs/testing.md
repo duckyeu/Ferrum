@@ -21,6 +21,7 @@ cargo run -p browser-tests -- --keep             keeps pictures of every step
 | privacy | Refused tracker requests and exceptions, cookies of a framed site, Global Privacy Control, HTTPS first with the way back, an own DNS server, clearing one site |
 | session | Tab groups, every tab layout with a live page, window resizing, lazy session restore, settings, separate profiles, private windows that leave nothing behind |
 | lifecycle | Hidden pages that stop, automatic freezing and closing, what protects a page from it, the command that frees memory, sleep and waking with measured memory, forms that are never sent twice, pages that keep the window open |
+| updates | Installing from a folder, an update that fetches only the app, the restart with the same tabs, a version that does not start and the way back, private windows and metered connections, removal, and that release builds have no switches for tests |
 
 `cargo test --workspace` covers the parts without a browser. Each test of the shell also reads the whole interface through the accessibility consumer, which refuses broken references and controls without a name.
 

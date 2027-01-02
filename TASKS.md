@@ -11,6 +11,6 @@ What is done is merged and covered by tests ([docs/testing.md](docs/testing.md))
 | Privacy | Trackers, third-party cookies, Global Privacy Control, HTTPS first, secure DNS, clearing data | Filter lists with updates |
 | Memory | Background tabs rest on their own, memory of each tab, lazy session restore | Uploads in service workers and WebSockets are not seen |
 | Passwords | The encrypted store exists as a library (`crates/vault`) and is not connected | Its interface, a test of a real Windows Hello prompt |
-| Release | Local package with licence check | Chromium 160 (this is 158), signing, installer, secure updates, Windows 10 tests, security review |
+| Release | Local package with licence check, installation for one user, signed automatic updates, tools for a release | Chromium 160 (this is 158), a release key, Windows signatures, Windows 10 tests, security review, the first release |
 
 Who works on what is agreed between the threads and not recorded here. [AGENTS.md](AGENTS.md) has the rules.

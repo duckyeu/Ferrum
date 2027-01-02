@@ -1,6 +1,6 @@
 # Using Ferrum
 
-Ferrum is a development build. It has no automatic updates, so it does not receive Chromium's security fixes on its own. Do not use it for banking or other sensitive accounts.
+Ferrum is a development build and has no published releases yet. Until there are some, no copy receives Chromium's security fixes on its own. Do not use it for banking or other sensitive accounts.
 
 ## Start
 
@@ -12,6 +12,14 @@ Run `Ferrum.exe` from its folder and keep all files of the folder together. Only
 | `Ferrum.exe --profile work` | A separate profile with its own tabs, cookies and settings |
 | `Ferrum.exe --private` | A private window |
 | `Ferrum.exe https://example.org` | One address |
+
+## Install and update
+
+Start `Install-Ferrum.exe` in the unpacked folder. Ferrum is then in the Start menu, for your Windows account only and without an administrator. You can delete the unpacked folder. To remove Ferrum, use the list of installed apps in Windows. It asks before it deletes your profiles.
+
+An installed Ferrum looks for new versions a few times a day and downloads them in the background. When one is ready, a button appears in the toolbar. Press it to restart with the same tabs, or just go on: the new version starts the next time you open Ferrum. If a new version does not start, Ferrum goes back to the old one by itself.
+
+The settings under **Updates** show the state and have **Check now** and a switch to turn automatic updates off. GitHub sees your IP address when Ferrum asks. On a metered connection Ferrum waits until you check yourself. A copy that runs from a folder without an installation never updates itself. [More about updates](features/updates.md)
 
 ## Bring your bookmarks and history
 
@@ -80,11 +88,12 @@ Ctrl+Shift+Del clears history, cookies and cached files. The settings can do the
 
 ## Your data
 
-Everything is in `%LOCALAPPDATA%\Ferrum\Profiles\<name>`: `state.json` has settings, tabs and bookmarks, `history.log` the history, and `Chromium` the cookies and the cache. To remove a profile, close Ferrum and delete its folder.
+Everything is in `%LOCALAPPDATA%\Ferrum\Profiles\<name>`: `state.json` has settings, tabs and bookmarks, `history.log` the history, and `Chromium` the cookies and the cache. To remove a profile, close Ferrum and delete its folder. The program itself is in `%LOCALAPPDATA%\Programs\Ferrum` once it is installed.
 
 ## If something goes wrong
 
 - **Ferrum does not start:** another copy may still use the profile. Close it, or try `--profile test`.
+- **An update fails:** the settings under "Updates" say why. "Too old to be trusted" often means that the clock of the computer is wrong.
 - **Pages flicker or stay black:** turn off hardware acceleration in the settings and restart Ferrum.
 - **A login on a site fails:** turn the protection off for this site at the shield.
 - **No site opens:** check the secure DNS setting. With a chosen server Ferrum does not fall back to unencrypted lookups.
