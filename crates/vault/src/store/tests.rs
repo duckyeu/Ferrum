@@ -79,12 +79,13 @@ fn import_is_atomic_skips_duplicates_and_never_overwrites() {
     let (_profile, home) = home(root.path());
     let mut vault = home.open().unwrap();
     vault.put(None, "https://a.test", "a", "initial").unwrap();
-    let bytes = b"url,username,password\nhttps://a.test/,a,new\nhttps://b.test/,b,new\nhttp://c.test/,c,plain\nhttps://B.test/p,b,dup\nhttps://d.test/,d,\n";
+    let bytes = b"url,username,password\nhttps://a.test/,a,new\nhttps://b.test/,b,new\nhttp://c.test/,c,plain\nhttps://B.test/p,b,dup\nhttps://d.test/,d,\nhttps://b.test/again,b,new\n";
     assert_eq!(
         vault.import(bytes),
         Ok(ImportReport {
             added: 1,
-            duplicates: 2,
+            duplicates: 1,
+            different: 2,
             skipped: 2
         })
     );

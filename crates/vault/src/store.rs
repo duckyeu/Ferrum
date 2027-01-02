@@ -1,7 +1,7 @@
 use crate::{Account, Error, ImportReport, Result, Secret, check_password, csv, dpapi, hello};
 use ferrum_core::profile::Profile;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -308,21 +308,30 @@ impl Vault {
 
     fn import(&mut self, input: &[u8]) -> Result<ImportReport> {
         let mut db = self.db.clone();
-        let mut known: HashSet<_> = self
-            .entries()
-            .map(|a| (a.origin.clone(), a.username.clone()))
-            .collect();
+        let key = |a: &Account| (a.origin.clone(), a.username.clone());
+        let mut known: HashMap<_, _> = self.entries().map(key).zip(0..).collect();
         let mut report = ImportReport::default();
         let omitted = csv::parse(input, |url, user, password| {
             let Ok(a) = Account::new(db.next_id, url, user) else {
                 report.skipped += 1;
                 return Ok(());
             };
-            if check_password(password).is_err() || db.records.len() >= MAX_ACCOUNTS {
+            if check_password(password).is_err() {
                 report.skipped += 1;
-            } else if !known.insert((a.origin.clone(), a.username.clone())) {
-                report.duplicates += 1;
+            } else if let Some(&here) = known.get(&key(&a)) {
+                let mut same = false;
+                let row: &Stored = &db.records[here];
+                // One that cannot be read must not stop the import, and is not the same.
+                let _ = self.show(row, |kept| same = kept == password);
+                if same {
+                    report.duplicates += 1;
+                } else {
+                    report.different += 1;
+                }
+            } else if db.records.len() >= MAX_ACCOUNTS {
+                report.skipped += 1;
             } else {
+                known.insert(key(&a), db.records.len());
                 db.records.push(self.location.protect(a, password)?);
                 db.next_id = db.next_id.checked_add(1).ok_or(Error::Limit)?;
                 report.added += 1;

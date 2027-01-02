@@ -408,10 +408,6 @@ impl Shell {
             .is_some_and(|f| matches!(f.subject, Subject::Login(_)))
     }
 
-    pub fn login_form_waits(&self) -> bool {
-        self.login_form() && self.form.as_ref().is_some_and(|f| f.sent.is_some())
-    }
-
     /// The password in the open form, for the host and nobody else.
     pub fn typed_password<R>(&self, take: impl FnOnce(&str) -> R) -> Option<R> {
         let form = self.form.as_ref().filter(|_| self.login_form())?;

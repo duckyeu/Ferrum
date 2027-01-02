@@ -167,6 +167,31 @@ fn a_visible_password_is_not_read_out_and_goes_away() {
     b.wait(6_000);
     assert!(b.has(HIDE));
 
+    // While another program has the keyboard it waits, and its time runs.
+    let mut b = bench();
+    b.rt.keyboard(false, false);
+    b.rt.with(|app, cx| app.show_password(2, PASSWORD, cx));
+    b.settle();
+    assert!(!b.has(HIDE));
+    b.rt.keyboard(true, false);
+    b.settle();
+    assert!(b.has(HIDE) && b.focused() == HIDE);
+    for late in [true, false] {
+        let mut b = bench();
+        b.rt.keyboard(false, false);
+        b.rt.with(|app, cx| app.show_password(2, PASSWORD, cx));
+        b.settle();
+        if late {
+            b.wait(21_000);
+        } else {
+            b.show(|v| v.active = TabId(1));
+            b.show(|v| v.active = TabId(2));
+        }
+        b.rt.keyboard(true, false);
+        b.settle();
+        assert!(!b.has(HIDE) && b.rt.app.late.is_none());
+    }
+
     // An answer that comes too late is not shown anywhere.
     let mut b = bench();
     b.show(|v| v.active = TabId(1));
@@ -199,6 +224,11 @@ fn an_account_is_saved_without_its_password_in_the_command() {
     b.rt.keyboard(true, false);
     b.settle();
     assert_eq!(b.focused(), field(2));
+    // The click that brings the window back can land beside the form.
+    b.rt.dismiss_all();
+    b.settle();
+    assert_eq!(b.rt.app.typed_password(str::len), Some(PASSWORD.len()));
+    b.click(field(2));
     b.key(Key::plain(vk::RETURN));
     let sent = b.take();
     assert_eq!(

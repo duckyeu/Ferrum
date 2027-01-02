@@ -111,6 +111,8 @@ impl Account {
 pub struct ImportReport {
     pub added: usize,
     pub duplicates: usize,
+    /// Accounts that are already here or earlier in the file, with another password.
+    pub different: usize,
     pub skipped: usize,
 }
 

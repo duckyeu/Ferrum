@@ -266,6 +266,15 @@ fn summary(report: ImportReport) -> String {
     if report.skipped > 0 {
         text += &format!(" {} skipped, for example without https.", report.skipped);
     }
+    if report.different > 0 {
+        // Otherwise the user would delete the only copy of a newer password.
+        text += &format!(
+            " {} not imported, because another password is saved for the same account. Compare \
+             them before you delete the file, which still holds all of them in clear text.",
+            count(report.different)
+        );
+        return text;
+    }
     text + " The file still holds them in clear text, so delete it now."
 }
 
@@ -420,6 +429,7 @@ mod tests {
             added,
             duplicates,
             skipped,
+            different: 0,
         };
         let warning = " The file still holds them in clear text, so delete it now.";
         for (report, text) in [
@@ -435,6 +445,10 @@ mod tests {
         ] {
             assert_eq!(summary(report), format!("{text}{warning}"));
         }
+        let mut report = report(1, 0, 0);
+        report.different = 1;
+        let text = summary(report);
+        assert!(text.contains("1 password not imported") && !text.contains("delete it now"));
     }
 
     #[test]

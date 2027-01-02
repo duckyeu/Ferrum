@@ -52,19 +52,45 @@ impl Shell {
             return;
         };
         self.secrets += 1;
-        self.shown = Some(Shown {
+        let shown = Shown {
             serial: self.secrets,
             site: login.site,
             name: login.name,
             text: cx.secret(text, SECRET, self.secret_width()),
-        });
-        cx.send_after(VISIBLE, Msg::HidePassword(self.secrets));
+        };
+        self.late = None;
+        cx.send_after(VISIBLE, Msg::HidePassword(shown.serial));
+        if cx.active() {
+            self.reveal(shown, cx);
+        } else {
+            // The question of Windows is still closing, or the user went to another
+            // program. Without a focus the window says when the keyboard is back.
+            self.shown = None;
+            self.late = Some(shown);
+            cx.blur();
+        }
+    }
+
+    fn reveal(&mut self, shown: Shown, cx: &mut Cx<Msg>) {
+        self.shown = Some(shown);
         cx.scroll_to(PAGE, 0.0);
         cx.focus(HIDE);
     }
 
+    /// Shows what had to wait for the keyboard, if its time is not over.
+    pub fn show_late_password(&mut self, cx: &mut Cx<Msg>) -> bool {
+        let Some(shown) = self.late.take() else {
+            return false;
+        };
+        self.reveal(shown, cx);
+        self.fit_password(cx);
+        true
+    }
+
     /// Nothing means that whatever is visible has to go.
     pub fn hide_password(&mut self, serial: Option<u64>, cx: &mut Cx<Msg>) {
+        self.late
+            .take_if(|late| serial.is_none_or(|s| s == late.serial));
         let Some(shown) = &self.shown else { return };
         if serial.is_none_or(|s| s == shown.serial) {
             self.shown = None;
@@ -77,7 +103,7 @@ impl Shell {
     /// The window has another size, so the lines break at other places.
     pub fn fit_password(&mut self, cx: &Cx<Msg>) {
         let width = self.secret_width();
-        if let Some(shown) = &mut self.shown {
+        for shown in self.shown.iter_mut().chain(&mut self.late) {
             shown.text = cx.secret(shown.text.text(), SECRET, width);
         }
     }

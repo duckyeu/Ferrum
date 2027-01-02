@@ -6,13 +6,13 @@
 
 **Windows asks who is there** before anything is saved, changed, deleted, shown, copied or imported, each time anew. This is Windows Hello, usually with a PIN, a finger or a face. If the user cancels or Windows Hello is not set up, nothing happens and the page says why. There is no other way around it. The list of sites and names is visible without this question.
 
-**Add** takes a site with https, a user name that can be empty, and a password. The field only shows marks. "Generate" fills it with 20 random letters, digits, `-` and `_`. The form stays open until the password is saved, so a cancelled question loses nothing. When an account is edited, an empty password field keeps the saved password.
+**Add** takes a site with https, a user name that can be empty, and a password. The field only shows marks. "Generate" fills it with 20 random letters, digits, `-` and `_`. The form stays open until the password is saved, so a cancelled question or a click beside it loses nothing. When an account is edited, an empty password field keeps the saved password.
 
-**Show** draws the password above the list for 20 seconds. It goes away earlier with Escape, with "Hide", and when the window loses the keyboard, another tab or page comes to the front or the window closes. A screen reader hears that the password is visible, but not the password.
+**Show** draws the password above the list for 20 seconds. It goes away earlier with Escape, with "Hide", and when the window loses the keyboard, another tab or page comes to the front or the window closes. If another program has the keyboard when Windows says yes, the password waits until Ferrum is used again, at most for these 20 seconds. A screen reader hears that the password is visible, but not the password.
 
 **Copy** keeps the password out of the clipboard history, the cloud clipboard and programs that respect the mark for monitors. Ferrum empties the clipboard after 30 seconds and when the window closes, unless something else was copied in the meantime.
 
-**Import…** takes the CSV file that Brave, Chrome, Edge or Firefox write when the user exports passwords there. The user has to confirm that they will delete the file, then picks it. The page reports how many passwords are new, how many accounts were already here and how many lines were skipped. Accounts that are already here never change. The form that imports bookmarks and history has a button that leads here.
+**Import…** takes the CSV file that Brave, Chrome, Edge or Firefox write when the user exports passwords there. The user has to confirm that they will delete the file, then picks it. The page reports how many passwords are new, how many accounts were already here and how many lines were skipped. Accounts that are already here never change. If the file has another password for one of them, or two for the same account, the page says so and does not ask to delete the file before they were compared. The form that imports bookmarks and history has a button that leads here.
 
 ## How it works
 

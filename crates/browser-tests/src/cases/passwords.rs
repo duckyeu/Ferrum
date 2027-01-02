@@ -186,7 +186,8 @@ pub fn import(test: &Test) {
         "name,url,username,password,note\r\n\
          one,https://one.test/login,a,{PASSWORD}-1,\r\n\
          two,https://two.test/,\"b, c\",{PASSWORD}-2,\r\n\
-         again,https://one.test/other,a,{PASSWORD}-3,\r\n\
+         same,https://one.test/other,a,{PASSWORD}-1,\r\n\
+         newer,https://one.test/,a,{PASSWORD}-3,\r\n\
          plain,http://plain.test/,d,{PASSWORD}-4,\r\n"
     );
     fs::write(&export, &text).unwrap();
@@ -215,7 +216,8 @@ pub fn import(test: &Test) {
     choose();
     b.need_named(
         "Imported 2 passwords. 1 already here. 1 skipped, for example without https. \
-         The file still holds them in clear text, so delete it now.",
+         1 password not imported, because another password is saved for the same account. \
+         Compare them before you delete the file, which still holds all of them in clear text.",
     );
     b.need_named("two.test, b, c");
     unread(&b, PASSWORD);
@@ -223,7 +225,8 @@ pub fn import(test: &Test) {
     choose();
     b.need_named(
         "No new passwords were imported. 3 already here. 1 skipped, for example without \
-         https. The file still holds them in clear text, so delete it now.",
+         https. 1 password not imported, because another password is saved for the same account. \
+         Compare them before you delete the file, which still holds all of them in clear text.",
     );
     fs::write(&export, "name,secret\r\na,b\r\n").unwrap();
     choose();

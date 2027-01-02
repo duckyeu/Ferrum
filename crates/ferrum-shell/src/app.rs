@@ -174,6 +174,8 @@ pub struct Shell {
     pub accounts: Lines<Login>,
     /// A password on the screen, and how many there were.
     pub shown: Option<Shown>,
+    /// A password that arrived while another program had the keyboard.
+    pub late: Option<Shown>,
     pub secrets: u64,
     pub form: Option<Form>,
     pub tab_search: Option<TabSearch>,
@@ -217,6 +219,7 @@ impl Shell {
             shelf: Lines::default(),
             accounts: Lines::default(),
             shown: None,
+            late: None,
             secrets: 0,
             form: None,
             tab_search: None,
@@ -372,6 +375,7 @@ impl Shell {
             self.days.forget();
             self.shelf.forget();
             self.shown = None;
+            self.late = None;
             self.address.changed = false;
             cx.scroll_to(PAGE, 0.0);
         }
@@ -415,6 +419,7 @@ impl Shell {
         if !matches!(self.view.passwords.list, Logins::Open(_)) {
             self.accounts.forget();
             self.shown = None;
+            self.late = None;
         }
         self.follow_login(cx);
         if self.side_target() < self.room {
@@ -975,7 +980,8 @@ impl App for Shell {
                 self.lent = false;
             }
             DIALOG if cx.active() => cx.send(Msg::Answer(false)),
-            FORM if self.login_form_waits() || (self.login_form() && !cx.active()) => {}
+            // A click beside it must not take a typed or generated password away.
+            FORM if self.login_form() => {}
             FORM => self.form = None,
             tabsearch::TABS => self.tab_search = None,
             _ => {}
@@ -989,7 +995,7 @@ impl App for Shell {
         match event {
             Event::CloseRequested => self.send(Command::CloseWindow),
             Event::KeyboardArrived => {
-                if self.page() != Page::Web || self.is_covered() {
+                if self.show_late_password(cx) || self.page() != Page::Web || self.is_covered() {
                 } else if !self.question_waits() {
                     self.send(Command::FocusContent);
                 } else if cx.focused() == Id::NONE {
