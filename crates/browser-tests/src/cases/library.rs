@@ -156,9 +156,28 @@ pub fn clear(test: &Test) {
     assert_eq!(files_with(&folder, "ferrumcrumb"), [""; 0]);
 }
 
-/// Files below a folder that contain a text, as it is or as UTF-16.
-fn files_with(folder: &Path, text: &str) -> Vec<String> {
+/// Whether bytes contain a text, as it is or as UTF-16.
+pub fn has(bytes: &[u8], text: &str) -> bool {
     let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    // The library finds single bytes much faster than unoptimized tests can.
+    let found = |part: &[u8]| {
+        let mut rest = bytes;
+        while rest.skip_until(part[0]).is_ok_and(|n| n > 0) {
+            if rest.starts_with(&part[1..]) {
+                return true;
+            }
+        }
+        false
+    };
+    found(text.as_bytes()) || found(&wide)
+}
+
+/// Files below a folder that contain a text.
+pub fn files_with(folder: &Path, text: &str) -> Vec<String> {
+    files_with_any(folder, &[text])
+}
+
+pub fn files_with_any(folder: &Path, texts: &[&str]) -> Vec<String> {
     let mut found = Vec::new();
     let mut open = vec![folder.to_owned()];
     while let Some(folder) = open.pop() {
@@ -166,20 +185,8 @@ fn files_with(folder: &Path, text: &str) -> Vec<String> {
             let path = entry.path();
             if path.is_dir() {
                 open.push(path);
-            } else if let Ok(bytes) = std::fs::read(&path) {
-                // The library finds single bytes much faster than unoptimized tests can.
-                let has = |part: &[u8]| {
-                    let mut rest = &bytes[..];
-                    while rest.skip_until(part[0]).is_ok_and(|n| n > 0) {
-                        if rest.starts_with(&part[1..]) {
-                            return true;
-                        }
-                    }
-                    false
-                };
-                if has(text.as_bytes()) || has(&wide) {
-                    found.push(path.to_string_lossy().into_owned());
-                }
+            } else if std::fs::read(&path).is_ok_and(|bytes| texts.iter().any(|t| has(&bytes, t))) {
+                found.push(path.to_string_lossy().into_owned());
             }
         }
     }

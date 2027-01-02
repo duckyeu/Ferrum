@@ -1,6 +1,7 @@
 //! Search in lists of pages. Twenty thousand entries are searched on every key, so
 //! nothing here allocates per entry.
-use ferrum_contract::{Bookmark, History, PageVisit};
+use ferrum_contract::{Bookmark, History, Login, PageVisit};
+use ferrum_core::navigation::bare_host;
 use std::sync::Arc;
 
 pub fn words(query: &str) -> Vec<String> {
@@ -114,6 +115,27 @@ impl Lines<Bookmark> {
                 lines.push(Group::Entry(i));
             }
             lines
+        });
+        self.lines.clone()
+    }
+}
+
+impl Lines<Login> {
+    /// Accounts by the name of their site. There are no headings.
+    pub fn lines(&mut self, list: &Arc<[Login]>, query: &str) -> Arc<[Group]> {
+        self.update(list, query, |words| {
+            let mut found: Vec<usize> = (0..list.len())
+                .filter(|&i| all(words, &[&list[i].site, &list[i].name]))
+                .collect();
+            let site = |i: usize| bare_host(crate::omnibox::host(&list[i].site));
+            found.sort_by(|&a, &b| {
+                (site(a), &list[a].site, &list[a].name).cmp(&(
+                    site(b),
+                    &list[b].site,
+                    &list[b].name,
+                ))
+            });
+            found.into_iter().map(Group::Entry).collect()
         });
         self.lines.clone()
     }

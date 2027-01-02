@@ -9,6 +9,7 @@ mod downloads;
 mod groups;
 mod library;
 mod page;
+mod passwords;
 mod privacy;
 mod shortcuts;
 mod update;
@@ -17,6 +18,7 @@ pub use downloads::{Download, DownloadAction, DownloadId, DownloadState};
 pub use groups::*;
 pub use library::*;
 pub use page::{Media, PageAction, PageMenu};
+pub use passwords::*;
 pub use privacy::*;
 pub use shortcuts::shortcut;
 pub use update::{Update, UpdateAction, UpdateState};
@@ -155,6 +157,8 @@ pub enum Page {
     History,
     Bookmarks,
     Downloads,
+    /// Accounts with saved passwords.
+    Passwords,
     Error,
 }
 
@@ -374,6 +378,8 @@ pub struct Snapshot {
     pub freeing: bool,
     /// Newest first. Kept in memory only.
     pub downloads: Arc<[Download]>,
+    /// Only filled while the page of passwords is in front.
+    pub passwords: Passwords,
     /// The window fills the screen because the user wants that for every page.
     pub fullscreen: bool,
     pub update: Update,
@@ -408,6 +414,7 @@ pub enum Command {
     SelectIndex(usize),
     Submit(String),
     Open(Page),
+    Passwords(PasswordAction),
     Back,
     Forward,
     Reload,

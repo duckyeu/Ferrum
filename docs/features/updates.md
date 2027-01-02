@@ -8,7 +8,7 @@ An installed Ferrum keeps itself up to date from the releases on GitHub. **Nothi
 
 **Settings, "Updates".** The state in a sentence, the versions of Ferrum and Chromium, "Check now" and "Update automatically", which is on for an installed copy. A copy that runs from a folder shows "Not installed" and never changes itself.
 
-**A new version** is fetched while Ferrum runs and starts with the next start. A small button in the toolbar and an entry in the menu offer "Restart to update". The same tabs come back, also if "Restore tabs" is off. Ferrum asks first if a page has typed text or a download still runs, and a page with unsaved changes can refuse as usual.
+**A new version** is fetched while Ferrum runs and starts with the next start. A small button in the toolbar and an entry in the menu offer "Restart to update". The same tabs come back, also if "Restore tabs" is off. Ferrum asks first if a page or the form for a password has typed text or a download still runs, and a page with unsaved changes can refuse as usual. While Windows asks about your passwords, Ferrum does not restart. The saved passwords are closed before the new version starts.
 
 **When it asks.** One to three minutes after the start, then every 6 to 10 hours, and never more than once in 5 hours over all windows. On a metered connection it waits. "Check now" asks at once, also there. Private windows neither ask nor download.
 
@@ -63,6 +63,7 @@ The launcher starts the current version and ends. Only after an update it waits 
 | `crates/update` | Keys, manifest, packages, download, versions on the disk, entries in Windows |
 | `crates/launcher` | `Ferrum.exe` of the installation, and `Install-Ferrum.exe` |
 | `crates/release`, `tools/release.ps1` | Making and signing a release, see [releasing](../releasing.md) |
+| `crates/update/src/source.rs` | The only addresses that are asked |
 | `crates/host/src/updates.rs` | When the browser looks, and the restart |
 | `crates/ferrum-shell/src/pages/updates.rs` | The settings, the button and the entry in the menu |
 
@@ -70,7 +71,7 @@ The launcher starts the current version and ends. Only after an update it waits 
 
 Unit tests use hostile input: changed, cut, doubled and foreign signatures, wrong fields, versions in odd spellings, paths that leave the folder, packages with wrong sizes and hashes, servers that lie about the length, never end or redirect elsewhere. Whole updates run against a server on this computer, with a new engine, a damaged one, an interrupted download, a rollback and an expired manifest. Each of them checks that the old version still starts.
 
-The cases `updates-*` use the real launcher and the real browser: installing from a folder, a check without a release, an update that fetches only the app, the question about typed text, the restart with the same tabs, removal that keeps the profile, a version that does not start and the way back, a private window and a metered connection. `updates-release` starts the release build through the launcher and proves that the switches for tests are not in it.
+The cases `updates-*` use the real launcher and the real browser: installing from a folder, a check without a release, an update that fetches only the app, the question about typed text, the restart with the same tabs and with the password that the old version saved, removal that keeps the profile, a version that does not start and the way back, a private window and a metered connection. `updates-release` starts the release build through the launcher and proves that the switches for tests are not in it.
 
 Folders, Start menu and registry of these tests lie in the folder of the test. The address and the key of a test only exist in debug builds.
 

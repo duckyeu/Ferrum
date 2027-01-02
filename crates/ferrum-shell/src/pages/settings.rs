@@ -4,7 +4,9 @@ use crate::app::{Msg, PAGE, SEARCH, Shell};
 use crate::form::Subject;
 use crate::theme::{BODY, HEADING, SMALL, accent_seed, hue_color, radius};
 use crate::widgets::{View, button, search, segments, switch};
-use ferrum_contract::{Accent, Layout, MemoryProfile, Motion, SearchEngine, SecureDns, Theme};
+use ferrum_contract::{
+    Accent, Command, Layout, MemoryProfile, Motion, Page, SearchEngine, SecureDns, Theme,
+};
 use ferrum_ui::Id;
 use ferrum_ui::access::{Numeric, Role};
 use ferrum_ui::color::Color;
@@ -297,6 +299,13 @@ impl Shell {
         if !self.view.private {
             row(
                 "Privacy",
+                "Saved passwords",
+                "Encrypted for your Windows account. Windows asks whether it is you.",
+                "password login account vault import",
+                Control::Button("Open", Msg::Do(Command::Open(Page::Passwords))),
+            );
+            row(
+                "Privacy",
                 "Clear history on exit",
                 "Forgets visited pages whenever Ferrum closes.",
                 "delete browsing data close",
@@ -517,7 +526,7 @@ impl Shell {
                 ui.column().w(FILL).gap(1.0).children(|ui| {
                     ui.text(row.title, BODY, c.text).done();
                     if !row.detail.is_empty() {
-                        ui.paragraph(&*row.detail, SMALL, c.soft).done();
+                        ui.paragraph(&row.detail, SMALL, c.soft).done();
                     }
                 });
                 match &row.control {

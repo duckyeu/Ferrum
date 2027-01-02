@@ -19,7 +19,7 @@ Use CEF's native RunMessageLoop on the browser main thread for Win32 dispatch an
 
 ## Origins and user intent
 
-The trusted omnibox may dispatch a fixed set of ferrum:// routes as native views. Untrusted web navigation must never activate these routes. Accept ordinary HTTP and HTTPS web navigation. Do not turn malformed explicit URLs, local files or unsupported schemes into search requests. Send a query only when the user explicitly submits it. Keep certificate failures closed and unhandled permissions denied. No external protocol dispatch until an explicit approval flow exists. Do not add password storage until Windows authentication, origin checks, secret-handling tests and migration consent are in place.
+The trusted omnibox may dispatch a fixed set of ferrum:// routes as native views. Untrusted web navigation must never activate these routes. Accept ordinary HTTP and HTTPS web navigation. Do not turn malformed explicit URLs, local files or unsupported schemes into search requests. Send a query only when the user explicitly submits it. Keep certificate failures closed and unhandled permissions denied. No external protocol dispatch until an explicit approval flow exists. Saved passwords stay in the browser process, on a thread of their own. Commands and snapshots cannot hold one. See docs/features/passwords.md.
 
 ## Scope of the first boundary
 

@@ -4,10 +4,11 @@ use crate::app::{Msg, Shell};
 use crate::theme::{BODY, HEADING, SMALL, radius};
 use crate::widgets::{View, button, field_style, switch};
 use ferrum_contract::{
-    Bookmark, BrowserProfile, ClearData, Command, Group, GroupColor, Link, TabId,
+    Bookmark, BrowserProfile, ClearData, Command, Group, GroupColor, Link, Login, Page,
+    PasswordAction, TabId,
 };
 use ferrum_core::bangs;
-use ferrum_core::navigation::{Intent, understand};
+use ferrum_core::navigation::{Intent, clean_title, understand};
 use ferrum_core::privacy::dns_server;
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
@@ -18,10 +19,15 @@ use ferrum_ui::geom::{Edges, point, rect};
 use ferrum_ui::layout::{Align, FILL, Justify, Y};
 use ferrum_ui::runtime::{Cx, Key, vk};
 use ferrum_ui::scene::Side;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 pub const FORM: Id = Id::new("form");
 const FILE: Id = FORM.with(3);
+const PASSWORDS: Id = FORM.with(5);
+const GENERATE: Id = FORM.with(6);
+/// Where the field for a password is in its form.
+const PASSWORD: usize = 2;
 
 /// Edits the selected bookmark, as it renames files elsewhere in Windows.
 pub const F2: u32 = 0x71;
@@ -53,6 +59,10 @@ pub enum Subject {
     Shortcut(Option<Link>),
     /// A group, or a new one that starts with a tab.
     Group(Option<TabId>, Group),
+    /// An account whose password is saved, or a new one.
+    Login(Option<Login>),
+    /// Asks before a file with passwords is chosen.
+    ImportPasswords,
 }
 
 pub struct Choice {
@@ -65,7 +75,11 @@ pub struct Form {
     subject: Subject,
     fields: Vec<(&'static str, &'static str, Editor)>,
     choices: Vec<Choice>,
-    problem: Option<&'static str>,
+    problem: Option<Cow<'static, str>>,
+    /// The host works on it. The number of requests that had ended before.
+    sent: Option<u64>,
+    /// The password is new and random.
+    generated: bool,
 }
 
 /// A complete web address from what people type.
@@ -99,6 +113,20 @@ impl Form {
                 add("Name", "form.name", &link.title);
                 add("Address", "form.address", &link.url);
             }
+            Subject::Login(login) => {
+                let (site, name) = match login {
+                    Some(login) => (login.site.as_str(), login.name.as_str()),
+                    None => ("", ""),
+                };
+                add("Site", "form.address", site);
+                add("User name", "form.name", name);
+                add("Password", "form.password", "");
+            }
+            Subject::ImportPasswords => choices.push(Choice {
+                label: "I will delete the file myself",
+                detail: "It holds every password in clear text, and Ferrum leaves it where it is.",
+                on: false,
+            }),
             Subject::Import(found, _) => {
                 if !found.is_empty() {
                     choices.extend(
@@ -135,11 +163,16 @@ impl Form {
                 );
             }
         }
+        if matches!(subject, Subject::Login(_)) {
+            fields[PASSWORD].2.hide();
+        }
         Self {
             subject,
             fields,
             choices,
             problem: None,
+            sent: None,
+            generated: false,
         }
     }
 
@@ -154,6 +187,9 @@ impl Form {
             Subject::Shortcut(None) => "Add shortcut",
             Subject::Shortcut(Some(_)) => "Edit shortcut",
             Subject::Dns(_) => "Your DNS server",
+            Subject::Login(None) => "Add account",
+            Subject::Login(Some(_)) => "Edit account",
+            Subject::ImportPasswords => "Import passwords",
         }
     }
 
@@ -185,6 +221,17 @@ impl Form {
             Subject::Import(..) => {
                 "Ferrum reads only what you choose. Passwords and cookies stay where they are."
             }
+            Subject::Login(_) if self.sent.is_some() => "Windows asks whether it is you…",
+            Subject::Login(_) if self.generated => {
+                "The field has a new random password. Save it before you use it at the site."
+            }
+            Subject::Login(Some(_)) => "An empty password field keeps the saved password.",
+            Subject::ImportPasswords => {
+                "Export your passwords in the other browser first: Brave, Chrome, Edge and \
+                 Firefox offer it in their password settings, as a CSV file. Ferrum never \
+                 reads the passwords of another browser by itself. Accounts that are already \
+                 here stay as they are."
+            }
             _ => "",
         }
     }
@@ -193,6 +240,7 @@ impl Form {
         match self.subject {
             Subject::ClearData => "Clear",
             Subject::Import(..) => "Import",
+            Subject::ImportPasswords => "Choose file…",
             _ => "Save",
         }
     }
@@ -253,6 +301,34 @@ impl Form {
                     history,
                 })
             }
+            Subject::Login(login) => {
+                let site = address(self.text(0)).ok_or("Enter the address of a site.")?;
+                if !site.starts_with("https://") {
+                    return Err("Passwords are only kept for sites with https.");
+                }
+                let name = self.text(1);
+                if clean_title(name) != name {
+                    return Err(
+                        "This user name is too long or has characters that are not allowed.",
+                    );
+                }
+                let password = self.fields[PASSWORD].2.text();
+                if password.is_empty() && login.is_none() {
+                    return Err("Enter a password or generate one.");
+                }
+                if password.len() > 4096 {
+                    return Err("This password is too long.");
+                }
+                Ok(Command::Passwords(PasswordAction::Save {
+                    id: login.as_ref().map(|l| l.id),
+                    site,
+                    name: name.into(),
+                }))
+            }
+            Subject::ImportPasswords if self.choices[0].on => {
+                Ok(Command::Passwords(PasswordAction::Import))
+            }
+            Subject::ImportPasswords => Err("Confirm first that you will delete the file."),
             Subject::ClearData => {
                 let on = |i: usize| self.choices[i].on;
                 let what = ClearData {
@@ -297,20 +373,97 @@ impl Shell {
     /// Carries out the form, or closes it without a change.
     pub fn end_form(&mut self, save: bool, cx: &mut Cx<Msg>) {
         let Some(form) = &mut self.form else { return };
+        if save && form.sent.is_some() {
+            return;
+        }
         if save {
             match form.command() {
+                Ok(command) if matches!(form.subject, Subject::Login(_)) => {
+                    // The host takes the password from this form, which stays until it is
+                    // saved, so nothing has to be typed again.
+                    form.sent = Some(self.view.passwords.finished);
+                    form.problem = None;
+                    self.send(command);
+                    return;
+                }
                 Ok(command) => {
                     self.form = None;
                     self.send(command);
                 }
                 Err(problem) => {
-                    form.problem = Some(problem);
+                    form.problem = Some(problem.into());
                     return;
                 }
             }
         }
         self.form = None;
         self.focus_content(cx);
+    }
+
+    /// The form for an account. It stays when another window gets the keyboard, because
+    /// that is where Windows asks, and where the user may look something up.
+    pub fn login_form(&self) -> bool {
+        self.form
+            .as_ref()
+            .is_some_and(|f| matches!(f.subject, Subject::Login(_)))
+    }
+
+    /// The password in the open form, for the host and nobody else.
+    /// Whether closing the window would lose something that was typed into a form. Nothing
+    /// of it leaves this function.
+    pub fn has_typed_form(&self) -> bool {
+        self.form.as_ref().is_some_and(|form| {
+            let before = Form::new(form.subject.clone());
+            let mut pairs = form.fields.iter().zip(&before.fields);
+            pairs.any(|(now, old)| now.2.text() != old.2.text())
+        })
+    }
+
+    pub fn typed_password<R>(&self, take: impl FnOnce(&str) -> R) -> Option<R> {
+        let form = self.form.as_ref().filter(|_| self.login_form())?;
+        Some(take(form.fields[PASSWORD].2.text()))
+    }
+
+    pub fn fill_password(&mut self, text: &str) {
+        if self.login_form()
+            && let Some(form) = &mut self.form
+            && form.sent.is_none()
+        {
+            form.fields[PASSWORD].2.set(text);
+            form.generated = true;
+            form.problem = None;
+        }
+    }
+
+    /// Closes the form of an account once it is saved, or says why it is not.
+    pub fn follow_login(&mut self, cx: &mut Cx<Msg>) {
+        let state = &self.view.passwords;
+        let Some(form) = self
+            .form
+            .as_mut()
+            .filter(|f| matches!(f.subject, Subject::Login(_)))
+        else {
+            return;
+        };
+        if self
+            .view
+            .selected()
+            .is_none_or(|t| t.page != Page::Passwords)
+        {
+            self.form = None;
+            return;
+        }
+        if form.sent.is_none_or(|before| before == state.finished) {
+            return;
+        }
+        form.sent = None;
+        match &state.note {
+            Some(note) if !note.done => form.problem = Some(note.text.to_string().into()),
+            _ => {
+                self.form = None;
+                self.focus_content(cx);
+            }
+        }
     }
 
     pub fn form_editor(&mut self, id: Id) -> Option<&mut Editor> {
@@ -401,8 +554,8 @@ impl Shell {
                             switch(ui, &c, choice(i), item.label, item.on, check);
                         });
                     }
-                    if let Some(problem) = form.problem {
-                        ui.text(problem, SMALL, c.warn)
+                    if let Some(problem) = &form.problem {
+                        ui.paragraph(problem, SMALL, c.warn)
                             .a11y(|a| {
                                 a.role = Role::Status;
                                 a.live = true;
@@ -419,10 +572,17 @@ impl Shell {
                             if let Subject::Import(found, _) = &form.subject {
                                 nothing = found.is_empty();
                                 button(ui, &c, FILE, "From a file…", nothing, Msg::ImportFile);
+                                let other = Msg::OtherPasswords;
+                                button(ui, &c, PASSWORDS, "Passwords…", false, other);
+                                ui.spacer().done();
+                            }
+                            if matches!(form.subject, Subject::Login(_)) && form.sent.is_none() {
+                                let new = Msg::Do(Command::Passwords(PasswordAction::Generate));
+                                button(ui, &c, GENERATE, "Generate", false, new);
                                 ui.spacer().done();
                             }
                             button(ui, &c, FORM.with(1), "Cancel", false, end(false));
-                            if !nothing {
+                            if !nothing && form.sent.is_none() {
                                 button(ui, &c, FORM.with(2), form.action(), true, end(true));
                             }
                         });

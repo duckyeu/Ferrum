@@ -16,6 +16,7 @@ pub mod package;
 pub mod process;
 pub mod setup;
 pub mod shell;
+pub mod source;
 pub mod updater;
 
 use std::io::{self, ErrorKind};

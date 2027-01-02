@@ -44,8 +44,24 @@ fn owner_thread(owner: isize) -> Result<u32> {
     }
 }
 
+/// Browser tests answer for the person in front of the computer. Release builds do not
+/// contain this. A value that is not known refuses, and never asks Windows.
+#[cfg(debug_assertions)]
+fn rehearsed() -> Option<Result<()>> {
+    let answer = std::env::var_os("FERRUM_TEST_VERIFIER")?;
+    Some(match answer.to_str() {
+        Some("allow") => Ok(()),
+        Some("cancel") => Err(Error::Denied),
+        _ => Err(Error::Unavailable),
+    })
+}
+
 pub fn verify(owner: isize, reason: &'static str) -> Result<()> {
     let thread = owner_thread(owner)?;
+    #[cfg(debug_assertions)]
+    if let Some(answer) = rehearsed() {
+        return answer;
+    }
     // SAFETY: Verification runs synchronously on the caller's worker. The
     // guard is dropped after all COM objects, on that same worker thread.
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| Error::Unavailable)?;

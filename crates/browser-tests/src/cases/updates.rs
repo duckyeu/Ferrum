@@ -1,7 +1,7 @@
 //! Installing, updating and going back, with a server of the test instead of GitHub.
 //! Everything lies in the folder of the case: programs, profiles, Start menu and registry.
 use crate::Test;
-use crate::browser::Browser;
+use crate::browser::{self, Browser};
 use crate::process;
 use ferrum_update::crypto::{hex, sha256, signing::PrivateKey};
 use ferrum_update::install::{LAUNCHER, PROGRAM, Root, State};
@@ -203,7 +203,7 @@ impl Releases {
         let launcher = root(test).launcher();
         let mut command = self.command(test, &launcher, arguments);
         command.envs(environment.iter().copied());
-        command.spawn().expect("the launcher did not start");
+        browser::start(command);
         Browser::appears(None, Duration::from_secs(30))
     }
 }
@@ -254,7 +254,8 @@ pub fn install(test: &Test) {
     assert!(test.root.join(menu).is_file());
     assert_eq!(state(test).current.version, OLD);
 
-    let mut b = releases.open(test, &["--profile", "test"], &[]);
+    let verifier = [("FERRUM_TEST_VERIFIER", "allow")];
+    let mut b = releases.open(test, &["--profile", "test"], &verifier);
     assert_eq!(running(&b), OLD);
     // Without this, only the restart itself can bring the tabs back.
     b.open("ferrum://settings", "Settings");
@@ -278,6 +279,12 @@ pub fn install(test: &Test) {
     assert_eq!(state(test).current.version, NEW);
     assert_eq!(running(&b), OLD, "a running version changed");
 
+    // The old version has to close the vault before the new one opens it.
+    b.open("ferrum://passwords", "Passwords");
+    b.need_named("Add…");
+    super::passwords::add(&b, "vault-site.test", "synthetic-user", "synthetic-Pa55");
+    b.need_named("Saved.");
+
     // Text that was typed into a page is not thrown away without a question.
     b.click("new-tab");
     b.wait_page("New tab");
@@ -299,6 +306,8 @@ pub fn install(test: &Test) {
     assert_eq!(running(&b), NEW);
     b.wait_tabs(2);
     b.wait_page("Empty field");
+    b.open("ferrum://passwords", "Passwords");
+    b.need_named("vault-site.test, synthetic-user");
     patient("the new version to prove itself", || {
         state(test).trial.is_none()
     });
@@ -411,7 +420,7 @@ pub fn release(test: &Test) {
         assert!(start(&["--unknown"]).status().unwrap().success());
     }
     assert_eq!(state(test).current.version, NEW);
-    start(&["--profile", "work"]).spawn().unwrap();
+    browser::start(start(&["--profile", "work"]));
     let b = Browser::appears(None, Duration::from_secs(30));
     assert_eq!(running(&b), NEW);
     b.open(&test.site.url("/one"), "First rendered");

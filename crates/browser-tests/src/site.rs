@@ -453,6 +453,14 @@ fn page(path: &str, method: &str, nth: usize, origin: &str) -> Option<String> {
             title("Restricted origin")
                 + "<script>setTimeout(()=>{location.href='ferrum://settings'},50)</script>"
         }
+        // Every way a page has to get somewhere else.
+        "/to-passwords" => "<iframe src='ferrum://passwords'></iframe><script>\
+            const to='ferrum://passwords';setTimeout(async()=>{\
+            let read='nothing';try{read=await(await fetch(to)).text()}catch{}\
+            try{open(to)}catch{}try{location.href=to}catch{}\
+            const a=document.createElement('a');a.href=to;document.body.append(a);a.click();\
+            document.title='Read '+read},50)</script>"
+            .into(),
         "/memory" => {
             format!(
                 "<script>window.kept=new Uint8Array(64*1024*1024);kept.fill(7);\

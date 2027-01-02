@@ -981,3 +981,21 @@ fn a_restart_for_an_update_keeps_the_tabs_once() {
     let after = next.take_save().unwrap();
     assert!(!after.resume && after.tabs.is_empty());
 }
+
+#[test]
+fn a_private_window_has_no_passwords() {
+    use ferrum_contract::{Logins, PasswordAction, Passwords as State};
+    for private in [false, true] {
+        let mut t = Tabs::new("test".into(), private, Default::default());
+        t.dispatch(Open(Page::Passwords));
+        assert_eq!(t.snapshot().selected().unwrap().page, Page::Passwords);
+        let effect = t.dispatch(Passwords(PasswordAction::Show(1)));
+        assert_eq!(matches!(effect, Effect::None), private);
+        t.set_passwords(State {
+            list: Logins::Opening,
+            ..State::default()
+        });
+        let empty = t.snapshot().passwords == State::default();
+        assert_eq!(empty, private);
+    }
+}

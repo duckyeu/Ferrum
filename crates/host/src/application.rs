@@ -1,5 +1,8 @@
 mod asks;
+mod passwords;
 mod rest;
+
+pub use passwords::Outcome as Vaulted;
 
 use crate::{
     context::{Context, Wish},
@@ -66,6 +69,7 @@ pub struct Application {
     updates: Updates,
     /// Starts the browser again after this end. Shared, because the caller decides on it last.
     restart: Rc<Cell<bool>>,
+    passwords: passwords::Keeper,
 }
 
 /// What is left to do after Chromium has ended.
@@ -92,6 +96,7 @@ pub fn open(
         tabs.snapshot(),
         Arc::new(move |cmd| ui.send(Event::Shell(cmd))),
     )?;
+    let home = profile.as_ref().map(ferrum_vault::Home::from_profile);
     let disk = bus.clone();
     let writer = profile
         .map(|p| p.writer(move || disk.send(Event::WriteFailed)))
@@ -121,6 +126,7 @@ pub fn open(
         sound: sound::Ears::default(),
         updates: Updates::new(bus.clone(), installed, private),
         restart: Rc::default(),
+        passwords: passwords::Keeper::new(home),
     };
     app.show_update();
     if let Some(installed) = app.updates.installed() {
@@ -225,6 +231,8 @@ impl Application {
                 );
                 self.tabs.set_status(text);
             }
+            Event::Vault(outcome) => self.passwords_done(outcome),
+            Event::PasswordFile(path) => self.password_file(path),
             Event::Cleared(report) => {
                 if report.part == Part::SiteData {
                     erase::release();
@@ -672,6 +680,7 @@ impl Application {
             Effect::Answer(id, answer) => focus = self.answer(id, &answer),
             Effect::ResetPermission(what) => self.reset_permission(what),
             Effect::Copy(text) => self.window.copy(&text),
+            Effect::Passwords(action) => self.act_on_passwords(action),
             Effect::InPage(action) => focus = self.act_on_page(action),
             Effect::Download(id, action) => self.act_on_download(id, action),
             Effect::ClearDownloads => {
@@ -687,6 +696,13 @@ impl Application {
                 self.show_update();
             }
             Effect::Update(UpdateAction::Restart) => {
+                if self.passwords.is_busy() {
+                    // The next version could find the vault still in use.
+                    self.tabs
+                        .set_status("Finish with your passwords first, then restart.");
+                    self.sync(false);
+                    return;
+                }
                 if !self.updates.is_ready() || !self.may_restart() || !self.may_abandon_downloads()
                 {
                     return;
@@ -884,6 +900,7 @@ impl Application {
         if page == Some(Page::Downloads) && self.downloads.see() {
             self.show_downloads();
         }
+        self.follow_passwords(page);
         self.window.update(self.tabs.snapshot());
         self.place_views();
         self.listen();
@@ -944,6 +961,7 @@ impl Application {
             self.tabs.dispatch(Command::ClearHistory);
         }
         self.downloads.clean_up();
+        self.passwords.finish();
         self.save();
         self.monitor.take();
         if let Some(mut writer) = self.writer.take()
@@ -1132,9 +1150,9 @@ impl Application {
     }
 
     /// Chromium asks for pages that want it. This asks for text that somebody typed into a
-    /// page that does not care.
+    /// page that does not care, or into a form of Ferrum.
     fn may_restart(&self) -> bool {
-        if !self.has_typed_text() {
+        if !self.has_typed_text() && !self.window.has_typed_form() {
             return true;
         }
         // SAFETY: Modal confirmation on the UI thread with a live owner and fixed text.
@@ -1142,7 +1160,7 @@ impl Application {
             MessageBoxW(
                 self.window.hwnd() as _,
                 w!(
-                    "Restart Ferrum now?\n\nYou typed something into a page that was not sent yet. Your tabs come back, but this text may be lost. Without a restart, the update waits for the next start."
+                    "Restart Ferrum now?\n\nYou typed something that was not sent or saved yet. Your tabs come back, but this text may be lost. Without a restart, the update waits for the next start."
                 ),
                 w!("Ferrum"),
                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,

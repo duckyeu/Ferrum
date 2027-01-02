@@ -6,7 +6,7 @@
 
 **Bookmarks** (Ctrl+Shift+O) have a title, an address and an optional folder. Folders are one level deep. "Export…" writes the HTML bookmark file that other browsers read.
 
-**Import** (the button on the bookmarks page) lists the profiles of Brave, Chrome, Edge, Vivaldi, Opera, Opera GX, Arc, Chromium, Firefox and Zen on this computer. The user picks one and chooses bookmarks, history or both. Nothing is chosen at first, and no list or history is read before "Import" is pressed. "From a file…" takes an HTML bookmark file. Passwords, cookies and extensions are not imported.
+**Import** (the button on the bookmarks page) lists the profiles of Brave, Chrome, Edge, Vivaldi, Opera, Opera GX, Arc, Chromium, Firefox and Zen on this computer. The user picks one and chooses bookmarks, history or both. Nothing is chosen at first, and no list or history is read before "Import" is pressed. "From a file…" takes an HTML bookmark file. Passwords come from a file that the user exports, see [passwords.md](passwords.md). Cookies and extensions are not imported.
 
 **Address field.** `!w iron` or `iron !w` searches one site directly. The small list of these words is in `crates/core/src/bangs.rs`. They are resolved on this computer, so no search engine learns which one was used. A word that is not in the list stays part of an ordinary search. "Your own search engine" in the settings takes any address with `%s` in the place of the words.
 

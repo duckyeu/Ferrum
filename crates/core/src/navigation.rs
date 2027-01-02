@@ -84,6 +84,7 @@ pub fn internal_url(page: Page) -> Option<&'static str> {
         Page::Bookmarks => "ferrum://bookmarks",
         Page::Downloads => "ferrum://downloads",
         Page::Performance => "ferrum://performance",
+        Page::Passwords => "ferrum://passwords",
         Page::Web | Page::Error => return None,
     })
 }
@@ -97,6 +98,7 @@ pub fn internal_page(url: &str) -> Option<Page> {
         Page::Bookmarks,
         Page::Downloads,
         Page::Performance,
+        Page::Passwords,
     ]
     .into_iter()
     .find(|&p| internal_url(p).is_some_and(|s| s.eq_ignore_ascii_case(candidate)))
@@ -269,6 +271,7 @@ mod tests {
     fn never_promote_web_content_to_native_or_search() {
         for input in [
             "ferrum://settings",
+            "ferrum://passwords",
             "javascript:alert(1)",
             "plain text",
             "file:///test",

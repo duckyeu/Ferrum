@@ -33,7 +33,7 @@ With tabs beside the page the toolbar is the title bar. The sidebar has a row fo
 
 A tab group is a tinted label in the colour of the group and a 2 px line: under the label and its tabs in the strip, beside its tabs in the sidebar. A group that hides its tabs shows their number. In the icons-only sidebar the label is that number. Group colours are made from hues and keep a contrast of 3:1 to their background.
 
-Downloads, history and bookmarks are lists on hairlines with the same width, search field and row buttons. The progress of a download runs along its hairline. Forms, tab search and dialogs share the surface, border, shadow and radius of menus; the action that carries a form out is the only filled button. A question of a page has the same surface and hangs below the address: a permission at the left under the sign of the site, a message in the middle. The choices for a permission all look the same, so that none is suggested. For unsaved changes, staying is the filled button.
+Downloads, history and bookmarks are lists on hairlines with the same width, search field and row buttons. The progress of a download runs along its hairline. The list of saved passwords is built the same way, and a row opens its menu, so that every action has a name and a key. A shown password stands in a frame in the accent colour above the list, in the monospaced font, where `l`, `I`, `1`, `0` and `O` differ. The answer of Windows Hello appears in the line below the search or, while a form is open, in the form. Forms, tab search and dialogs share the surface, border, shadow and radius of menus; the action that carries a form out is the only filled button. A question of a page has the same surface and hangs below the address: a permission at the left under the sign of the site, a message in the middle. The choices for a permission all look the same, so that none is suggested. For unsaved changes, staying is the filled button.
 
 The address field is centred between the buttons, at most 680 px wide. At rest it shows the host brightly and the rest of the address faintly; with the keyboard in it, it shows the complete address. Suggestions have the width of the field. The new tab page holds the only address field while it is shown.
 
@@ -69,7 +69,7 @@ Selecting a tab, opening a page and opening a menu were one single frame before 
 
 ## Accessibility
 
-Every control has a name, a role and a keyboard way to it; the tests read the whole interface through the consumer side of AccessKit after every step. Focus has a 2 px ring in the accent colour, only for keyboard use. Colour is never the only sign: a sleeping tab has a moon, an insecure page has a symbol and words.
+Every control has a name, a role and a keyboard way to it; the tests read the whole interface through the consumer side of AccessKit after every step. Focus has a 2 px ring in the accent colour, only for keyboard use. Colour is never the only sign: a sleeping tab has a moon, an insecure page has a symbol and words. Hidden fields tell assistive technology only marks, and a shown password is announced without its text, because every program of the user can read what is announced.
 
 ## Limits
 

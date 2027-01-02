@@ -1,9 +1,10 @@
 //! One look for an update, from the question to the version that starts next. Every step
 //! can fail or stop, and only the last one changes what starts.
 use crate::crypto::{MAX_SIGNATURES, PublicKey, SIGNATURE};
-use crate::fetch::{self, Source};
+use crate::fetch;
 use crate::install::{Installed, Staging, Work};
 use crate::manifest::{Kind, MAX_BYTES, Manifest, Package, Verdict, Version};
+use crate::source::Source;
 use crate::{Problem, package};
 use std::fs::{self, File};
 use std::path::PathBuf;
@@ -60,7 +61,7 @@ fn download(
         let file = folder.join(name);
         let url = request.source.package(version, package);
         fetch::package(
-            request.source,
+            &request.source.allowed,
             &url,
             package,
             &file,
@@ -116,9 +117,9 @@ fn look(
     let root = &installed.root;
     let _ = root.tidy(work);
     let (source, stop) = (request.source, request.stop);
-    let bytes = fetch::get(source, &source.manifest(), MAX_BYTES, stop)?;
+    let bytes = fetch::get(&source.allowed, &source.manifest(), MAX_BYTES, stop)?;
     let most = SIGNATURE * MAX_SIGNATURES;
-    let signature = fetch::get(source, &source.signature(), most, stop)?;
+    let signature = fetch::get(&source.allowed, &source.signature(), most, stop)?;
     let manifest = Manifest::read(&bytes, &signature, request.keys)?;
     let verdict = root.state()?;
     let verdict = manifest.judge(&verdict.standing(), request.now);

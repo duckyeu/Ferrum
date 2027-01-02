@@ -2,105 +2,58 @@
 //! another one. The caller runs on a thread of its own.
 use crate::Problem;
 use crate::crypto::{hex, sha256_of};
-use crate::manifest::{FILE, Package, SIGNATURE_FILE, Version};
+use crate::manifest::Package;
 use crate::wide;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use url::Url;
+use url::{Host, Origin, Url};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::*;
 
 /// The same for everybody.
 const AGENT: &str = "Ferrum-Updater";
-const RELEASES: &str = "https://github.com/duckyeu/Ferrum/releases";
-/// Where GitHub keeps the files of releases.
-const STORES: [&str; 2] = [
-    "release-assets.githubusercontent.com",
-    "objects.githubusercontent.com",
-];
 const MAX_REDIRECTS: usize = 5;
 const MAX_ADDRESS: usize = 8 * 1024;
 /// Milliseconds to find, reach, ask and hear the server.
 const PATIENCE: [i32; 4] = [15_000, 15_000, 15_000, 30_000];
 const PART: usize = 128 * 1024;
 
-/// The one place that updates come from.
+/// Every address that one kind of download may ask, first or after a redirect. Who downloads
+/// decides on this list. Nothing else is ever asked.
 #[derive(Clone, Debug)]
-pub struct Source {
-    base: Url,
-    /// A server of a test on this computer.
-    local: bool,
-}
+pub struct Allowed(Vec<(Origin, String)>);
 
-impl Source {
-    pub fn github() -> Self {
-        Self {
-            base: Url::parse(RELEASES).expect("a fixed address"),
-            local: false,
-        }
+impl Allowed {
+    /// Pairs of a host and the folder below which its addresses must lie, which is empty for
+    /// the whole host. Only encrypted connections on the usual port.
+    pub fn https(places: &[(&str, &str)]) -> Self {
+        let origin = |host: &str| Origin::Tuple("https".into(), Host::Domain(host.into()), 443);
+        Self(
+            places
+                .iter()
+                .map(|(host, folder)| (origin(host), (*folder).to_owned()))
+                .collect(),
+        )
     }
 
-    /// Only for tests, and only on this computer. Builds for users do not contain this.
+    /// A server of a test on this computer. Builds for users do not contain this.
     #[cfg(debug_assertions)]
-    pub fn local(base: &str) -> Option<Self> {
-        let base = Url::parse(base).ok()?;
+    pub fn local(base: &Url) -> Option<Self> {
         (base.scheme() == "http" && base.host_str() == Some("127.0.0.1"))
-            .then_some(Self { base, local: true })
+            .then(|| Self(vec![(base.origin(), base.path().to_owned())]))
     }
 
-    /// GitHub, or the server of a test.
-    pub fn of_build() -> Self {
-        #[cfg(debug_assertions)]
-        if let Ok(base) = std::env::var("FERRUM_TEST_UPDATE_URL") {
-            return Self::local(&base).expect("tests only use this computer");
-        }
-        Self::github()
-    }
-
-    fn at(&self, path: &str) -> Url {
-        let mut url = self.base.clone();
-        url.set_path(&format!("{}/{path}", self.base.path()));
-        url
-    }
-
-    pub fn manifest(&self) -> Url {
-        self.at(&format!("latest/download/{FILE}"))
-    }
-
-    pub fn signature(&self) -> Url {
-        self.at(&format!("latest/download/{SIGNATURE_FILE}"))
-    }
-
-    /// From the release itself, because "latest" can change between two requests.
-    pub fn package(&self, version: Version, package: &Package) -> Url {
-        self.at(&format!("download/v{version}/{}", package.name))
-    }
-
-    /// Whether Ferrum may ask this address, first or after a redirect.
-    fn allows(&self, url: &Url) -> bool {
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.as_str().len() > MAX_ADDRESS
-        {
-            return false;
-        }
-        let below = url
-            .path()
-            .strip_prefix(self.base.path())
-            .is_some_and(|rest| rest.starts_with('/'));
-        if self.local {
-            return url.origin() == self.base.origin() && below;
-        }
-        url.scheme() == "https"
-            && url.port().is_none()
-            && match url.host_str() {
-                Some("github.com") => below,
-                Some(host) => STORES.contains(&host),
-                None => false,
-            }
+    pub fn has(&self, url: &Url) -> bool {
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.as_str().len() <= MAX_ADDRESS
+            && self.0.iter().any(|(origin, folder)| {
+                let rest = url.path().strip_prefix(folder.as_str());
+                url.origin() == *origin && rest.is_some_and(|rest| rest.starts_with('/'))
+            })
     }
 }
 
@@ -261,12 +214,12 @@ impl Answer {
     }
 }
 
-/// Asks for an address and follows redirects that the source allows. Returns whether the
+/// Asks for an address and follows allowed redirects. Returns whether the
 /// server continues at `from`.
-fn open(source: &Source, url: &Url, from: u64) -> Result<(Answer, bool), Problem> {
+fn open(allowed: &Allowed, url: &Url, from: u64) -> Result<(Answer, bool), Problem> {
     let mut url = url.clone();
     for _ in 0..=MAX_REDIRECTS {
-        if !source.allows(&url) {
+        if !allowed.has(&url) {
             return Err(Problem::Elsewhere);
         }
         let answer = Answer::to(&url, from)?;
@@ -301,12 +254,12 @@ fn go_on(stop: &AtomicBool) -> Result<(), Problem> {
 
 /// A small file, at most `limit` bytes.
 pub fn get(
-    source: &Source,
+    allowed: &Allowed,
     url: &Url,
     limit: usize,
     stop: &AtomicBool,
 ) -> Result<Vec<u8>, Problem> {
-    let (answer, _) = open(source, url, 0)?;
+    let (answer, _) = open(allowed, url, 0)?;
     let mut bytes = vec![0; limit + 1];
     let mut used = 0;
     while used < bytes.len() {
@@ -331,7 +284,7 @@ fn is_whole(file: &Path, package: &Package) -> bool {
 /// Downloads a package to a file of its own and compares it. What an interrupted download
 /// left is continued, whoever it came from: only the hash of the whole file counts.
 pub fn package(
-    source: &Source,
+    allowed: &Allowed,
     url: &Url,
     package: &Package,
     file: &Path,
@@ -350,7 +303,7 @@ pub fn package(
     if done >= package.size {
         done = 0;
     }
-    let (answer, continues) = open(source, url, done)?;
+    let (answer, continues) = open(allowed, url, done)?;
     if !continues {
         done = 0;
     }
@@ -386,69 +339,4 @@ pub fn package(
         return Err(Problem::Damaged);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn url(text: &str) -> Url {
-        Url::parse(text).unwrap()
-    }
-
-    #[test]
-    fn addresses_are_fixed_and_leave_only_to_the_store_of_github() {
-        let github = Source::github();
-        assert_eq!(
-            github.manifest().as_str(),
-            "https://github.com/duckyeu/Ferrum/releases/latest/download/ferrum-stable.json"
-        );
-        let manifest = crate::manifest::tests::sample("0.2.0");
-        assert_eq!(
-            github
-                .package(Version(0, 2, 0), &manifest.packages[0])
-                .as_str(),
-            "https://github.com/duckyeu/Ferrum/releases/download/v0.2.0/ferrum-app-abababababababab.pkg"
-        );
-        for good in [
-            github.manifest().as_str(),
-            "https://github.com/duckyeu/Ferrum/releases/download/v0.2.0/x",
-            "https://release-assets.githubusercontent.com/a/b?sig=c",
-            "https://objects.githubusercontent.com/a",
-        ] {
-            assert!(github.allows(&url(good)), "{good}");
-        }
-        for bad in [
-            "http://github.com/duckyeu/Ferrum/releases/latest/download/x",
-            "https://github.com/other/Ferrum/releases/x",
-            "https://github.com/duckyeu/Ferrum/releases/../../../other/x",
-            "https://github.com/duckyeu/Ferrum/releasesX/x",
-            "https://github.com.evil.test/duckyeu/Ferrum/releases/x",
-            "https://user@github.com/duckyeu/Ferrum/releases/x",
-            "https://github.com:444/duckyeu/Ferrum/releases/x",
-            "https://raw.githubusercontent.com/duckyeu/Ferrum/main/x",
-            "https://objects.githubusercontent.com.evil.test/x",
-            "http://objects.githubusercontent.com/x",
-            "http://127.0.0.1/duckyeu/Ferrum/releases/x",
-            "file:///C:/x",
-        ] {
-            assert!(!github.allows(&url(bad)), "{bad}");
-        }
-        let long = format!("https://objects.githubusercontent.com/{}", "a".repeat(9000));
-        assert!(!github.allows(&url(&long)));
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn a_test_server_is_always_on_this_computer() {
-        assert!(Source::local("http://127.0.0.1:80/releases").is_some());
-        for bad in [
-            "http://127.0.0.2/releases",
-            "http://localhost/releases",
-            "https://127.0.0.1/releases",
-            "http://example.test/releases",
-        ] {
-            assert!(Source::local(bad).is_none());
-        }
-    }
 }

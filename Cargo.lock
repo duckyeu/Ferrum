@@ -514,6 +514,7 @@ dependencies = [
  "ferrum-resources",
  "ferrum-shell",
  "ferrum-update",
+ "ferrum-vault",
  "serde_json",
  "tempfile",
  "windows",
@@ -596,6 +597,7 @@ dependencies = [
  "unicode-segmentation",
  "windows",
  "windows-numerics",
+ "zeroize",
 ]
 
 [[package]]

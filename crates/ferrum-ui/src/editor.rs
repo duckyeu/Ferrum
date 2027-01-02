@@ -4,16 +4,36 @@
 //! and the anchor is the other end of the selection.
 use std::ops::Range;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+use zeroize::{Zeroize, Zeroizing};
 
 /// Longer input is cut, the same bound the browser controller applies to addresses.
 pub const LIMIT: usize = 8192;
 const HISTORY: usize = 100;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct State {
     text: String,
     anchor: usize,
     caret: usize,
+}
+
+/// Any of these can be a password.
+impl Drop for State {
+    fn drop(&mut self) {
+        self.text.zeroize();
+    }
+}
+
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} bytes, {}..{}",
+            self.text.len(),
+            self.anchor,
+            self.caret
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,9 +116,11 @@ impl Editor {
     pub fn set(&mut self, text: &str) {
         let text = clean(text);
         let end = floor(&text, LIMIT);
+        let mut kept = String::with_capacity(if self.hidden { LIMIT } else { end });
+        kept.push_str(&text[..end]);
         *self = Self {
             now: State {
-                text: text[..end].to_owned(),
+                text: kept,
                 anchor: end,
                 caret: end,
             },
@@ -107,9 +129,12 @@ impl Editor {
         };
     }
 
-    /// For passwords: the text is not shown, copied or read out.
+    /// For passwords: the text is not shown, copied or read out, and cannot come back by
+    /// undoing. It has all the room it may need, since growing would leave copies behind.
     pub fn hide(&mut self) {
         self.hidden = true;
+        let before = std::mem::take(&mut self.now);
+        self.set(&before.text);
     }
 
     pub fn is_hidden(&self) -> bool {
@@ -178,6 +203,9 @@ impl Editor {
     }
 
     fn checkpoint(&mut self, run: Run) {
+        if self.hidden {
+            return;
+        }
         if self.run != run || run == Run::None {
             self.undo.push(self.now.clone());
             if self.undo.len() > HISTORY {
@@ -420,17 +448,21 @@ fn floor(text: &str, at: usize) -> usize {
 
 /// Line breaks become spaces inside text and vanish at its ends. Control characters and
 /// invisible direction overrides that could disguise an address are dropped.
-fn clean(text: &str) -> String {
-    text.trim_matches(['\r', '\n'])
-        .chars()
-        .filter_map(|c| match c {
-            '\r' => None,
-            '\n' | '\t' => Some(' '),
-            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => None,
-            c if c.is_control() => None,
-            c => Some(c),
-        })
-        .collect()
+fn clean(text: &str) -> Zeroizing<String> {
+    // Nothing gets longer, so the text never moves while it is collected.
+    let mut out = Zeroizing::new(String::with_capacity(text.len()));
+    out.extend(
+        text.trim_matches(['\r', '\n'])
+            .chars()
+            .filter_map(|c| match c {
+                '\r' => None,
+                '\n' | '\t' => Some(' '),
+                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => None,
+                c if c.is_control() => None,
+                c => Some(c),
+            }),
+    );
+    out
 }
 
 #[cfg(test)]
@@ -560,6 +592,26 @@ mod tests {
         assert!(e.text().len() <= LIMIT);
         assert_eq!(e.insert("x"), Outcome::Changed);
         assert!(e.text().len() <= LIMIT);
+    }
+
+    #[test]
+    fn a_password_leaves_no_trace_in_the_field() {
+        let mut e = Editor::default();
+        e.hide();
+        let room = e.now.text.as_ptr();
+        type_text(&mut e, "synthetic");
+        e.delete(true, Unit::Character);
+        assert_eq!(e.text(), "syntheti");
+        assert_eq!((e.undo(), e.redo()), (Outcome::Ignored, Outcome::Ignored));
+        assert!(e.undo.is_empty() && e.redo.is_empty());
+        e.insert(&"x".repeat(LIMIT));
+        assert_eq!(e.now.text.as_ptr(), room, "the text was moved");
+        e.select_all();
+        assert_eq!(e.selected(), "");
+        assert!(e.shown().0.chars().all(|c| c == '*'));
+        e.set("synthetic");
+        assert!(!format!("{e:?}").contains("synth"));
+        assert!(e.now.text.capacity() >= LIMIT);
     }
 
     #[test]

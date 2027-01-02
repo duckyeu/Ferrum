@@ -1,7 +1,7 @@
 use crate::{Account, Error, ImportReport, Result, Secret, check_password, csv, dpapi, hello};
 use ferrum_core::profile::Profile;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -198,18 +198,22 @@ impl Vault {
         self.put(None, url, username, secret.expose())
     }
 
+    /// Without a secret the saved password stays, and never leaves this function.
     pub fn update(
         &mut self,
         owner: isize,
         id: u64,
         url: &str,
         username: &str,
-        secret: Secret,
+        secret: Option<Secret>,
     ) -> Result<()> {
         self.db.index(id)?;
-        hello::verify(owner, "Replace a saved password in Ferrum")?;
-        self.put(Some(id), url, username, secret.expose())
-            .map(|_| ())
+        hello::verify(owner, "Change a saved password in Ferrum")?;
+        match secret {
+            Some(secret) => self.put(Some(id), url, username, secret.expose()),
+            None => self.move_to(id, url, username),
+        }
+        .map(|_| ())
     }
 
     pub fn remove(&mut self, owner: isize, id: u64) -> Result<()> {
@@ -222,6 +226,13 @@ impl Vault {
         let row = &self.db.records[self.db.index(id)?];
         hello::verify(owner, "Show one saved password in Ferrum")?;
         self.show(row, show)
+    }
+
+    /// The same as `reveal`, with a question that says what happens next.
+    pub fn copy(&self, owner: isize, id: u64, take: impl FnOnce(&str)) -> Result<()> {
+        let row = &self.db.records[self.db.index(id)?];
+        hello::verify(owner, "Copy one saved password from Ferrum")?;
+        self.show(row, take)
     }
 
     pub fn import_csv(&mut self, owner: isize, path: &Path) -> Result<ImportReport> {
@@ -279,6 +290,15 @@ impl Vault {
         Ok(id)
     }
 
+    /// The site and the name are part of what protects a password, so it is sealed again.
+    fn move_to(&mut self, id: u64, url: &str, username: &str) -> Result<u64> {
+        // Room for every valid password, so that no copy is left behind by growing.
+        let mut kept = Zeroizing::new(String::with_capacity(4096));
+        let row = &self.db.records[self.db.index(id)?];
+        self.show(row, |value| kept.push_str(value))?;
+        self.put(Some(id), url, username, &kept)
+    }
+
     fn delete(&mut self, id: u64) -> Result<()> {
         let mut db = self.db.clone();
         let index = db.index(id)?;
@@ -288,21 +308,30 @@ impl Vault {
 
     fn import(&mut self, input: &[u8]) -> Result<ImportReport> {
         let mut db = self.db.clone();
-        let mut known: HashSet<_> = self
-            .entries()
-            .map(|a| (a.origin.clone(), a.username.clone()))
-            .collect();
+        let key = |a: &Account| (a.origin.clone(), a.username.clone());
+        let mut known: HashMap<_, _> = self.entries().map(key).zip(0..).collect();
         let mut report = ImportReport::default();
         let omitted = csv::parse(input, |url, user, password| {
             let Ok(a) = Account::new(db.next_id, url, user) else {
                 report.skipped += 1;
                 return Ok(());
             };
-            if check_password(password).is_err() || db.records.len() >= MAX_ACCOUNTS {
+            if check_password(password).is_err() {
                 report.skipped += 1;
-            } else if !known.insert((a.origin.clone(), a.username.clone())) {
-                report.duplicates += 1;
+            } else if let Some(&here) = known.get(&key(&a)) {
+                let mut same = false;
+                let row: &Stored = &db.records[here];
+                // One that cannot be read must not stop the import, and is not the same.
+                let _ = self.show(row, |kept| same = kept == password);
+                if same {
+                    report.duplicates += 1;
+                } else {
+                    report.different += 1;
+                }
+            } else if db.records.len() >= MAX_ACCOUNTS {
+                report.skipped += 1;
             } else {
+                known.insert(key(&a), db.records.len());
                 db.records.push(self.location.protect(a, password)?);
                 db.next_id = db.next_id.checked_add(1).ok_or(Error::Limit)?;
                 report.added += 1;

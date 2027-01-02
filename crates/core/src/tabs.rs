@@ -19,8 +19,8 @@ use crate::{
 use ferrum_contract::{
     Answer, Bookmark, BrowserProfile, ClearData, ClosedTab, Command, Cost, DAY, Download,
     DownloadAction, DownloadId, FindState, Freed, Group, History, Icon, Layout, Lifecycle, Link,
-    Page, PageAction, PageVisit, Panel, Permission, Reason, SearchEngine, SecureDns, Security,
-    Settings, Snapshot, Tab, TabId, Update, UpdateAction,
+    Page, PageAction, PageVisit, Panel, PasswordAction, Permission, Reason, SearchEngine,
+    SecureDns, Security, Settings, Snapshot, Tab, TabId, Update, UpdateAction,
 };
 mod asks;
 
@@ -90,6 +90,7 @@ pub enum Effect {
     ResetPermission(Option<Permission>),
     Copy(String),
     Update(UpdateAction),
+    Passwords(PasswordAction),
 }
 
 #[derive(Clone, Copy)]
@@ -224,6 +225,7 @@ fn native(id: TabId, page: Page) -> Tab {
         Page::Downloads => "Downloads",
         Page::History => "History",
         Page::Performance => "Performance",
+        Page::Passwords => "Passwords",
         _ => "New tab",
     };
     Tab {
@@ -1114,6 +1116,13 @@ impl Tabs {
         self.view.browsers = found.into();
     }
 
+    /// What the page of passwords shows. Private windows have none.
+    pub fn set_passwords(&mut self, state: ferrum_contract::Passwords) {
+        if !self.view.private {
+            self.view.passwords = state;
+        }
+    }
+
     /// Takes over lists that were merged with the present ones.
     pub fn merged(&mut self, bookmarks: Option<Vec<Bookmark>>, history: Option<History>) {
         if self.view.private {
@@ -1309,6 +1318,8 @@ impl Tabs {
                 self.view.fullscreen ^= true;
             }
             ShowMenu => return Effect::ShowMenu,
+            Passwords(action) if !self.view.private => return Effect::Passwords(action),
+            Passwords(_) => {}
             ShowFind | FindNext { .. } | StopFind | Find { .. } => {
                 let Some(i) = self.index(active) else { return Effect::None };
                 let tab = &mut self.view.tabs[i];

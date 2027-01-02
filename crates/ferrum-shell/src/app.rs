@@ -4,12 +4,14 @@ use crate::filter::Lines;
 use crate::form::{FORM, Form, Subject};
 use crate::menu::{Dialog, Menu};
 use crate::omnibox::Omnibox;
+use crate::pages::passwords::{HIDE, Shown};
 use crate::tabs::Strip;
 use crate::tabsearch::{self, Found, TabSearch};
 use crate::theme::{Metrics, Palette, System};
 use ferrum_contract::{
-    Answer, Bookmark, Command, CommandSink, GroupColor, GroupId, Icon as Favicon, Layout, Motion,
-    Page, PageVisit, Panel, Settings, Snapshot, Tab, TabId, shortcut,
+    Answer, Bookmark, Command, CommandSink, GroupColor, GroupId, Icon as Favicon, Layout, Login,
+    Logins, Motion, Page, PageVisit, Panel, PasswordAction, Settings, Snapshot, Tab, TabId,
+    shortcut,
 };
 use ferrum_ui::Id;
 use ferrum_ui::editor::Editor;
@@ -84,6 +86,11 @@ pub enum Msg {
     SiteMenu(usize),
     /// Turns a choice of the form on or off.
     Check(usize),
+    /// Goes on with the passwords of another browser, which come from a file.
+    OtherPasswords,
+    LoginMenu(u64),
+    /// The password with this number was visible long enough.
+    HidePassword(u64),
     /// Save or cancel.
     EndForm(bool),
     /// For the question of the page. Nothing means yes, with what was typed.
@@ -164,6 +171,12 @@ pub struct Shell {
     pub query: Editor,
     pub days: Lines<Arc<PageVisit>>,
     pub shelf: Lines<Bookmark>,
+    pub accounts: Lines<Login>,
+    /// A password on the screen, and how many there were.
+    pub shown: Option<Shown>,
+    /// A password that arrived while another program had the keyboard.
+    pub late: Option<Shown>,
+    pub secrets: u64,
     pub form: Option<Form>,
     pub tab_search: Option<TabSearch>,
     pub reply: crate::question::Reply,
@@ -204,6 +217,10 @@ impl Shell {
             query: Editor::default(),
             days: Lines::default(),
             shelf: Lines::default(),
+            accounts: Lines::default(),
+            shown: None,
+            late: None,
+            secrets: 0,
             form: None,
             tab_search: None,
             reply: Default::default(),
@@ -357,6 +374,8 @@ impl Shell {
             self.query.set("");
             self.days.forget();
             self.shelf.forget();
+            self.shown = None;
+            self.late = None;
             self.address.changed = false;
             cx.scroll_to(PAGE, 0.0);
         }
@@ -397,6 +416,12 @@ impl Shell {
             cx.send_after(FULL_HINT, Msg::FullDone(self.toasts));
         }
         self.follow_question(&old, cx);
+        if !matches!(self.view.passwords.list, Logins::Open(_)) {
+            self.accounts.forget();
+            self.shown = None;
+            self.late = None;
+        }
+        self.follow_login(cx);
         if self.side_target() < self.room {
             self.room = self.side_target();
         }
@@ -430,7 +455,13 @@ impl Shell {
     pub fn focus_content(&mut self, cx: &mut Cx<Msg>) {
         match self.page() {
             Page::NewTab => cx.focus(ADDRESS),
-            Page::Settings | Page::History | Page::Bookmarks | Page::Downloads => cx.focus(SEARCH),
+            Page::Passwords if self.view.private => cx.blur(),
+            Page::Passwords if self.is_covered() => {}
+            Page::Settings
+            | Page::History
+            | Page::Bookmarks
+            | Page::Downloads
+            | Page::Passwords => cx.focus(SEARCH),
             _ if self.question_waits() && self.is_covered() => {}
             _ if self.question_waits() => self.focus_question(cx),
             _ => {
@@ -772,6 +803,17 @@ impl App for Shell {
                 }
             }
             Msg::Check(i) => self.check(i),
+            Msg::OtherPasswords => {
+                self.form = None;
+                self.send(Command::Open(Page::Passwords));
+                self.open_form(Subject::ImportPasswords, cx);
+            }
+            Msg::LoginMenu(id) => {
+                if let Some(menu) = self.login_menu(id, cx) {
+                    self.open_menu(menu, cx);
+                }
+            }
+            Msg::HidePassword(n) => self.hide_password(Some(n), cx),
             Msg::EndForm(save) => self.end_form(save, cx),
             Msg::Reply(answer) => self.reply(answer),
             Msg::QuestionReady(id) => self.question_ready(id),
@@ -826,12 +868,29 @@ impl App for Shell {
                     self.send(Command::RemoveBookmark(bookmark.url));
                 } else if let Some(command) = self.focused_visit(focus) {
                     self.send(command);
+                } else if let Some(login) = self.focused_login(focus) {
+                    self.ask(Dialog::DeleteLogin(login.id), cx);
                 } else {
                     return false;
                 }
                 true
             }
+            HIDE if key.code == vk::ESCAPE => {
+                self.hide_password(None, cx);
+                true
+            }
+            focus if key == Key::plain(b'C'.into()).ctrl() => {
+                let Some(login) = self.focused_login(focus) else {
+                    return false;
+                };
+                self.send(Command::Passwords(PasswordAction::Copy(login.id)));
+                true
+            }
             focus if key == Key::plain(crate::form::F2) => {
+                if let Some(login) = self.focused_login(focus) {
+                    self.open_form(Subject::Login(Some(login)), cx);
+                    return true;
+                }
                 let Some(bookmark) = self.focused_bookmark(focus) else {
                     return false;
                 };
@@ -921,6 +980,8 @@ impl App for Shell {
                 self.lent = false;
             }
             DIALOG if cx.active() => cx.send(Msg::Answer(false)),
+            // A click beside it must not take a typed or generated password away.
+            FORM if self.login_form() => {}
             FORM => self.form = None,
             tabsearch::TABS => self.tab_search = None,
             _ => {}
@@ -934,14 +995,17 @@ impl App for Shell {
         match event {
             Event::CloseRequested => self.send(Command::CloseWindow),
             Event::KeyboardArrived => {
-                if self.page() != Page::Web || self.is_covered() {
+                if self.show_late_password(cx) || self.page() != Page::Web || self.is_covered() {
                 } else if !self.question_waits() {
                     self.send(Command::FocusContent);
                 } else if cx.focused() == Id::NONE {
                     self.focus_question(cx);
                 }
             }
-            Event::KeyboardLeft => self.address.close(),
+            Event::KeyboardLeft => {
+                self.address.close();
+                self.hide_password(None, cx);
+            }
             Event::FocusEnd { .. } => {
                 if self.page() == Page::Web {
                     self.send(Command::FocusContent);
@@ -954,6 +1018,7 @@ impl App for Shell {
             Event::Resized => {
                 self.address.close();
                 self.place(cx.window(), cx.maximized(), cx.scale());
+                self.fit_password(cx);
             }
             Event::Mouse(Button::Back) => self.send(Command::Back),
             Event::Mouse(Button::Forward) => self.send(Command::Forward),

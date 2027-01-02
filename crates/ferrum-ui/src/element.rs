@@ -499,6 +499,22 @@ impl<M: Clone + 'static> Ui<M> {
         )
     }
 
+    /// Text from `TextSystem::secret`. Assistive technology hears `name` instead, because
+    /// every program of the person can read what it is told.
+    pub fn secret(&mut self, layout: &Rc<TextLayout>, color: Color, name: &str) -> El<'_, M> {
+        let content = Content::Text {
+            layout: layout.clone(),
+            style: layout.style(),
+            color,
+            align: Align::Start,
+            wrap: false,
+        };
+        self.push(Node::default(), content).a11y(|a| {
+            a.role = crate::access::Role::Label;
+            a.label = Some(name.into());
+        })
+    }
+
     /// A paragraph that wraps to the available width.
     pub fn paragraph(&mut self, text: &str, style: TextStyle, color: Color) -> El<'_, M> {
         let mut el = self.text(text, style, color);
