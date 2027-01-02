@@ -16,7 +16,7 @@ use crate::{
     prefs::Prefs,
     shield, sound,
     tools::{self, Tools},
-    updates::Updates,
+    updates::{self, Updates},
     web::{Closing, WebView},
 };
 use ferrum_contract::{
@@ -67,6 +67,8 @@ pub struct Application {
     last: Rc<Cell<ClearData>>,
     sound: sound::Ears,
     updates: Updates,
+    /// Whether the settings were on the screen the last time.
+    in_settings: bool,
     /// Starts the browser again after this end. Shared, because the caller decides on it last.
     restart: Rc<Cell<bool>>,
     passwords: passwords::Keeper,
@@ -125,6 +127,7 @@ pub fn open(
         last: last.clone(),
         sound: sound::Ears::default(),
         updates: Updates::new(bus.clone(), installed, private),
+        in_settings: false,
         restart: Rc::default(),
         passwords: passwords::Keeper::new(home),
     };
@@ -273,6 +276,11 @@ impl Application {
                 return;
             }
             Event::Update(report) => {
+                if matches!(report, updates::Report::Healthy) {
+                    // From now on nobody goes back to the version before.
+                    self.tabs.resume_next_time(false);
+                    self.sync(false);
+                }
                 if !self.updates.handle(report) {
                     return;
                 }
@@ -703,8 +711,14 @@ impl Application {
                     self.sync(false);
                     return;
                 }
-                if !self.updates.is_ready() || !self.may_restart() || !self.may_abandon_downloads()
-                {
+                // Another window may have gone back meanwhile.
+                self.updates.refresh();
+                self.show_update();
+                if !self.updates.is_ready() {
+                    self.sync(false);
+                    return;
+                }
+                if !self.may_restart() || !self.may_abandon_downloads() {
                     return;
                 }
                 self.restart.set(true);
@@ -901,6 +915,12 @@ impl Application {
             self.show_downloads();
         }
         self.follow_passwords(page);
+        let settings = page == Some(Page::Settings);
+        if settings && !self.in_settings {
+            self.updates.refresh();
+            self.show_update();
+        }
+        self.in_settings = settings;
         self.window.update(self.tabs.snapshot());
         self.place_views();
         self.listen();
@@ -955,6 +975,9 @@ impl Application {
         }
         self.exited = true;
         self.updates.end();
+        if !self.restart.get() {
+            self.tabs.resume_next_time(false);
+        }
         let last = self.tabs.snapshot().settings.clear_on_exit;
         self.last.set(last);
         if last.history {

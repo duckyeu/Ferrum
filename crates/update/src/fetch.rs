@@ -9,6 +9,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use url::{Host, Origin, Url};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::*;
@@ -20,37 +21,48 @@ const MAX_ADDRESS: usize = 8 * 1024;
 /// Milliseconds to find, reach, ask and hear the server.
 const PATIENCE: [i32; 4] = [15_000, 15_000, 15_000, 30_000];
 const PART: usize = 128 * 1024;
+/// The limits above start again with every byte that arrives. So a small file must be there
+/// after this time, and a package must have brought `LEAST` bytes in each such time.
+const PACE: Duration = Duration::from_secs(60);
+const LEAST: u64 = 64 * 1024;
 
 /// Every address that one kind of download may ask, first or after a redirect. Who downloads
 /// decides on this list. Nothing else is ever asked.
 #[derive(Clone, Debug)]
-pub struct Allowed(Vec<(Origin, String)>);
+pub struct Allowed {
+    places: Vec<(Origin, String)>,
+    /// How long these servers may take. Only tests have another one.
+    pub(crate) pace: Duration,
+}
 
 impl Allowed {
     /// Pairs of a host and the folder below which its addresses must lie, which is empty for
     /// the whole host. Only encrypted connections on the usual port.
     pub fn https(places: &[(&str, &str)]) -> Self {
         let origin = |host: &str| Origin::Tuple("https".into(), Host::Domain(host.into()), 443);
-        Self(
-            places
+        Self {
+            places: places
                 .iter()
                 .map(|(host, folder)| (origin(host), (*folder).to_owned()))
                 .collect(),
-        )
+            pace: PACE,
+        }
     }
 
     /// A server of a test on this computer. Builds for users do not contain this.
     #[cfg(debug_assertions)]
     pub fn local(base: &Url) -> Option<Self> {
-        (base.scheme() == "http" && base.host_str() == Some("127.0.0.1"))
-            .then(|| Self(vec![(base.origin(), base.path().to_owned())]))
+        (base.scheme() == "http" && base.host_str() == Some("127.0.0.1")).then(|| Self {
+            places: vec![(base.origin(), base.path().to_owned())],
+            pace: PACE,
+        })
     }
 
     pub fn has(&self, url: &Url) -> bool {
         url.username().is_empty()
             && url.password().is_none()
             && url.as_str().len() <= MAX_ADDRESS
-            && self.0.iter().any(|(origin, folder)| {
+            && self.places.iter().any(|(origin, folder)| {
                 let rest = url.path().strip_prefix(folder.as_str());
                 url.origin() == *origin && rest.is_some_and(|rest| rest.starts_with('/'))
             })
@@ -139,6 +151,12 @@ impl Answer {
                 null(),
                 if secure { WINHTTP_FLAG_SECURE } else { 0 },
             ))?;
+            // All headers together, which would otherwise have 90 seconds.
+            option(
+                &request,
+                WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+                hear as u32,
+            )?;
             // Redirects are followed by `open`, which looks at each address first.
             option(
                 &request,
@@ -199,14 +217,23 @@ impl Answer {
         (found != 0).then(|| String::from_utf16(&text).ok())?
     }
 
+    /// What has arrived, without waiting until the buffer is full.
     fn read(&self, buffer: &mut [u8]) -> Result<usize, Problem> {
-        let mut read = 0;
-        // SAFETY: The buffer is alive and its length is passed.
+        let (mut there, mut read) = (0, 0);
+        // SAFETY: The output is a live local.
+        if unsafe { WinHttpQueryDataAvailable(self.request.0, &mut there) } == 0 {
+            return Err(failure());
+        }
+        let length = buffer.len().min(there as usize);
+        if length == 0 {
+            return Ok(0);
+        }
+        // SAFETY: The buffer is alive and has at least this length.
         let done = unsafe {
             WinHttpReadData(
                 self.request.0,
                 buffer.as_mut_ptr().cast(),
-                buffer.len() as u32,
+                length as u32,
                 &mut read,
             )
         };
@@ -246,7 +273,7 @@ fn open(allowed: &Allowed, url: &Url, from: u64) -> Result<(Answer, bool), Probl
     Err(Problem::Elsewhere)
 }
 
-fn go_on(stop: &AtomicBool) -> Result<(), Problem> {
+pub(crate) fn go_on(stop: &AtomicBool) -> Result<(), Problem> {
     (!stop.load(Ordering::Acquire))
         .then_some(())
         .ok_or(Problem::Stopped)
@@ -259,11 +286,15 @@ pub fn get(
     limit: usize,
     stop: &AtomicBool,
 ) -> Result<Vec<u8>, Problem> {
+    let begin = Instant::now();
     let (answer, _) = open(allowed, url, 0)?;
     let mut bytes = vec![0; limit + 1];
     let mut used = 0;
     while used < bytes.len() {
         go_on(stop)?;
+        if begin.elapsed() >= allowed.pace {
+            return Err(Problem::Offline);
+        }
         match answer.read(&mut bytes[used..])? {
             0 => break,
             n => used += n,
@@ -315,8 +346,16 @@ pub fn package(
         return Err(Problem::Damaged);
     }
     let mut buffer = vec![0; PART];
+    let (mut since, mut before) = (Instant::now(), done);
     loop {
         go_on(stop)?;
+        if since.elapsed() >= allowed.pace {
+            if done - before < LEAST {
+                // What arrived is kept, and the next time continues there.
+                return Err(Problem::Offline);
+            }
+            (since, before) = (Instant::now(), done);
+        }
         let n = answer.read(&mut buffer)?;
         if n == 0 {
             break;

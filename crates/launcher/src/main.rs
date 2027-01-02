@@ -16,10 +16,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 use std::ptr::null_mut;
 use std::time::Duration;
+use windows_sys::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
+
+const PROFILES: &str = "Also delete your profiles?\n\nThat removes all saved passwords, bookmarks, history, open tabs, cookies and settings of Ferrum for good. Choose No to keep them for a later installation.";
 
 /// How long the first start of a new version is watched. Chromium needs about a second.
 const WATCH: Duration = Duration::from_secs(60);
@@ -44,8 +49,7 @@ impl Starter for Programs {
             .current_dir(&self.root)
             .creation_flags(CREATE_SUSPENDED)
             .spawn()?;
-        let ready = Started::expect(child.id()).and_then(|e| resume(&child).map(|()| e));
-        match ready {
+        match Started::expect(child.id()) {
             Ok(event) => {
                 let identity = identity(&child);
                 self.last = Some((child, event));
@@ -56,6 +60,13 @@ impl Starter for Programs {
                 Err(error)
             }
         }
+    }
+
+    fn go(&mut self) -> io::Result<()> {
+        let (child, _) = self.last.as_mut().ok_or(io::ErrorKind::NotFound)?;
+        resume(child).inspect_err(|_| {
+            let _ = child.kill();
+        })
     }
 
     fn wait(&mut self) -> End {
@@ -134,10 +145,7 @@ fn uninstall(places: &Places, quiet: bool) -> ExitCode {
         {
             return ExitCode::SUCCESS;
         }
-        profiles = say(
-            "Also delete your profiles?\n\nThat removes all bookmarks, history, open tabs, cookies and settings of Ferrum for good. Choose No to keep them for a later installation.",
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-        ) == IDYES;
+        profiles = say(PROFILES, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
     }
     if let Err(refusal) = setup::uninstall(places, profiles) {
         if !quiet {
@@ -145,19 +153,20 @@ fn uninstall(places: &Places, quiet: bool) -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    forget_self(&places.root);
+    let own = std::env::current_exe().map(|own| setup::set_aside(&own));
     if !quiet {
         say("Ferrum was removed.", MB_OK | MB_ICONINFORMATION);
+    }
+    if let Ok(own) = own {
+        // The last thing, because it only tries for a minute.
+        forget(&own, &places.root);
     }
     ExitCode::SUCCESS
 }
 
 /// No program can delete its own file. A hidden command line does it a moment later. Its
 /// text is fixed, and the paths only travel as variables.
-fn forget_self(root: &Path) {
-    let Ok(own) = std::env::current_exe() else {
-        return;
-    };
+fn forget(own: &Path, root: &Path) {
     let Some(system) = std::env::var_os("SystemRoot") else {
         return;
     };
@@ -174,6 +183,10 @@ fn forget_self(root: &Path) {
 }
 
 fn main() -> ExitCode {
+    // What this program loads itself is covered by a flag in its file, see build.rs. This is
+    // for what Windows loads later. Nothing may come from the folder of the download.
+    // SAFETY: Only changes where this process looks for libraries.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     // SAFETY: No window exists yet.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -185,10 +198,8 @@ fn main() -> ExitCode {
     };
     let has = |flag: &str| arguments.iter().any(|a| a == flag);
     let quiet = has("--quiet");
-    if let Some(root) = Root::open(&folder) {
-        if !has("--uninstall") {
-            return start(&root, arguments);
-        }
+    if has("--uninstall") {
+        // Also if only a part of the installation is left.
         return match Places::of_user().filter(|p| p.root == folder) {
             Some(places) => uninstall(&places, quiet),
             None => {
@@ -202,6 +213,9 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(root) = Root::open(&folder) {
+        return start(&root, arguments);
+    }
     match Places::of_user() {
         Some(places) if setup::is_unpacked(&folder) => install(&places, &folder, quiet),
         _ => {
@@ -212,6 +226,16 @@ fn main() -> ExitCode {
                 );
             }
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn whoever_deletes_profiles_is_told_about_the_passwords() {
+        for lost in ["saved passwords", "bookmarks", "history", "tabs", "cookies"] {
+            assert!(super::PROFILES.contains(lost), "{lost}");
         }
     }
 }

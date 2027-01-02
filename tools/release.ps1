@@ -3,7 +3,7 @@
 #
 #   release.ps1 -Key <file> [-SecondKey <file>]     a release from a clean tree
 #   release.ps1 -Key <test key> -Rehearsal          the same with a test key, never to publish
-#   release.ps1 -Key <file> -Renew <folder>         a later end date for an old release
+#   release.ps1 -Key <file> [-SecondKey <file>] -Renew <folder>   a later end date for an old one
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Key,
@@ -20,8 +20,15 @@ $project = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $project
 $repository = 'duckyeu/Ferrum'
 
+# One program for all steps, made before the key is needed. Cargo runs programs of other people
+# while it builds, so nothing is built any more once a passphrase was typed.
+cargo build -q -p ferrum-release --locked --offline
+if ($LASTEXITCODE) { throw 'The release tool could not be built.' }
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$project\target" }
+$built = Join-Path $target 'debug\ferrum-release.exe'
+
 function Invoke-Release {
-    $output = & cargo run -q -p ferrum-release --locked --offline -- @args
+    $output = & $built @args
     if ($LASTEXITCODE) { throw "ferrum-release $($args[0]) failed." }
     $output
 }
@@ -40,7 +47,7 @@ foreach ($file in $keys) {
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('ferrum-release-' + [Guid]::NewGuid().ToString('N'))
 
 if ($Renew) {
-    $null = Invoke-Release renew --assets $Renew --days $Days @trust
+    Invoke-Release renew --assets $Renew --days $Days @trust
     Invoke-Release verify --assets $Renew --scratch $scratch @trust
     $version = (Get-Content -Raw -LiteralPath "$Renew\ferrum-stable.json" | ConvertFrom-Json).version
     if ($Rehearsal) { Write-Host 'Rehearsal. Nothing here may be published.'; return }
@@ -79,6 +86,24 @@ $folder = $marker.FullName -replace '\.sha256$',''
 $build = Get-Content -Raw -LiteralPath "$folder\BUILD.json" | ConvertFrom-Json
 if ($build.sourceRevision -ne $revision -or $build.sourceModified) { throw 'The package is from another source.' }
 
+# The installer must take its libraries from Windows and never from the folder it lies in.
+# See crates/launcher/build.rs. 78 is DependentLoadFlags in IMAGE_LOAD_CONFIG_DIRECTORY64.
+$bytes = [IO.File]::ReadAllBytes("$folder\Install-Ferrum.exe")
+$pe = [BitConverter]::ToInt32($bytes, 0x3c)
+$sections = [BitConverter]::ToUInt16($bytes, $pe + 6)
+$table = $pe + 24 + [BitConverter]::ToUInt16($bytes, $pe + 20)
+$address = [BitConverter]::ToUInt32($bytes, $pe + 24 + 112 + 10 * 8)
+$flags = 0
+for ($i = 0; $i -lt $sections; $i++) {
+    $start = [BitConverter]::ToUInt32($bytes, $table + 40 * $i + 12)
+    $size = [BitConverter]::ToUInt32($bytes, $table + 40 * $i + 16)
+    if ($address -ge $start -and $address -lt $start + $size) {
+        $at = $address - $start + [BitConverter]::ToUInt32($bytes, $table + 40 * $i + 20)
+        $flags = [BitConverter]::ToUInt16($bytes, $at + 78)
+    }
+}
+if ($flags -ne 0x800) { throw 'Install-Ferrum.exe would load libraries from its own folder.' }
+
 # What only tests may use, and what tells who built this.
 $words = @('FERRUM_TEST_', $env:USERPROFILE, $project, "\Users\$env:USERNAME\") | Select-Object -Unique
 foreach ($name in 'ferrum.dll','Install-Ferrum.exe') {
@@ -101,12 +126,21 @@ foreach ($name in 'ferrum.dll','Install-Ferrum.exe') {
 $kind = if ($Rehearsal) { 'release-rehearsal' } else { 'release-assets' }
 $assets = Join-Path $project "target\$kind\$version-$($revision.Substring(0,12))"
 if (Test-Path -LiteralPath $assets) { throw "$assets is already there. Look at it and remove it first." }
-$null = Invoke-Release make --folder $folder --out $assets --days $Days @trust
-Invoke-Release verify --assets $assets --scratch $scratch @trust
+$null = Invoke-Release make --folder $folder --out $assets --days $Days
 # For the first installation. An installed Ferrum never downloads it.
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+# Everything lies in one folder, so unpacking never mixes it with other downloads.
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $zip = Join-Path $assets "Ferrum-$version-win64.zip"
-[IO.Compression.ZipFile]::CreateFromDirectory($folder, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+$archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
+try {
+    Get-ChildItem -LiteralPath $folder -Recurse -File | ForEach-Object {
+        $name = "Ferrum-$version/" + $_.FullName.Substring($folder.Length + 1).Replace('\','/')
+        $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $name, 'Optimal')
+    }
+} finally { $archive.Dispose() }
+# The last step. Everything above ran without the secret half of the key.
+Invoke-Release sign --assets $assets @trust
+Invoke-Release verify --assets $assets --scratch $scratch @trust
 Get-ChildItem -LiteralPath $assets | ForEach-Object { Write-Host ('{0,12:N0}  {1}' -f $_.Length, $_.Name) }
 Write-Host "SHA-256 of the archive: $((Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant())"
 if ($Rehearsal) { Write-Host 'Rehearsal. Nothing here may be published.'; return }

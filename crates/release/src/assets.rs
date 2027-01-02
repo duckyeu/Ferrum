@@ -1,6 +1,6 @@
 //! The files of a release: two packages, the manifest and its signature.
 use crate::key::Key;
-use ferrum_update::crypto::{PublicKey, hex, sha256_of};
+use ferrum_update::crypto::{PublicKey, SIGNATURE, hex, sha256_of};
 use ferrum_update::manifest::{
     FILE, Kind, MAX_BYTES, Manifest, Package, SCHEMA, SIGNATURE_FILE, Standing, Verdict, Version,
 };
@@ -72,20 +72,49 @@ fn check_complete(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn sign(manifest: &Manifest, keys: &[Key], out: &Path) -> io::Result<()> {
+fn write(manifest: &Manifest, out: &Path) -> io::Result<Vec<u8>> {
     let text = serde_json::to_vec_pretty(manifest)?;
     if manifest.check().is_none() || text.len() > MAX_BYTES {
         return Err(refuse("No browser would accept this manifest"));
     }
+    fs::write(out.join(FILE), &text)?;
+    Ok(text)
+}
+
+fn write_signatures(text: &[u8], keys: &[Key], out: &Path) -> io::Result<()> {
     let mut signatures = Vec::new();
     for key in keys {
-        signatures.extend(key.private.sign(&text)?);
+        signatures.extend(key.private.sign(text)?);
     }
-    fs::write(out.join(FILE), text)?;
     fs::write(out.join(SIGNATURE_FILE), signatures)
 }
 
-pub fn make(folder: &Path, out: &Path, keys: &[Key], days: u64) -> io::Result<Manifest> {
+fn is_same(assets: &Path, package: &Package) -> io::Result<()> {
+    let (digest, size) = sha256_of(File::open(assets.join(&package.name))?)?;
+    (size == package.size && hex(&digest) == package.sha256)
+        .then_some(())
+        .ok_or_else(|| refuse(format!("{} was changed", package.name)))
+}
+
+/// Signs what `make` left. Apart from it, so the key is opened only after everything else.
+pub fn sign(assets: &Path, keys: &[Key]) -> io::Result<Manifest> {
+    if assets.join(SIGNATURE_FILE).exists() {
+        return Err(refuse("This release is signed already"));
+    }
+    let text = fs::read(assets.join(FILE))?;
+    let manifest: Manifest = serde_json::from_slice(&text)?;
+    if manifest.check().is_none() || text.len() > MAX_BYTES {
+        return Err(refuse("No browser would accept this manifest"));
+    }
+    for package in &manifest.packages {
+        is_same(assets, package)?;
+    }
+    write_signatures(&text, keys, assets)?;
+    Ok(manifest)
+}
+
+/// Packs a folder and describes it. Nothing is signed yet.
+pub fn make(folder: &Path, out: &Path, days: u64) -> io::Result<Manifest> {
     check_complete(folder)?;
     let version = stored_index(folder, Kind::App)?.0.version;
     let build = Version::parse(&version).map_or(0, Version::build);
@@ -109,7 +138,7 @@ pub fn make(folder: &Path, out: &Path, keys: &[Key], days: u64) -> io::Result<Ma
         expires: released + days * DAY,
         packages,
     };
-    sign(&manifest, keys, out)?;
+    write(&manifest, out)?;
     Ok(manifest)
 }
 
@@ -127,9 +156,17 @@ pub fn renew(
     days: u64,
 ) -> io::Result<Manifest> {
     let mut manifest = read(assets, trusted)?;
+    let before = fs::metadata(assets.join(SIGNATURE_FILE))?.len() as usize / SIGNATURE;
+    if keys.len() < before {
+        // Installed copies that only know the other key could not follow any more.
+        return Err(refuse(format!(
+            "This release has {before} signatures. Name the old key as well (-SecondKey)."
+        )));
+    }
     manifest.released = now();
     manifest.expires = manifest.released + days * DAY;
-    sign(&manifest, keys, assets)?;
+    let text = write(&manifest, assets)?;
+    write_signatures(&text, keys, assets)?;
     Ok(manifest)
 }
 
@@ -144,10 +181,7 @@ pub fn verify(assets: &Path, trusted: &[PublicKey], scratch: &Path) -> io::Resul
     fs::create_dir(scratch)?;
     let result = manifest.packages.iter().try_for_each(|package| {
         let file = assets.join(&package.name);
-        let (digest, size) = sha256_of(File::open(&file)?)?;
-        if size != package.size || hex(&digest) != package.sha256 {
-            return Err(refuse(format!("{} was changed", package.name)));
-        }
+        is_same(assets, package)?;
         let index = package::unpack(
             File::open(&file)?,
             package.kind,
@@ -189,33 +223,61 @@ mod tests {
         }
     }
 
+    fn key(file: &Path) -> Key {
+        Key::create(file, None).unwrap();
+        Key::open(file, &mut || unreachable!()).unwrap()
+    }
+
     #[test]
     fn a_release_is_made_checked_and_renewed() {
         let temp = tempfile::tempdir().unwrap();
         let at = |name: &str| temp.path().join(name);
         folder(&at("app"));
         index(&at("app"), "0.2.0", "1.2.3").unwrap();
-        Key::create(&at("key"), true).unwrap();
-        Key::create(&at("other"), true).unwrap();
-        let keys = [Key::open(&at("key")).unwrap()];
+        let keys = [key(&at("key"))];
         let trusted = [keys[0].private.public()];
-        let made = make(&at("app"), &at("out"), &keys, 90).unwrap();
+        let made = make(&at("app"), &at("out"), 90).unwrap();
+        assert!(verify(&at("out"), &trusted, &at("v")).is_err(), "unsigned");
+        assert_eq!(sign(&at("out"), &keys).unwrap(), made);
+        assert!(sign(&at("out"), &keys).is_err(), "twice");
         assert_eq!(verify(&at("out"), &trusted, &at("v")).unwrap(), made);
         assert!(!at("v").exists());
-        let stranger = [Key::open(&at("other")).unwrap().private.public()];
+        let stranger = [key(&at("other")).private.public()];
         assert!(verify(&at("out"), &stranger, &at("v")).is_err());
         let renewed = renew(&at("out"), &trusted, &keys, 200).unwrap();
         assert!(renewed.expires > made.expires && renewed.packages == made.packages);
         assert!(renew(&at("out"), &trusted, &keys, 1000).is_err(), "years");
-        assert!(
-            make(&at("app"), &at("out"), &keys, 90).is_err(),
-            "not empty"
-        );
+        assert!(make(&at("app"), &at("out"), 90).is_err(), "not empty");
         let package = at("out").join(&made.packages[0].name);
         let mut bytes = fs::read(&package).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(package, bytes).unwrap();
         assert!(verify(&at("out"), &trusted, &at("v")).is_err());
+        fs::remove_file(at("out").join(SIGNATURE_FILE)).unwrap();
+        assert!(sign(&at("out"), &keys).is_err(), "signed something else");
+        assert!(!at("out").join(SIGNATURE_FILE).exists());
+    }
+
+    /// Copies that only know the old key must be able to follow until the change is over.
+    #[test]
+    fn a_renewal_keeps_the_signature_of_the_old_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let at = |name: &str| temp.path().join(name);
+        folder(&at("app"));
+        index(&at("app"), "0.2.0", "1.2.3").unwrap();
+        let [new, old] = ["new", "old"].map(|name| key(&at(name)));
+        let (knows_new, knows_old) = ([new.private.public()], [old.private.public()]);
+        make(&at("app"), &at("out"), 90).unwrap();
+        let both = [new, old];
+        sign(&at("out"), &both).unwrap();
+        let before = fs::read(at("out").join(SIGNATURE_FILE)).unwrap();
+        let refused = renew(&at("out"), &knows_new, &both[..1], 200);
+        assert!(refused.unwrap_err().to_string().contains("-SecondKey"));
+        assert_eq!(fs::read(at("out").join(SIGNATURE_FILE)).unwrap(), before);
+        renew(&at("out"), &knows_new, &both, 200).unwrap();
+        for known in [knows_new, knows_old] {
+            verify(&at("out"), &known, &at("v")).unwrap();
+        }
     }
 
     #[test]
@@ -224,12 +286,10 @@ mod tests {
         let at = |name: &str| temp.path().join(name);
         folder(&at("app"));
         index(&at("app"), "0.2.0", "1.2.3").unwrap();
-        Key::create(&at("key"), true).unwrap();
-        let keys = [Key::open(&at("key")).unwrap()];
         fs::write(at("app").join("extra.pdb"), "x").unwrap();
-        assert!(make(&at("app"), &at("one"), &keys, 90).is_err());
+        assert!(make(&at("app"), &at("one"), 90).is_err());
         fs::remove_file(at("app").join("extra.pdb")).unwrap();
         fs::write(at("app").join("ferrum.dll"), "else").unwrap();
-        assert!(make(&at("app"), &at("two"), &keys, 90).is_err());
+        assert!(make(&at("app"), &at("two"), 90).is_err());
     }
 }

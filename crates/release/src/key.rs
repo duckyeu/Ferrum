@@ -1,5 +1,6 @@
-//! The private key on the disk. Windows encrypts it for the user who made it, so a copy of
-//! the file is worthless on another computer or for another user.
+//! The private key on the disk. A passphrase encrypts it, and then Windows does so again for
+//! the user who made it. A copy of the file is worthless on another computer, and another
+//! program of the same user cannot open it without the passphrase.
 use ferrum_update::crypto::signing::{PrivateKey, wipe};
 use ferrum_update::crypto::{PublicKey, hex, unhex};
 use std::fs::{self, OpenOptions};
@@ -9,7 +10,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::*;
 
-const REAL: &str = "ferrum-signing-key-1";
+const REAL: &str = "ferrum-signing-key-2";
 /// For trying the whole way. Such a key never signs something to publish.
 const TEST: &str = "ferrum-test-key-1";
 const BACKUP: &str = "ferrum-key-backup-1";
@@ -18,7 +19,6 @@ const ROUNDS: u64 = 1_000_000;
 
 pub struct Key {
     pub private: PrivateKey,
-    pub test: bool,
 }
 
 fn wrong(text: &'static str) -> io::Error {
@@ -88,60 +88,115 @@ fn bytes(text: &str) -> io::Result<Vec<u8>> {
         .ok_or_else(|| wrong("This is not a key file"))
 }
 
+/// What a key file says without its passphrase. Only a signature proves that it is true.
+pub struct Label {
+    pub public: PublicKey,
+    pub test: bool,
+}
+
+/// Typed by a person, and wiped when it is dropped.
+pub struct Passphrase(Vec<u8>);
+
+impl Drop for Passphrase {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+impl Passphrase {
+    pub fn new(text: Vec<u8>) -> Self {
+        Self(text)
+    }
+
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
+    fn for_new(&self) -> io::Result<&[u8]> {
+        if self.0.len() < 16 {
+            return Err(wrong("The passphrase needs at least 16 characters"));
+        }
+        Ok(&self.0)
+    }
+}
+
+fn salt() -> io::Result<[u8; 32]> {
+    let mut salt = [0; 32];
+    let system = BCRYPT_USE_SYSTEM_PREFERRED_RNG;
+    // SAFETY: The output is a live local of this length.
+    match unsafe { BCryptGenRandom(null_mut(), salt.as_mut_ptr(), 32, system) } {
+        0 => Ok(salt),
+        _ => Err(io::Error::other("No random numbers")),
+    }
+}
+
+fn label(public: &str, test: bool) -> io::Result<Label> {
+    let public = unhex(public).ok_or_else(|| wrong("This is not a key file"))?;
+    Ok(Label { public, test })
+}
+
+/// The label, and for a real key also salt and secret, for a test key only the secret.
+fn parts(file: &Path) -> io::Result<(Label, Option<String>, String)> {
+    let text = fs::read_to_string(file)?;
+    if let Some([public, salt, sealed]) = fields(&text, REAL) {
+        return Ok((label(&public, false)?, Some(salt), sealed));
+    }
+    let [public, sealed] = fields(&text, TEST).ok_or_else(|| wrong("This is not a key file"))?;
+    Ok((label(&public, true)?, None, sealed))
+}
+
+pub fn look(file: &Path) -> io::Result<Label> {
+    parts(file).map(|(label, _, _)| label)
+}
+
 impl Key {
-    pub fn create(file: &Path, test: bool) -> io::Result<PublicKey> {
+    /// Without a passphrase it is a test key, which a test can use without a person.
+    pub fn create(file: &Path, phrase: Option<&Passphrase>) -> io::Result<PublicKey> {
         let key = Self {
             private: PrivateKey::generate()?,
-            test,
         };
-        key.store(file)?;
+        key.store(file, phrase)?;
         Ok(key.private.public())
     }
 
-    fn store(&self, file: &Path) -> io::Result<()> {
-        let name = if self.test { TEST } else { REAL };
-        let sealed = protect(self.private.bytes(), true)?;
+    /// Windows encrypts the file for this user, and a passphrase encrypts what is inside. So
+    /// another program of the same user cannot use the key by itself.
+    fn store(&self, file: &Path, phrase: Option<&Passphrase>) -> io::Result<()> {
         let public = hex(&self.private.public());
-        save_new(file, &format!("{name}\n{public}\n{}\n", hex(&sealed)))
+        let Some(phrase) = phrase else {
+            let sealed = hex(&protect(self.private.bytes(), true)?);
+            return save_new(file, &format!("{TEST}\n{public}\n{sealed}\n"));
+        };
+        let salt = salt()?;
+        let inner = seal(self.private.bytes(), phrase.for_new()?, &salt)?;
+        let sealed = hex(&protect(&inner, true)?);
+        save_new(
+            file,
+            &format!("{REAL}\n{public}\n{}\n{sealed}\n", hex(&salt)),
+        )
     }
 
-    pub fn open(file: &Path) -> io::Result<Self> {
-        let text = fs::read_to_string(file)?;
-        let real = fields::<2>(&text, REAL).map(|f| (f, false));
-        let (fields, test) = real
-            .or_else(|| fields::<2>(&text, TEST).map(|f| (f, true)))
-            .ok_or_else(|| wrong("This is not a key file"))?;
-        let mut secret = protect(&bytes(&fields[1])?, false)?;
+    /// Asks for the passphrase only if the key has one.
+    pub fn open(file: &Path, ask: &mut dyn FnMut() -> io::Result<Passphrase>) -> io::Result<Self> {
+        let (label, salt, sealed) = parts(file)?;
+        let mut secret = protect(&bytes(&sealed)?, false)?;
+        if let Some(salt) = salt {
+            secret = unseal(&secret, &ask()?.0, &bytes(&salt)?)?;
+        }
         let private = PrivateKey::from_bytes(&secret);
         wipe(&mut secret);
         let private = private.ok_or_else(|| wrong("This is not a key file"))?;
-        if hex(&private.public()) != fields[0] {
+        if private.public() != label.public {
             return Err(wrong("The two halves of this key differ"));
         }
-        Ok(Self { private, test })
+        Ok(Self { private })
     }
 
-    /// A copy that only a passphrase protects, for a safe place away from this computer.
-    pub fn back_up(&self, file: &Path, passphrase: &[u8]) -> io::Result<()> {
-        if self.test || passphrase.len() < 16 {
-            return Err(wrong(
-                "A backup needs a real key and a passphrase of at least 16 characters",
-            ));
-        }
-        let mut salt = [0; 32];
-        // SAFETY: The output is a live local of this length.
-        if unsafe {
-            BCryptGenRandom(
-                null_mut(),
-                salt.as_mut_ptr(),
-                32,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            )
-        } != 0
-        {
-            return Err(io::Error::other("No random numbers"));
-        }
-        let sealed = seal(self.private.bytes(), passphrase, &salt)?;
+    /// A copy without the part that only this Windows user can open, for a safe place away
+    /// from this computer.
+    pub fn back_up(&self, file: &Path, phrase: &Passphrase) -> io::Result<()> {
+        let salt = salt()?;
+        let sealed = seal(self.private.bytes(), phrase.for_new()?, &salt)?;
         let public = hex(&self.private.public());
         save_new(
             file,
@@ -149,21 +204,18 @@ impl Key {
         )
     }
 
-    pub fn restore(backup: &Path, passphrase: &[u8], file: &Path) -> io::Result<PublicKey> {
+    pub fn restore(backup: &Path, phrase: &Passphrase, file: &Path) -> io::Result<PublicKey> {
         let text = fs::read_to_string(backup)?;
         let [public, salt, sealed] =
             fields::<3>(&text, BACKUP).ok_or_else(|| wrong("This is not a backup"))?;
-        let mut secret = unseal(&bytes(&sealed)?, passphrase, &bytes(&salt)?)?;
+        let mut secret = unseal(&bytes(&sealed)?, &phrase.0, &bytes(&salt)?)?;
         let private = PrivateKey::from_bytes(&secret);
         wipe(&mut secret);
         let private = private
             .filter(|p| hex(&p.public()) == public)
             .ok_or_else(|| wrong("The passphrase is wrong or the backup is damaged"))?;
-        let key = Self {
-            private,
-            test: false,
-        };
-        key.store(file)?;
+        let key = Self { private };
+        key.store(file, Some(phrase))?;
         Ok(key.private.public())
     }
 }
@@ -292,42 +344,62 @@ fn unseal(sealed: &[u8], passphrase: &[u8], salt: &[u8]) -> io::Result<Vec<u8>> 
 mod tests {
     use super::*;
 
+    fn phrase(text: &str) -> Passphrase {
+        Passphrase::new(text.into())
+    }
+
+    const PASS: &str = "correct horse battery";
+
     #[test]
-    fn a_key_file_never_shows_the_secret_and_survives_a_backup() {
+    fn a_key_needs_its_passphrase_and_survives_a_backup() {
         let folder = tempfile::tempdir().unwrap();
         let file = |name: &str| folder.path().join(name);
-        let public = Key::create(&file("key"), false).unwrap();
-        assert!(Key::create(&file("key"), false).is_err(), "replaced a key");
-        let key = Key::open(&file("key")).unwrap();
-        assert!(!key.test && key.private.public() == public);
-        let secret = hex(&key.private.bytes()[64..]);
-        let pass = b"correct horse battery";
-        assert!(key.back_up(&file("short"), b"short").is_err());
-        key.back_up(&file("backup"), pass).unwrap();
+        let pass = phrase(PASS);
+        assert!(Key::create(&file("key"), Some(&phrase("short"))).is_err());
+        let public = Key::create(&file("key"), Some(&pass)).unwrap();
+        assert!(
+            Key::create(&file("key"), Some(&pass)).is_err(),
+            "replaced a key"
+        );
+        let label = look(&file("key")).unwrap();
+        assert!(!label.test && label.public == public);
+        let key = Key::open(&file("key"), &mut || Ok(phrase(PASS))).unwrap();
+        assert!(key.private.public() == public);
+        let wrong = Key::open(&file("key"), &mut || Ok(phrase("wrong horse battery")));
+        assert!(wrong.is_err());
+        // What any program of this Windows user can do without a person.
+        let (_, _, sealed) = parts(&file("key")).unwrap();
+        let inner = protect(&bytes(&sealed).unwrap(), false).unwrap();
+        let secret = &key.private.bytes()[64..];
+        assert!(!inner.windows(32).any(|w| w == secret));
+
+        assert!(key.back_up(&file("short"), &phrase("short")).is_err());
+        key.back_up(&file("backup"), &pass).unwrap();
         for name in ["key", "backup"] {
             let text = fs::read_to_string(file(name)).unwrap();
-            assert!(text.contains(&hex(&public)) && !text.contains(&secret));
+            assert!(text.contains(&hex(&public)) && !text.contains(&hex(secret)));
         }
-        assert!(Key::restore(&file("backup"), b"wrong horse battery", &file("no")).is_err());
+        let wrong = phrase("wrong horse battery");
+        assert!(Key::restore(&file("backup"), &wrong, &file("no")).is_err());
         assert!(!file("no").exists());
-        assert!(Key::restore(&file("backup"), pass, &file("again")).unwrap() == public);
-        let again = Key::open(&file("again")).unwrap();
+        assert!(Key::restore(&file("backup"), &pass, &file("again")).unwrap() == public);
+        let again = Key::open(&file("again"), &mut || Ok(phrase(PASS))).unwrap();
         assert!(again.private.bytes() == key.private.bytes());
     }
 
     #[test]
-    fn a_test_key_stays_one() {
+    fn a_test_key_stays_one_and_asks_nobody() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("key");
-        Key::create(&file, true).unwrap();
-        let key = Key::open(&file).unwrap();
-        assert!(key.test);
-        assert!(
-            key.back_up(&folder.path().join("b"), b"correct horse battery")
-                .is_err()
-        );
+        Key::create(&file, None).unwrap();
+        let mut nobody = || panic!("asked for a passphrase");
+        Key::open(&file, &mut nobody).unwrap();
+        assert!(look(&file).unwrap().test);
         let text = fs::read_to_string(&file).unwrap();
+        // It cannot pass for a real one by another first line.
+        fs::write(&file, text.replace(TEST, REAL)).unwrap();
+        assert!(look(&file).is_err());
         fs::write(&file, text.replace('a', "b")).unwrap();
-        assert!(Key::open(&file).is_err());
+        assert!(Key::open(&file, &mut nobody).is_err());
     }
 }

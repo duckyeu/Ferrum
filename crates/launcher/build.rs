@@ -139,4 +139,7 @@ fn main() {
     std::fs::write(&path, file).expect("the resources cannot be written");
     println!("cargo::rustc-link-arg-bins={}", path.display());
     println!("cargo::rustc-link-arg-bins=/MANIFEST:NO");
+    // Its libraries only come from Windows (LOAD_LIBRARY_SEARCH_SYSTEM32), never from the
+    // folder of the download, where somebody may have put another file with such a name.
+    println!("cargo::rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
 }

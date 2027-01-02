@@ -1,12 +1,12 @@
 //! The first installation and the removal, for one user and without an administrator.
 //!
 //! Every place outside of the program folder is a parameter, so tests have their own.
-use crate::install::{Entry, LAUNCHER, Root, Work};
+use crate::install::{Entry, LAUNCHER, PROGRAM, Root, Work};
 use crate::manifest::{Kind, Version};
 use crate::package::{self, index_name};
 use crate::{PRODUCT, Problem, shell, wide};
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -16,6 +16,9 @@ use windows_sys::Win32::System::Registry::*;
 
 /// The list of installed apps of Windows.
 const APPS: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Ferrum";
+
+/// Every browser holds this file of its profile while it runs.
+pub const PROFILE_LOCK: &str = "profile.lock";
 
 #[derive(Clone, Debug)]
 pub struct Places {
@@ -185,7 +188,7 @@ impl Places {
 
     /// Adds Ferrum to the list of apps. `size` is in bytes.
     fn register(&self, version: &str, size: u64) -> io::Result<()> {
-        let launcher = self.root.join(crate::install::PROGRAM);
+        let launcher = self.root.join(PROGRAM);
         let quoted = |rest: &str| {
             let mut text = OsString::from("\"");
             text.push(&launcher);
@@ -303,37 +306,84 @@ pub fn install(places: &Places, from: &Path) -> Result<String, Refusal> {
     }
     let (entry, size) = bring(&root, from, &work)?;
     root.switch(entry.clone(), &work)?;
-    // The user asked for exactly this version, so an old failure does not count.
-    root.change(|state| state.failed.retain(|v| *v != index.version))?;
-    root.refresh_launcher(&entry, &work)?;
+    // The user asked for exactly this version, so an old failure does not count. Neither does
+    // a higher number, which may come from a stolen key.
+    root.change(|state| {
+        state.failed.retain(|v| *v != index.version);
+        state.highest = version.build();
+    })?;
+    // The present one may be damaged, and then nothing else repairs it.
+    root.replace_launcher(&entry, &work)?;
     places.register(&index.version, size)?;
     fs::create_dir_all(&places.menu)?;
     shell::shortcut(&places.shortcut(), &root.launcher())?;
     Ok(index.version)
 }
 
+/// Takes the locks of all profiles, also against copies that run from a folder.
+fn lock_profiles(folder: &Path) -> Result<Vec<File>, Refusal> {
+    let list = match fs::read_dir(folder) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        list => list?,
+    };
+    let mut locks = Vec::new();
+    for profile in list {
+        let file = profile?.path().join(PROFILE_LOCK);
+        let lock = match OpenOptions::new().read(true).write(true).open(file) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            lock => lock?,
+        };
+        match lock.try_lock() {
+            Ok(()) => locks.push(lock),
+            Err(TryLockError::WouldBlock) => return Err(Refusal::Running),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+    Ok(locks)
+}
+
+/// Gives a running launcher another name, which is allowed, and returns that. Whoever deletes
+/// it later cannot hit a new one that was installed meanwhile.
+pub fn set_aside(launcher: &Path) -> PathBuf {
+    let name = format!("{PROGRAM}.old-{}", std::process::id());
+    let aside = launcher.with_file_name(name);
+    match fs::rename(launcher, &aside) {
+        Ok(()) => aside,
+        Err(_) => launcher.to_owned(),
+    }
+}
+
 /// Removes the program. Profiles stay unless the user said otherwise. The launcher itself
-/// is left, because a program cannot delete its own file.
+/// is left, because a program cannot delete its own file. Can be repeated after a failure at
+/// any step: the entry in the list of apps goes last.
 pub fn uninstall(places: &Places, profiles: bool) -> Result<(), Refusal> {
-    let root = Root::open(&places.root).ok_or(Refusal::Incomplete)?;
+    let root = Root::at(places.root.clone());
     let work = root.work()?;
     if root.is_running() {
         return Err(Refusal::Running);
     }
+    let all = places.data.join("Profiles");
+    let locks = if profiles {
+        lock_profiles(&all)?
+    } else {
+        Vec::new()
+    };
     let shortcut = places.shortcut();
     match fs::remove_file(shortcut) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
     if profiles {
-        match fs::remove_dir_all(places.data.join("Profiles")) {
+        // Windows does not delete an open file at once.
+        drop(locks);
+        match fs::remove_dir_all(all) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
         // Only if nothing else is in it.
         let _ = fs::remove_dir(&places.data);
     }
-    for folder in ["versions", "downloads"] {
+    for folder in ["downloads", "versions"] {
         match fs::remove_dir_all(places.root.join(folder)) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -352,7 +402,6 @@ pub fn uninstall(places: &Places, profiles: bool) -> Result<(), Refusal> {
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
-    use crate::install::PROGRAM;
     use crate::install::tests::fill;
 
     fn source(folder: &Path, version: &str) -> PathBuf {
@@ -437,6 +486,105 @@ mod tests {
         uninstall(&places, true).unwrap();
         assert!(!places.data.join("Profiles").exists());
         assert!(places.data.join("else.txt").exists());
+    }
+
+    /// A thief of the key can sign any number. Installing by hand is the way out.
+    #[test]
+    fn installing_by_hand_forgets_a_false_highest_number() {
+        use crate::manifest::{Verdict, tests::sample};
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::of_test(folder.path());
+        install(&places, &source(folder.path(), "0.1.0")).unwrap();
+        let root = Root::open(&places.root).unwrap();
+        root.change(|s| s.highest = 999_999_999).unwrap();
+        install(&places, &source(folder.path(), "0.2.0")).unwrap();
+        let next = sample("0.3.0");
+        let state = root.state().unwrap();
+        let verdict = next.judge(&state.standing(), next.released);
+        assert_eq!(verdict, Ok(Verdict::New(Version(0, 3, 0))));
+        let last = sample("0.1.0");
+        let verdict = last.judge(&state.standing(), last.released);
+        assert_eq!(verdict, Err(Problem::Older));
+    }
+
+    #[test]
+    fn installing_again_repairs_the_launcher() {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::of_test(folder.path());
+        let from = source(folder.path(), "0.1.0");
+        install(&places, &from).unwrap();
+        let launcher = places.root.join(PROGRAM);
+        let good = fs::read(&launcher).unwrap();
+        fs::write(&launcher, b"cleaned").unwrap();
+        install(&places, &from).unwrap();
+        assert_eq!(fs::read(&launcher).unwrap(), good);
+    }
+
+    #[test]
+    fn a_removal_that_was_interrupted_can_be_finished() {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::of_test(folder.path());
+        install(&places, &source(folder.path(), "0.1.0")).unwrap();
+        fs::remove_dir_all(places.root.join("versions")).unwrap();
+        uninstall(&places, false).unwrap();
+        assert_eq!(places.registry.read("DisplayName"), None);
+        assert!(!places.root.exists() && !places.shortcut().exists());
+    }
+
+    #[test]
+    fn a_part_that_is_held_leaves_the_versions() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::of_test(folder.path());
+        install(&places, &source(folder.path(), "0.1.0")).unwrap();
+        let root = Root::open(&places.root).unwrap();
+        fs::create_dir_all(root.downloads()).unwrap();
+        let part = root.downloads().join("x.part");
+        fs::write(&part, b"x").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&part)
+            .unwrap();
+        assert!(uninstall(&places, false).is_err());
+        assert!(Root::open(&places.root).is_some());
+        drop(held);
+        uninstall(&places, false).unwrap();
+        assert!(!places.root.exists());
+    }
+
+    /// A copy that runs from a folder uses the same profiles.
+    #[test]
+    fn a_profile_in_use_stops_the_removal_before_anything_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let places = Places::of_test(folder.path());
+        install(&places, &source(folder.path(), "0.1.0")).unwrap();
+        for name in ["a", "b"] {
+            let profile = places.data.join("Profiles").join(name);
+            fs::create_dir_all(&profile).unwrap();
+            fs::write(profile.join(PROFILE_LOCK), b"").unwrap();
+            fs::write(profile.join("state.json"), b"mine").unwrap();
+        }
+        let used = places.data.join("Profiles/b").join(PROFILE_LOCK);
+        let used = File::open(used).unwrap();
+        used.try_lock().unwrap();
+        assert_eq!(uninstall(&places, true), Err(Refusal::Running));
+        assert!(places.shortcut().exists() && Root::open(&places.root).is_some());
+        assert!(places.data.join("Profiles/a/state.json").exists());
+        drop(used);
+        uninstall(&places, true).unwrap();
+        assert!(!places.data.exists());
+    }
+
+    #[test]
+    fn a_launcher_that_waits_for_its_end_is_not_the_next_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let launcher = folder.path().join(PROGRAM);
+        fs::write(&launcher, b"old").unwrap();
+        let old = set_aside(&launcher);
+        fs::write(&launcher, b"new").unwrap();
+        fs::remove_file(old).unwrap();
+        assert_eq!(fs::read(&launcher).unwrap(), b"new");
     }
 
     #[test]

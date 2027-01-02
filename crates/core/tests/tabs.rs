@@ -977,9 +977,17 @@ fn a_restart_for_an_update_keeps_the_tabs_once() {
         serde_json::from_str(&text).unwrap(),
     );
     assert_eq!(next.snapshot().tabs[0].url, "https://a.test/");
+    // The new version may still fail, so the one before finds the tabs as well.
+    assert!(next.take_save().is_none());
+    visit(&mut next, "b.test", true);
+    let early = next.take_save().unwrap();
+    assert!(early.resume && early.tabs.len() == 1);
     // The start after that is a normal one again, even if nothing else happens.
+    next.resume_next_time(false);
     let after = next.take_save().unwrap();
     assert!(!after.resume && after.tabs.is_empty());
+    next.resume_next_time(false);
+    assert!(next.take_save().is_none());
 }
 
 #[test]

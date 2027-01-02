@@ -181,10 +181,13 @@ fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Security programs look at new files for a moment and hold them meanwhile.
-fn patiently(mut action: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+fn patiently<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 0..20 {
         match action() {
-            Err(e) if e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => {
+            Err(e)
+                if e.kind() == ErrorKind::PermissionDenied
+                    || matches!(e.raw_os_error(), Some(32 | 33)) =>
+            {
                 std::thread::sleep(Duration::from_millis(100));
             }
             other => return other,
@@ -214,10 +217,14 @@ impl Root {
         Self(path)
     }
 
-    /// An existing installation.
+    /// An existing installation, also one whose state was lost.
     pub fn open(path: &Path) -> Option<Self> {
         let root = Self(path.to_owned());
-        (path.join(VERSIONS).is_dir() && root.0.join(STATE).is_file()).then_some(root)
+        let complete = || {
+            root.entries()
+                .is_ok_and(|e| e.iter().any(|e| root.is_complete(e)))
+        };
+        (root.versions().is_dir() && (root.0.join(STATE).is_file() || complete())).then_some(root)
     }
 
     pub fn path(&self) -> &Path {
@@ -273,8 +280,24 @@ impl Root {
             .ok_or(ErrorKind::NotFound.into())
     }
 
+    /// Nothing if the state is gone or unreadable for good. Somebody who only holds the file
+    /// for a moment is an error, because a guess would forget what the user chose.
+    fn known(&self, read: io::Result<State>) -> io::Result<Option<State>> {
+        match read {
+            Ok(state) => Ok(Some(state)),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn state(&self) -> io::Result<State> {
-        self.read().or_else(|_| self.rescue())
+        self.known(patiently(|| self.read()))?
+            .map_or_else(|| self.rescue(), Ok)
+    }
+
+    /// The same for the thread of a window, which cannot wait for other programs.
+    pub fn glance(&self) -> io::Result<State> {
+        self.known(self.read())?.map_or_else(|| self.rescue(), Ok)
     }
 
     /// Changes the state while no other process does.
@@ -282,7 +305,7 @@ impl Root {
         let lock = lock_file(&self.0, "state.lock")?;
         lock.lock()?;
         // What had to be guessed is always written, so it is guessed only once.
-        let before = self.read().ok();
+        let before = self.known(patiently(|| self.read()))?;
         let mut state = match &before {
             Some(state) => state.clone(),
             None => self.rescue()?,
@@ -426,13 +449,18 @@ impl Root {
         Ok(())
     }
 
-    /// Puts the launcher of a version in place if the present one is older. It may run.
-    pub fn refresh_launcher(&self, entry: &Entry, _work: &Work) -> io::Result<()> {
-        let present = self.launcher();
+    /// Puts the launcher of a version in place if the present one is older.
+    fn refresh_launcher(&self, entry: &Entry, work: &Work) -> io::Result<()> {
         let revision = self.state().map_or(0, |s| s.launcher);
-        if present.is_file() && revision >= LAUNCHER_REVISION {
+        if self.launcher().is_file() && revision >= LAUNCHER_REVISION {
             return Ok(());
         }
+        self.replace_launcher(entry, work)
+    }
+
+    /// Puts the launcher of a version in place, whatever is there. The old one may run.
+    pub fn replace_launcher(&self, entry: &Entry, _work: &Work) -> io::Result<()> {
+        let present = self.launcher();
         let new = self.0.join(format!("{PROGRAM}.new.tmp"));
         fs::copy(self.folder(entry).join(LAUNCHER), &new)?;
         OpenOptions::new().write(true).open(&new)?.sync_all()?;
@@ -446,6 +474,31 @@ impl Root {
         }
         patiently(|| fs::rename(&new, &present))?;
         self.change(|state| state.launcher = LAUNCHER_REVISION)
+    }
+
+    /// A start of this process does not count, if it is the one that was counted.
+    fn take_back(&self, entry: &Entry, process: (u32, u64)) {
+        let _ = self.change(|state| {
+            if state.current == *entry
+                && let Some(trial) = &mut state.trial
+                && (trial.process, trial.born) == process
+            {
+                trial.starts = trial.starts.saturating_sub(1);
+                (trial.process, trial.born) = (0, 0);
+            }
+        });
+    }
+
+    /// Notes which process decides about the last counted start.
+    fn watch(&self, entry: &Entry, process: (u32, u64)) {
+        // Without this note the start counts as failed unless the browser proves itself.
+        let _ = self.change(|state| {
+            if state.current == *entry
+                && let Some(trial) = &mut state.trial
+            {
+                (trial.process, trial.born) = process;
+            }
+        });
     }
 }
 
@@ -517,23 +570,20 @@ impl Installed {
         news
     }
 
-    /// The browser ends at once for a reason that has nothing to do with its version.
+    /// The browser ends at once for a reason that has nothing to do with its version. Another
+    /// process of this version may still have to prove itself, and that stays counted.
     pub fn excuse(&self) {
-        let _ = self.root.change(|state| {
-            if state.current == self.entry
-                && let Some(trial) = &mut state.trial
-            {
-                trial.starts = trial.starts.saturating_sub(1);
-                trial.process = 0;
-            }
-        });
+        self.root.take_back(&self.entry, process::own());
         process::tell_started();
     }
 
-    pub fn on_trial(&self) -> bool {
-        self.root
-            .state()
-            .is_ok_and(|s| s.current == self.entry && s.trial.is_some())
+    /// Whether the launcher can start the version before for a profile that this one cannot
+    /// read. This process then ends with `process::UNREADABLE`.
+    pub fn can_step_aside(&self) -> bool {
+        self.root.state().is_ok_and(|s| {
+            let previous = s.previous.filter(|e| self.root.is_complete(e));
+            s.current == self.entry && s.trial.is_some() && previous.is_some()
+        })
     }
 
     /// Files that nobody needs any more, and a newer launcher.
@@ -549,10 +599,52 @@ impl Installed {
 
 /// Starts programs for the launcher. Tests have their own.
 pub trait Starter {
-    /// Number and time of birth of the new process.
+    /// Makes a process that does not run yet. Returns its number and time of birth.
     fn start(&mut self, program: &Path) -> io::Result<(u32, u64)>;
+    /// Lets the last process run. It is gone if that fails.
+    fn go(&mut self) -> io::Result<()>;
     /// Waits for the last process.
     fn wait(&mut self) -> End;
+}
+
+struct Next {
+    entry: Entry,
+    /// A version on trial. The launcher waits for what it says.
+    watched: bool,
+    /// Whether ending without a word is a failure of the version.
+    counted: bool,
+}
+
+fn choose(root: &Root, state: &mut State) -> Next {
+    if !root.is_complete(&state.current) {
+        // Somebody deleted it, or a security program did.
+        let old = state.previous.clone().filter(|e| root.is_complete(e));
+        if old.is_some() {
+            state.go_back();
+        } else if let Ok(saved) = root.rescue() {
+            state.current = saved.current;
+            state.previous = None;
+            state.trial = None;
+        }
+    }
+    let mut counted = false;
+    if let Some(trial) = &state.trial {
+        // Another window of a start that is not decided yet.
+        counted = !process::is_alive((trial.process, trial.born));
+        if counted && trial.starts >= TRIES {
+            state.go_back();
+        }
+    }
+    if let Some(trial) = state.trial.as_mut().filter(|_| counted) {
+        trial.starts += 1;
+        // Until the browser exists, this launcher stands for it.
+        (trial.process, trial.born) = process::own();
+    }
+    Next {
+        entry: state.current.clone(),
+        watched: state.trial.is_some(),
+        counted: counted && state.trial.is_some(),
+    }
 }
 
 /// Starts the current version. Watches only the first starts of a new one, and goes back to
@@ -560,55 +652,61 @@ pub trait Starter {
 pub fn launch(root: &Root, starter: &mut impl Starter) -> io::Result<()> {
     // Each round counts a start or removes a version, so this ends.
     for _ in 0..10 {
-        let (entry, trial) = root.change(|state| {
-            if !root.is_complete(&state.current) {
-                // Somebody deleted it, or a security program did.
-                let old = state.previous.clone().filter(|e| root.is_complete(e));
-                if old.is_some() {
-                    state.go_back();
-                } else if let Ok(saved) = root.rescue() {
-                    state.current = saved.current;
-                    state.previous = None;
-                    state.trial = None;
-                }
-            }
-            if let Some(trial) = &state.trial {
-                if process::is_alive((trial.process, trial.born)) {
-                    // Another window of a start that is not decided yet.
-                    return (state.current.clone(), false);
-                }
-                if trial.starts >= TRIES {
-                    state.go_back();
-                }
-            }
-            if let Some(trial) = &mut state.trial {
-                trial.starts += 1;
-                trial.process = 0;
-            }
-            (state.current.clone(), state.trial.is_some())
-        })?;
-        if !root.is_complete(&entry) {
+        let mut next = None;
+        let saved = root.change(|state| next = Some(choose(root, state)));
+        let next = match next {
+            // A full disk is no reason not to start. Only nothing can be counted then.
+            Some(next) => Next {
+                counted: next.counted && saved.is_ok(),
+                ..next
+            },
+            // Another program holds the file. What is guessed here is not written down.
+            None => Next {
+                entry: root.glance().or_else(|_| root.rescue())?.current,
+                watched: false,
+                counted: false,
+            },
+        };
+        let entry = &next.entry;
+        if !root.is_complete(entry) {
             return Err(ErrorKind::NotFound.into());
         }
-        let started = starter.start(&root.folder(&entry).join(PROGRAM));
-        if !trial {
-            return started.map(|_| ());
-        }
-        let Ok((process, born)) = started else {
-            continue;
-        };
-        root.change(|state| {
-            if state.current == entry
-                && let Some(trial) = &mut state.trial
-            {
-                (trial.process, trial.born) = (process, born);
+        let started = starter
+            .start(&root.folder(entry).join(PROGRAM))
+            .and_then(|process| {
+                if next.counted {
+                    // Before it runs, so that it can take back only its own start.
+                    root.watch(entry, process);
+                }
+                starter.go().map(|()| process)
+            });
+        let process = match started {
+            Ok(process) => process,
+            Err(error) if !next.counted => return Err(error),
+            Err(_) => {
+                root.watch(entry, (0, 0));
+                continue;
             }
-        })?;
-        if starter.wait() != End::Gone || !root.state()?.current.eq(&entry) {
+        };
+        if !next.watched {
             return Ok(());
         }
-        if root.state()?.trial.is_none() {
-            return Ok(());
+        match starter.wait() {
+            End::Unreadable => {
+                // Nobody knows yet whose fault it is. The version before tries this profile
+                // once, and says so if it cannot read it either.
+                root.take_back(entry, process);
+                let previous = root.state()?.previous.ok_or(ErrorKind::NotFound)?;
+                starter.start(&root.folder(&previous).join(PROGRAM))?;
+                return starter.go();
+            }
+            End::Gone if next.counted => {
+                let same = |s: State| s.current == *entry && s.trial.is_some();
+                if !root.state().is_ok_and(same) {
+                    return Ok(());
+                }
+            }
+            _ => return Ok(()),
         }
     }
     Err(ErrorKind::NotFound.into())
@@ -673,6 +771,8 @@ pub(crate) mod tests {
     struct Actor {
         ends: VecDeque<End>,
         started: Vec<String>,
+        /// Called before the process exists.
+        before: Option<Box<dyn Fn()>>,
         /// Called while the process runs.
         during: Option<Box<dyn Fn()>>,
         broken: bool,
@@ -687,24 +787,24 @@ pub(crate) mod tests {
             if self.broken {
                 return Err(ErrorKind::PermissionDenied.into());
             }
+            if let Some(before) = &self.before {
+                before();
+            }
+            // A child of the test would need a program. This process is one that lives, and
+            // zero never belongs to one.
+            Ok(if self.alive { process::own() } else { (0, 1) })
+        }
+
+        fn go(&mut self) -> io::Result<()> {
             if let Some(during) = &self.during {
                 during();
             }
-            // Zero never belongs to a process that can be opened.
-            Ok(if self.alive { own() } else { (0, 1) })
+            Ok(())
         }
 
         fn wait(&mut self) -> End {
             self.ends.pop_front().unwrap_or(End::Gone)
         }
-    }
-
-    fn own() -> (u32, u64) {
-        // A child of the test would need a program. This process is one that lives.
-        let id = std::process::id();
-        // SAFETY: The pseudo handle of this process needs no closing.
-        let handle = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
-        (id, process::born(handle))
     }
 
     #[test]
@@ -833,12 +933,164 @@ pub(crate) mod tests {
             let mut actor = Actor {
                 ends: [End::Told].into(),
                 during: Some(Box::new(move || installed.excuse())),
+                alive: true,
                 ..Actor::default()
             };
             launch(&root, &mut actor).unwrap();
             assert_eq!(actor.started, ["0.2.0"]);
         }
-        assert!(root.installed(&two).on_trial());
+        assert_eq!(root.state().unwrap().trial, Some(Trial::default()));
+    }
+
+    /// The first process hangs and holds the profile. The user clicks again each time.
+    #[test]
+    fn a_second_click_does_not_hide_that_the_first_start_hangs() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fresh(&folder);
+        add(&root, "0.1.0");
+        let two = add(&root, "0.2.0");
+        let mut hanging = Actor {
+            ends: [End::Silent].into(),
+            alive: true,
+            ..Actor::default()
+        };
+        launch(&root, &mut hanging).unwrap();
+        // The process of the second click is another one than this.
+        root.take_back(&two, (0, 1));
+        let trial = root.state().unwrap().trial.unwrap();
+        assert_eq!((trial.starts, trial.process), (1, std::process::id()));
+        // The user ends it and tries again, twice.
+        for expected in ["0.2.0", "0.1.0"] {
+            root.watch(&two, (0, 1));
+            let mut actor = Actor {
+                ends: [End::Silent].into(),
+                ..Actor::default()
+            };
+            launch(&root, &mut actor).unwrap();
+            root.take_back(&two, (0, 2));
+            assert_eq!(actor.started, [expected]);
+        }
+    }
+
+    /// Windows needs long for the first start of a new file, and the user clicks again.
+    #[test]
+    fn quick_starts_count_only_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fresh(&folder);
+        add(&root, "0.1.0");
+        let two = add(&root, "0.2.0");
+        let more = root.clone();
+        let mut actor = Actor {
+            ends: [End::Silent].into(),
+            before: Some(Box::new(move || {
+                for _ in 0..3 {
+                    let mut second = Actor {
+                        ends: [End::Silent].into(),
+                        ..Actor::default()
+                    };
+                    launch(&more, &mut second).unwrap();
+                    assert_eq!(second.started, ["0.2.0"]);
+                }
+            })),
+            ..Actor::default()
+        };
+        launch(&root, &mut actor).unwrap();
+        let state = root.state().unwrap();
+        assert_eq!((state.current, state.trial.unwrap().starts), (two, 1));
+        assert!(state.failed.is_empty());
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_read_goes_to_the_old_version_and_blocks_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fresh(&folder);
+        let one = add(&root, "0.1.0");
+        let two = add(&root, "0.2.0");
+        assert!(root.installed(&two).can_step_aside());
+        for _ in 0..3 {
+            let mut actor = Actor {
+                ends: [End::Unreadable].into(),
+                ..Actor::default()
+            };
+            launch(&root, &mut actor).unwrap();
+            assert_eq!(actor.started, ["0.2.0", "0.1.0"]);
+        }
+        let state = root.state().unwrap();
+        assert_eq!(state.current, two);
+        assert!(state.failed.is_empty() && state.trial == Some(Trial::default()));
+        // With nobody to ask, the browser has to say it itself.
+        fs::remove_file(root.folder(&one).join(LIBRARY)).unwrap();
+        assert!(!root.installed(&two).can_step_aside());
+        root.installed(&two).proved().unwrap();
+        assert!(!root.installed(&two).can_step_aside());
+    }
+
+    fn hold(root: &Root, share: u32) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = OpenOptions::new();
+        options.read(true).share_mode(share);
+        options.open(root.0.join(STATE)).unwrap()
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_written_does_not_stop_the_start() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fresh(&folder);
+        add(&root, "0.1.0");
+        add(&root, "0.2.0");
+        // Readable, or not even that.
+        for share in [1, 0] {
+            let held = hold(&root, share);
+            let mut actor = Actor {
+                ends: [End::Told].into(),
+                ..Actor::default()
+            };
+            launch(&root, &mut actor).unwrap();
+            assert_eq!(actor.started, ["0.2.0"]);
+            drop(held);
+        }
+        let state = root.state().unwrap();
+        assert!(state.trial.is_some() && state.failed.is_empty());
+    }
+
+    #[test]
+    fn a_state_that_somebody_holds_for_a_moment_is_not_lost() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fresh(&folder);
+        add(&root, "0.1.0");
+        root.change(|s| {
+            s.automatic = false;
+            s.failed = vec!["0.2.0".into()];
+        })
+        .unwrap();
+        let held = hold(&root, 0);
+        assert!(root.glance().is_err(), "a guess instead of an error");
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        root.change(|s| s.checked = 5).unwrap();
+        other.join().unwrap();
+        let state = root.read().unwrap();
+        assert!(!state.automatic && state.checked == 5);
+        assert_eq!(state.failed, ["0.2.0"]);
+    }
+
+    #[test]
+    fn a_deleted_state_does_not_hide_the_installation() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fresh(&folder);
+        assert!(Root::open(root.path()).is_none());
+        let one = add(&root, "0.1.0");
+        fs::remove_file(root.0.join(STATE)).unwrap();
+        let found = Root::open(root.path()).unwrap();
+        let mut actor = Actor::default();
+        launch(&found, &mut actor).unwrap();
+        assert_eq!(actor.started, ["0.1.0"]);
+        assert_eq!(root.read().unwrap().current, one);
+        fs::remove_file(root.0.join(STATE)).unwrap();
+        fs::remove_file(root.folder(&one).join(LIBRARY)).unwrap();
+        assert!(Root::open(root.path()).is_none());
     }
 
     #[test]

@@ -179,10 +179,35 @@ fn window_of(process: u32, class: &str) -> Option<HWND> {
 
 /// Process and window of every browser on this desktop.
 fn browser_windows() -> Vec<(u32, HWND)> {
+    windows_named(w!("Ferrum.BrowserWindow"))
+}
+
+/// The process that shows a message of Windows on this desktop, whoever started it.
+pub fn message_of(limit: Duration) -> Option<u32> {
+    let mut found = None;
+    soon(limit, || {
+        found = windows_named(w!("#32770")).first().map(|w| w.0);
+        found.is_some()
+    });
+    found
+}
+
+#[track_caller]
+pub fn dismiss_message() {
+    for (_, window) in windows_named(w!("#32770")) {
+        post(window, WM_CLOSE, 0, 0);
+    }
+    wait("the end of the message", || {
+        windows_named(w!("#32770")).is_empty()
+    });
+}
+
+/// Visible windows of this class with their processes.
+fn windows_named(class: PCWSTR) -> Vec<(u32, HWND)> {
     let (mut found, mut last) = (Vec::new(), None);
     // SAFETY: Plain queries of windows. The output is a live local.
     unsafe {
-        while let Ok(next) = FindWindowExW(None, last, w!("Ferrum.BrowserWindow"), PCWSTR::null()) {
+        while let Ok(next) = FindWindowExW(None, last, class, PCWSTR::null()) {
             let mut owner = 0;
             GetWindowThreadProcessId(next, Some(&mut owner));
             if IsWindowVisible(next).as_bool() {

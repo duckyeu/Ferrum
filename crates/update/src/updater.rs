@@ -1,7 +1,7 @@
 //! One look for an update, from the question to the version that starts next. Every step
 //! can fail or stop, and only the last one changes what starts.
 use crate::crypto::{MAX_SIGNATURES, PublicKey, SIGNATURE};
-use crate::fetch;
+use crate::fetch::{self, go_on};
 use crate::install::{Installed, Staging, Work};
 use crate::manifest::{Kind, MAX_BYTES, Manifest, Package, Verdict, Version};
 use crate::source::Source;
@@ -9,6 +9,11 @@ use crate::{Problem, package};
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// Before a pair of files that do not belong together is fetched once more.
+const WAIT: Duration = Duration::from_millis(100);
+const AGAIN: u32 = if cfg!(test) { 1 } else { 30 };
 
 pub struct Request<'a> {
     pub source: &'a Source,
@@ -108,6 +113,15 @@ pub fn run(
     result
 }
 
+/// The manifest with its signature, which are two files.
+fn announced(request: &Request) -> Result<Manifest, Problem> {
+    let (source, stop) = (request.source, request.stop);
+    let bytes = fetch::get(&source.allowed, &source.manifest(), MAX_BYTES, stop)?;
+    let most = SIGNATURE * MAX_SIGNATURES;
+    let signature = fetch::get(&source.allowed, &source.signature(), most, stop)?;
+    Manifest::read(&bytes, &signature, request.keys)
+}
+
 fn look(
     installed: &Installed,
     request: &Request,
@@ -116,11 +130,18 @@ fn look(
 ) -> Result<Outcome, Problem> {
     let root = &installed.root;
     let _ = root.tidy(work);
-    let (source, stop) = (request.source, request.stop);
-    let bytes = fetch::get(&source.allowed, &source.manifest(), MAX_BYTES, stop)?;
-    let most = SIGNATURE * MAX_SIGNATURES;
-    let signature = fetch::get(&source.allowed, &source.signature(), most, stop)?;
-    let manifest = Manifest::read(&bytes, &signature, request.keys)?;
+    let stop = request.stop;
+    let manifest = match announced(request) {
+        Err(Problem::Unsigned) => {
+            // A release may have been published or renewed between the two files.
+            for _ in 0..AGAIN {
+                go_on(stop)?;
+                std::thread::sleep(WAIT);
+            }
+            announced(request)?
+        }
+        other => other?,
+    };
     let verdict = root.state()?;
     let verdict = manifest.judge(&verdict.standing(), request.now);
     // Also if it is refused: from now on nothing older is accepted.

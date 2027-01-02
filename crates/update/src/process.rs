@@ -23,7 +23,7 @@ impl Drop for Handle {
     }
 }
 
-pub(crate) fn born(process: HANDLE) -> u64 {
+fn born(process: HANDLE) -> u64 {
     let mut times = [FILETIME::default(); 4];
     let [created, exited, kernel, user] = &mut times;
     // SAFETY: The outputs are live locals. A failure leaves zeros.
@@ -34,6 +34,12 @@ pub(crate) fn born(process: HANDLE) -> u64 {
 /// Number and time of birth, because Windows uses numbers again.
 pub fn identity(child: &Child) -> (u32, u64) {
     (child.id(), born(child.as_raw_handle()))
+}
+
+/// The same of this process.
+pub fn own() -> (u32, u64) {
+    // SAFETY: The pseudo handle of this process is always open.
+    (std::process::id(), born(unsafe { GetCurrentProcess() }))
 }
 
 pub fn is_alive((id, since): (u32, u64)) -> bool {
@@ -54,6 +60,9 @@ fn event_name(process: u32) -> Vec<u16> {
     wide(format!("Local\\Ferrum.Started.{process}"))
 }
 
+/// How a new version ends if it cannot read a profile that the version before may read.
+pub const UNREADABLE: i32 = 10;
+
 /// Lets the launcher wait for a browser until that says how its start went.
 pub struct Started(Handle);
 
@@ -63,6 +72,8 @@ pub enum End {
     Told,
     /// It ended without a word.
     Gone,
+    /// It ended with `UNREADABLE`.
+    Unreadable,
     /// It neither spoke nor ended.
     Silent,
 }
@@ -82,7 +93,16 @@ impl Started {
         // SAFETY: Both handles are open during the call.
         match unsafe { WaitForMultipleObjects(2, both.as_ptr(), 0, limit) } {
             WAIT_OBJECT_0 => End::Told,
-            n if n == WAIT_OBJECT_0 + 1 => End::Gone,
+            n if n == WAIT_OBJECT_0 + 1 => {
+                let mut code = 0;
+                // SAFETY: The handle is open and the output is a live local.
+                unsafe { GetExitCodeProcess(child.as_raw_handle(), &mut code) };
+                if code == UNREADABLE as u32 {
+                    End::Unreadable
+                } else {
+                    End::Gone
+                }
+            }
             _ => End::Silent,
         }
     }
@@ -124,4 +144,26 @@ pub fn chance(below: u64) -> u64 {
         .build_hasher()
         .finish();
     hash % below.max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    #[test]
+    fn the_launcher_hears_how_a_process_ended() {
+        for (code, end) in [(0, End::Gone), (5, End::Gone), (10, End::Unreadable)] {
+            let mut child = Command::new("cmd")
+                .args(["/d", "/c", "exit", &code.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            let event = Started::expect(child.id()).unwrap();
+            assert_eq!(event.wait(&child, Duration::from_secs(30)), end);
+            child.wait().unwrap();
+        }
+        assert!(is_alive(own()));
+    }
 }

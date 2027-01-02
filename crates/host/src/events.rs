@@ -141,7 +141,18 @@ wrap_task! {
 }
 
 impl Events {
+    /// Takes nothing, because unit tests have no message loop of Chromium.
+    #[cfg(test)]
+    pub fn deaf() -> Self {
+        let events = Self::default();
+        events.0.lock().unwrap().stopped = true;
+        events
+    }
+
     pub fn send_later(&self, event: Event, delay: std::time::Duration) {
+        if self.0.lock().unwrap_or_else(|e| e.into_inner()).stopped {
+            return;
+        }
         let delay = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
         let event = Arc::new(Mutex::new(Some(event)));
         post_delayed_task(

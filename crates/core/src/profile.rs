@@ -468,6 +468,9 @@ pub(crate) fn replace_file(file: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Held while the profile is open. The removal of Ferrum looks at it too.
+pub const LOCK: &str = "profile.lock";
+
 pub struct Profile {
     pub directory: PathBuf,
     /// Reads the history while the engine starts.
@@ -491,7 +494,7 @@ impl Profile {
             .truncate(false)
             .read(true)
             .write(true)
-            .open(directory.join("profile.lock"))?;
+            .open(directory.join(LOCK))?;
         lock.try_lock().map_err(io::Error::from)?;
         let mut data = read_record(&directory.join("state.json"))?;
         let legacy = std::mem::take(&mut data.legacy);

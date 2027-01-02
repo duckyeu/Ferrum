@@ -312,7 +312,8 @@ impl Tabs {
             } else {
                 data.unprotected.into_iter().collect()
             }),
-            resume: false,
+            // Whoever goes back to the version before needs these tabs as well.
+            resume: data.resume && !private,
         };
         let mut selected = None;
         if !private && (tabs.view.settings.restore_session || data.resume) {
@@ -330,8 +331,7 @@ impl Tabs {
         }
         let active = selected.unwrap_or(tabs.view.tabs[0].id);
         tabs.select(active);
-        // Only this start was meant.
-        tabs.dirty = data.resume;
+        tabs.dirty = false;
         tabs
     }
 
@@ -1106,10 +1106,10 @@ impl Tabs {
     }
 
     /// The next start opens the same tabs, whatever the settings say. Somebody who restarts
-    /// for an update did not mean to close them.
+    /// for an update did not mean to close them. Stays until this is taken back.
     pub fn resume_next_time(&mut self, on: bool) {
+        self.dirty |= self.resume != on;
         self.resume = on;
-        self.dirty = true;
     }
 
     pub fn set_browsers(&mut self, found: Vec<BrowserProfile>) {

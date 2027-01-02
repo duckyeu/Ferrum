@@ -75,7 +75,7 @@ fn put(test: &Test, version: &str) {
     }
     let entry = root.complete(staging, &work).unwrap();
     root.switch(entry.clone(), &work).unwrap();
-    root.refresh_launcher(&entry, &work).unwrap();
+    root.replace_launcher(&entry, &work).unwrap();
 }
 
 /// A release and the address where it lies.
@@ -363,6 +363,25 @@ pub fn broken(test: &Test) {
     patient("the update", || state(test).current.version == NEW);
     b.stop();
 
+    // A profile that no version can read says nothing about the new one. The old version
+    // tries it as well and tells the user.
+    let damaged = test.root.join("Ferrum/Profiles/damaged");
+    fs::create_dir_all(&damaged).unwrap();
+    fs::write(damaged.join("state.json"), b"{").unwrap();
+    for _ in 0..3 {
+        let launcher = root(test).launcher();
+        let mut start = releases.command(test, &launcher, &["--profile", "damaged"]);
+        let mut launcher = start.spawn().unwrap();
+        let process = browser::message_of(Duration::from_secs(30)).expect("no message");
+        let line = process::command_line(process).unwrap();
+        browser::dismiss_message();
+        assert!(line.contains(&format!(r"versions\{OLD}-")), "{line}");
+        assert!(launcher.wait().unwrap().success());
+    }
+    let now = state(test);
+    assert_eq!(now.current.version, NEW);
+    assert!(now.failed.is_empty() && now.trial.is_some_and(|t| t.starts == 0));
+
     let fails = [("FERRUM_TEST_BROKEN", NEW)];
     let b = releases.open(test, &["--profile", "test"], &fails);
     assert_eq!(running(&b), OLD);
@@ -395,6 +414,25 @@ fn contains(file: &Path, text: &str) -> bool {
         || bytes.windows(wide.len()).any(|w| w == wide)
 }
 
+/// The flag that keeps Windows from looking for libraries in the folder of the program, which
+/// may be a folder full of downloads. 0x800 is LOAD_LIBRARY_SEARCH_SYSTEM32.
+fn library_flags(file: &Path) -> u16 {
+    let bytes = fs::read(file).unwrap();
+    let long = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let short = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+    let header = long(0x3c) + 24;
+    let table = header + usize::from(short(header - 4));
+    // Entry 10 is the load configuration.
+    let address = long(header + 112 + 10 * 8);
+    (0..usize::from(short(header - 18)))
+        .map(|n| table + 40 * n)
+        .find_map(|s| {
+            let offset = address.checked_sub(long(s + 12))?;
+            (offset < long(s + 16)).then(|| short(long(s + 20) + offset + 78))
+        })
+        .unwrap_or_default()
+}
+
 /// The launcher with the browser as it was built, and nothing for tests in it.
 pub fn release(test: &Test) {
     let folder = test.exe.parent().unwrap();
@@ -403,6 +441,7 @@ pub fn release(test: &Test) {
         let found = contains(&folder.join(name), "FERRUM_TEST_");
         assert_eq!(found, test.is_debug(), "{name}");
     }
+    assert_eq!(library_flags(&folder.join("ferrum-launcher.exe")), 0x800);
     put(test, OLD);
     put(test, NEW);
     // No request leaves this computer, whatever keys this build has.

@@ -57,6 +57,23 @@ fn refuse(error: &std::io::Error) -> i32 {
     4
 }
 
+/// The profile cannot be used. A new version that cannot read it leaves it to the one before,
+/// which may still be able to. If not, that one says so.
+fn give_up(installed: Option<&ferrum_update::install::Installed>, error: &std::io::Error) -> i32 {
+    use std::io::ErrorKind::{InvalidData, InvalidInput, Unsupported};
+    if let Some(installed) = installed {
+        if matches!(error.kind(), InvalidData | Unsupported) && installed.can_step_aside() {
+            return ferrum_update::process::UNREADABLE;
+        }
+        // Not the fault of a new version.
+        installed.excuse();
+    }
+    if error.kind() == InvalidInput {
+        return 9;
+    }
+    refuse(error)
+}
+
 /// # Safety
 /// Called only by the matching CEF bootstrap with its process-lifetime pointers.
 #[unsafe(no_mangle)]
@@ -96,22 +113,7 @@ pub unsafe extern "C" fn RunWinMain(
     }
     let mut launch = match launch::Launch::from_process() {
         Ok(launch) => launch,
-        Err(error) => {
-            use std::io::ErrorKind::{InvalidData, InvalidInput, Unsupported};
-            if let Some(installed) = &installed {
-                if !matches!(error.kind(), InvalidData | Unsupported) {
-                    // Not the fault of a new version.
-                    installed.excuse();
-                } else if installed.on_trial() {
-                    // The version before may still read this profile. If not, it says so.
-                    return 4;
-                }
-            }
-            if error.kind() == InvalidInput {
-                return 9;
-            }
-            return refuse(&error);
-        }
+        Err(error) => return give_up(installed.as_ref(), &error),
     };
     let clear = launch.tabs.snapshot().settings.clear_on_exit;
     let root = launch.root.clone();
@@ -139,7 +141,11 @@ pub unsafe extern "C" fn RunWinMain(
                 launch.tabs.dispatch(ferrum_contract::Command::ClearHistory);
             }
             Ok(history) => launch.tabs.set_history(history),
-            Err(error) => return refuse(&error),
+            Err(error) => {
+                // The version before needs the lock of the profile.
+                drop(launch);
+                return give_up(installed.as_ref(), &error);
+            }
         }
     }
     let mut app = {

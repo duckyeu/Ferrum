@@ -23,6 +23,10 @@ enum Page {
     /// Says another length than it has.
     Liar(Vec<u8>, usize),
     Endless,
+    /// One byte now and then.
+    Drip(Vec<u8>),
+    /// The first answer, then the second.
+    Then(Vec<u8>, Vec<u8>),
     Status(u32),
 }
 
@@ -68,7 +72,7 @@ fn serve(stream: TcpStream, shared: &Mutex<Pages>) -> std::io::Result<()> {
             path.clone()
         });
         let page = shared.pages.get(&path).cloned();
-        if let Some(Page::Broken(bytes, _)) = &page {
+        if let Some(Page::Broken(bytes, _) | Page::Then(_, bytes)) = &page {
             let whole = Page::File(bytes.clone());
             shared.pages.insert(path, whole);
         }
@@ -91,7 +95,19 @@ fn serve(stream: TcpStream, shared: &Mutex<Pages>) -> std::io::Result<()> {
                 stream.write_all(&[b' '; 4096])?;
             }
         }
-        Some(Page::File(bytes)) => (bytes.clone(), bytes.len(), bytes.len()),
+        Some(Page::Drip(bytes)) => {
+            let length = bytes.len();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n"
+            )?;
+            for byte in bytes {
+                stream.write_all(&[byte])?;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            return Ok(());
+        }
+        Some(Page::File(bytes) | Page::Then(bytes, _)) => (bytes.clone(), bytes.len(), bytes.len()),
         Some(Page::Broken(bytes, cut)) => (bytes.clone(), bytes.len(), cut),
         Some(Page::Liar(bytes, length)) => (bytes.clone(), length, bytes.len()),
     };
@@ -319,6 +335,47 @@ fn an_interrupted_download_continues() {
     assert_eq!(place.look(NOW).0, Ok(Outcome::Ready("0.2.0".into())));
     let request = place.server.seen().pop().unwrap();
     assert!(request.ends_with(" from 200"), "{request}");
+}
+
+/// Bytes that arrive now and then must not hold the check, and with it all others, for days.
+#[test]
+fn a_server_that_drips_is_given_up() {
+    let mut place = Place::new();
+    place.server.source.allowed.pace = Duration::from_millis(600);
+    let next = release(place.folder.path(), "0.2.0", "158.0.1");
+    next.publish(&place.server, &place.key);
+    let text = serde_json::to_vec_pretty(&next.manifest).unwrap();
+    let (name, bytes) = &next.files[0];
+    for (path, page) in [
+        ("latest/download/ferrum-stable.json".to_owned(), text),
+        (next.path(name), bytes.clone()),
+    ] {
+        place.server.put(&path, Page::Drip(page.clone()));
+        let begin = std::time::Instant::now();
+        assert_eq!(place.look(NOW).0, Err(Problem::Offline), "{path}");
+        assert!(begin.elapsed() < Duration::from_secs(6));
+        place.server.put(&path, Page::File(page));
+    }
+    // What had arrived of the package is not lost.
+    place.server.seen();
+    assert_eq!(place.look(NOW).0, Ok(Outcome::Ready("0.2.0".into())));
+    let request = place.server.seen().pop().unwrap();
+    assert!(request.contains(" from "), "{request}");
+}
+
+/// Two files cannot be replaced at once.
+#[test]
+fn a_release_between_the_two_files_is_no_forgery() {
+    let place = Place::new();
+    let next = release(place.folder.path(), "0.2.0", "158.0.1");
+    next.publish(&place.server, &place.key);
+    let text = serde_json::to_vec_pretty(&next.manifest).unwrap();
+    let (old, new) = (place.key.sign(b"before").unwrap(), place.key.sign(&text));
+    let page = Page::Then(old.to_vec(), new.unwrap().to_vec());
+    place
+        .server
+        .put("latest/download/ferrum-stable.json.sig", page);
+    assert_eq!(place.look(NOW).0, Ok(Outcome::Ready("0.2.0".into())));
 }
 
 #[test]

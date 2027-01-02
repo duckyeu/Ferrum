@@ -7,9 +7,9 @@ mod key;
 
 use ferrum_update::crypto::{PublicKey, hex, parse_keys};
 use ferrum_update::manifest::Manifest;
-use key::Key;
+use key::{Key, Passphrase, look};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use windows_sys::Win32::System::Console::*;
 
@@ -19,11 +19,12 @@ const USAGE: &str = "ferrum-release <command>
   backup  --key FILE --out FILE                   copy protected by a passphrase
   restore --from FILE --out FILE                  key file from such a copy
   index   --folder DIR --version V --engine V     write the lists of files
-  make    --folder DIR --out DIR --key FILE [--key FILE] [--days N]
+  make    --folder DIR --out DIR [--days N]       packages and manifest, not signed yet
+  sign    --assets DIR --key FILE [--key FILE]    the last step, with what make left
   renew   --assets DIR --key FILE [--key FILE] [--days N]
   verify  --assets DIR --scratch DIR [--key FILE]
-make, renew and verify trust only the keys in crates/update/release-keys.txt. With a test
-key they trust that key instead, and say so.";
+sign, renew and verify trust only the keys in crates/update/release-keys.txt. With a test key
+they trust that key instead, and say so. A passphrase is only ever asked on the console.";
 
 struct Arguments(Vec<String>);
 
@@ -77,45 +78,60 @@ impl Arguments {
     }
 }
 
-/// Reads a line that does not appear on the screen.
-fn passphrase(question: &str) -> io::Result<String> {
-    eprint!("{question}: ");
-    io::stderr().flush()?;
+/// Reads a line that does not appear on the screen. Only from a console: a passphrase that
+/// comes from a file or another program could be read by others as well.
+fn passphrase(question: &str) -> io::Result<Passphrase> {
     let mut mode = 0;
     // SAFETY: The output is a live local. Without a console the call fails and nothing is
     // changed.
     let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     // SAFETY: As above.
-    let is_console = unsafe { GetConsoleMode(input, &mut mode) } != 0;
-    if is_console {
-        // SAFETY: A console handle and a mode that it had, without the echo.
-        unsafe { SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT) };
+    if unsafe { GetConsoleMode(input, &mut mode) } == 0 {
+        return Err(io::Error::other(
+            "The passphrase has to be typed in a console",
+        ));
+    }
+    eprint!("{question}: ");
+    io::stderr().flush()?;
+    // SAFETY: A console handle and a mode that it had, without the echo.
+    if unsafe { SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT) } == 0 {
+        return Err(io::Error::last_os_error());
     }
     let mut line = String::new();
     let result = io::stdin().lock().read_line(&mut line);
-    if is_console {
-        // SAFETY: The mode from before.
-        unsafe { SetConsoleMode(input, mode) };
-    }
+    // SAFETY: The mode from before.
+    unsafe { SetConsoleMode(input, mode) };
     eprintln!();
     result?;
-    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+    line.truncate(line.trim_end_matches(['\r', '\n']).len());
+    Ok(Passphrase::new(line.into_bytes()))
 }
 
-/// Opens the keys and decides who is trusted. The first one must be known to this browser. A
-/// second one may be an old key that only installed copies still know. A test key never
-/// stands beside a real one.
-fn trust(files: &[String]) -> io::Result<(Vec<Key>, Vec<PublicKey>)> {
-    let known = parse_keys(include_str!("../../update/release-keys.txt"))
-        .ok_or_else(|| io::Error::other("release-keys.txt is damaged"))?;
+fn new_passphrase() -> io::Result<Passphrase> {
+    let first = passphrase("New passphrase, at least 16 characters")?;
+    if !first.is_same(&passphrase("Once more")?) {
+        return Err(io::Error::other("The two differ"));
+    }
+    Ok(first)
+}
+
+fn open(file: &Path) -> io::Result<Key> {
+    Key::open(file, &mut || {
+        passphrase(&format!("Passphrase of {}", file.display()))
+    })
+}
+
+/// Decides who is trusted. The first key must be known to this browser. A second one may be
+/// an old key that only installed copies still know. A test key never stands beside a real
+/// one. Opens nothing, so nobody is asked for a passphrase.
+fn trust(files: &[String], known: Vec<PublicKey>) -> io::Result<Vec<PublicKey>> {
     let keys = files
         .iter()
-        .map(|file| Key::open(file.as_ref()))
+        .map(|file| look(file.as_ref()))
         .collect::<io::Result<Vec<_>>>()?;
     if !keys.is_empty() && keys.iter().all(|k| k.test) {
         eprintln!("TEST KEY. No browser that was built for release accepts this.");
-        let public = keys.iter().map(|k| k.private.public()).collect();
-        return Ok((keys, public));
+        return Ok(keys.iter().map(|k| k.public).collect());
     }
     if keys.iter().any(|k| k.test) {
         return Err(io::Error::other("A test key beside a real one"));
@@ -123,20 +139,34 @@ fn trust(files: &[String]) -> io::Result<(Vec<Key>, Vec<PublicKey>)> {
     if known.is_empty() {
         return Err(io::Error::other("release-keys.txt has no key yet"));
     }
-    let first = keys.first().map(|k| k.private.public());
-    if first.is_some_and(|k| !known.contains(&k)) {
+    if keys.first().is_some_and(|k| !known.contains(&k.public)) {
         return Err(io::Error::other(
             "release-keys.txt does not have this key, so no browser would accept it",
         ));
     }
-    Ok((keys, known))
+    Ok(known)
+}
+
+fn known() -> io::Result<Vec<PublicKey>> {
+    parse_keys(include_str!("../../update/release-keys.txt"))
+        .ok_or_else(|| io::Error::other("release-keys.txt is damaged"))
 }
 
 fn signers(files: &[String]) -> io::Result<(Vec<Key>, Vec<PublicKey>)> {
     if !(1..=2).contains(&files.len()) {
         return Err(io::Error::other("One or two --key are needed"));
     }
-    trust(files)
+    let trusted = trust(files, known()?)?;
+    let keys = files.iter().map(|file| open(file.as_ref()));
+    Ok((keys.collect::<io::Result<_>>()?, trusted))
+}
+
+/// Whoever releases during a change of keys has to see that both signed.
+fn name_signers(keys: &[Key]) {
+    println!("{} signature(s), from", keys.len());
+    for key in keys {
+        println!("  {}", hex(&key.private.public()));
+    }
 }
 
 fn describe(manifest: &Manifest) {
@@ -162,30 +192,31 @@ fn run() -> io::Result<()> {
         "keygen" => {
             let (out, test) = (args.path("--out")?, args.flag("--test"));
             args.end()?;
-            println!("{}", hex(&Key::create(&out, test)?));
+            let phrase = if test { None } else { Some(new_passphrase()?) };
+            println!("{}", hex(&Key::create(&out, phrase.as_ref())?));
         }
         "public" => {
             let file = args.path("--key")?;
             args.end()?;
-            let key = Key::open(&file)?;
+            let key = look(&file)?;
             let name = if key.test { "test" } else { "real" };
-            println!("{} {name}", hex(&key.private.public()));
+            println!("{} {name}", hex(&key.public));
         }
         "backup" => {
             let (file, out) = (args.path("--key")?, args.path("--out")?);
             args.end()?;
-            let key = Key::open(&file)?;
-            let first = passphrase("Passphrase, at least 16 characters")?;
-            if first != passphrase("Once more")? {
-                return Err(io::Error::other("The two differ"));
+            if look(&file)?.test {
+                return Err(io::Error::other("Nobody needs a copy of a test key"));
             }
-            key.back_up(&out, first.as_bytes())?;
+            // The passphrase may differ from that of the key file.
+            let key = open(&file)?;
+            key.back_up(&out, &new_passphrase()?)?;
         }
         "restore" => {
             let (from, out) = (args.path("--from")?, args.path("--out")?);
             args.end()?;
             let phrase = passphrase("Passphrase")?;
-            println!("{}", hex(&Key::restore(&from, phrase.as_bytes(), &out)?));
+            println!("{}", hex(&Key::restore(&from, &phrase, &out)?));
         }
         "index" => {
             let folder = args.path("--folder")?;
@@ -195,10 +226,17 @@ fn run() -> io::Result<()> {
         }
         "make" => {
             let (folder, out) = (args.path("--folder")?, args.path("--out")?);
-            let (files, days) = (args.all("--key")?, args.days()?);
+            let days = args.days()?;
+            args.end()?;
+            describe(&assets::make(&folder, &out, days)?);
+        }
+        "sign" => {
+            let folder = args.path("--assets")?;
+            let files = args.all("--key")?;
             args.end()?;
             let (keys, _) = signers(&files)?;
-            describe(&assets::make(&folder, &out, &keys, days)?);
+            describe(&assets::sign(&folder, &keys)?);
+            name_signers(&keys);
         }
         "renew" => {
             let folder = args.path("--assets")?;
@@ -206,12 +244,13 @@ fn run() -> io::Result<()> {
             args.end()?;
             let (keys, trusted) = signers(&files)?;
             describe(&assets::renew(&folder, &trusted, &keys, days)?);
+            name_signers(&keys);
         }
         "verify" => {
             let (folder, scratch) = (args.path("--assets")?, args.path("--scratch")?);
             let files = args.all("--key")?;
             args.end()?;
-            let (_, trusted) = trust(&files)?;
+            let trusted = trust(&files, known()?)?;
             describe(&assets::verify(&folder, &trusted, &scratch)?);
         }
         _ => return Err(io::Error::other(USAGE)),
@@ -226,5 +265,59 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_keys_are_trusted_and_test_keys_stand_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+        let phrase = Passphrase::new(b"correct horse battery".to_vec());
+        let make = |name: &str, phrase| Key::create(file(name).as_ref(), phrase).unwrap();
+        let (test, new) = (make("test", None), make("new", Some(&phrase)));
+        let old = make("old", Some(&phrase));
+        let ask = |names: &[&str], known: &[PublicKey]| {
+            let files: Vec<String> = names.iter().map(|n| file(n)).collect();
+            trust(&files, known.to_vec()).ok()
+        };
+        assert_eq!(ask(&["test"], &[new]), Some(vec![test]));
+        assert_eq!(ask(&["new", "old"], &[new]), Some(vec![new]));
+        assert_eq!(ask(&[], &[new]), Some(vec![new]));
+        for (names, known) in [
+            (&["old"][..], &[new][..]),
+            (&["old", "new"], &[new]),
+            (&["new"], &[]),
+            (&["new", "test"], &[new]),
+            (&["test", "new"], &[new]),
+        ] {
+            assert!(ask(names, known).is_none(), "{names:?}");
+        }
+        assert!(new != old);
+    }
+
+    /// Tests have no console, like a script that wants to pass the passphrase.
+    #[test]
+    fn a_passphrase_is_never_read_from_a_file() {
+        use std::process::{Command, Stdio};
+        if std::env::var_os("FERRUM_ASKS").is_some() {
+            let refused = passphrase("?").is_err();
+            std::process::exit(if refused { 40 } else { 41 });
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("phrase");
+        std::fs::write(&file, b"correct horse battery\n").unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_passphrase_is_never_read_from_a_file"])
+            .env("FERRUM_ASKS", "1")
+            .stdin(std::fs::File::open(file).unwrap())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(40));
     }
 }
