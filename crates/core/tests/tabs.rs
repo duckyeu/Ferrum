@@ -958,3 +958,26 @@ fn an_import_needs_a_known_browser_and_is_never_private() {
         assert_eq!(matches!(effect, Effect::None), private);
     }
 }
+
+#[test]
+fn a_restart_for_an_update_keeps_the_tabs_once() {
+    let mut t = profile();
+    let mut settings = t.snapshot().settings;
+    settings.restore_session = false;
+    t.dispatch(SetSettings(settings));
+    visit(&mut t, "a.test", true);
+    assert!(t.take_save().unwrap().tabs.is_empty());
+    t.resume_next_time(true);
+    let data = t.take_save().unwrap();
+    assert!(data.resume && data.tabs.len() == 1);
+    let text = serde_json::to_string(&data).unwrap();
+    let mut next = Tabs::new(
+        "primary".into(),
+        false,
+        serde_json::from_str(&text).unwrap(),
+    );
+    assert_eq!(next.snapshot().tabs[0].url, "https://a.test/");
+    // The start after that is a normal one again, even if nothing else happens.
+    let after = next.take_save().unwrap();
+    assert!(!after.resume && after.tabs.is_empty());
+}

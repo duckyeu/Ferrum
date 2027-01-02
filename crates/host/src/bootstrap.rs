@@ -10,6 +10,9 @@ struct BootstrapVersion {
     sandbox_compat: [u8; 17],
 }
 
+/// The pinned version, as in `matches_runtime`.
+pub(crate) const CHROMIUM: &str = "158.0.8127.108";
+
 pub(crate) unsafe fn matches_runtime(version: *const c_void) -> bool {
     if version.is_null() {
         return false;

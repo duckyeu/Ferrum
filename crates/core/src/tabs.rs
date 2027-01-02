@@ -20,7 +20,7 @@ use ferrum_contract::{
     Answer, Bookmark, BrowserProfile, ClearData, ClosedTab, Command, Cost, DAY, Download,
     DownloadAction, DownloadId, FindState, Freed, Group, History, Icon, Layout, Lifecycle, Link,
     Page, PageAction, PageVisit, Panel, Permission, Reason, SearchEngine, SecureDns, Security,
-    Settings, Snapshot, Tab, TabId,
+    Settings, Snapshot, Tab, TabId, Update, UpdateAction,
 };
 mod asks;
 
@@ -89,6 +89,7 @@ pub enum Effect {
     /// For the site of the selected tab.
     ResetPermission(Option<Permission>),
     Copy(String),
+    Update(UpdateAction),
 }
 
 #[derive(Clone, Copy)]
@@ -265,6 +266,8 @@ pub struct Tabs {
     /// Hosts that may be used without encryption until the browser ends.
     plain: HashSet<String>,
     unprotected: Arc<HashSet<String>>,
+    /// For the next start only.
+    resume: bool,
 }
 
 impl Tabs {
@@ -307,9 +310,10 @@ impl Tabs {
             } else {
                 data.unprotected.into_iter().collect()
             }),
+            resume: false,
         };
         let mut selected = None;
-        if !private && tabs.view.settings.restore_session {
+        if !private && (tabs.view.settings.restore_session || data.resume) {
             tabs.view.groups = data.groups.into();
             for (index, item) in data.tabs.into_iter().take(MAX_TABS).enumerate() {
                 let id = tabs.insert(item);
@@ -324,7 +328,8 @@ impl Tabs {
         }
         let active = selected.unwrap_or(tabs.view.tabs[0].id);
         tabs.select(active);
-        tabs.dirty = false;
+        // Only this start was meant.
+        tabs.dirty = data.resume;
         tabs
     }
 
@@ -503,7 +508,8 @@ impl Tabs {
         data.dns_template = self.view.dns_template.to_string();
         data.unprotected = self.unprotected.iter().cloned().collect();
         data.unprotected.sort_unstable();
-        if data.settings.restore_session {
+        data.resume = self.resume;
+        if data.settings.restore_session || data.resume {
             data.groups = self.view.groups.to_vec();
             for tab in &self.view.tabs {
                 if tab.id == self.active() {
@@ -1093,6 +1099,17 @@ impl Tabs {
         self.set_status(text);
     }
 
+    pub fn set_update(&mut self, update: Update) {
+        self.view.update = update;
+    }
+
+    /// The next start opens the same tabs, whatever the settings say. Somebody who restarts
+    /// for an update did not mean to close them.
+    pub fn resume_next_time(&mut self, on: bool) {
+        self.resume = on;
+        self.dirty = true;
+    }
+
     pub fn set_browsers(&mut self, found: Vec<BrowserProfile>) {
         self.view.browsers = found.into();
     }
@@ -1200,6 +1217,7 @@ impl Tabs {
             CloseActive => return Effect::Close(active),
             CloseTab(id) => return Effect::Close(id),
             CloseWindow => return Effect::CloseWindow,
+            Update(action) => return Effect::Update(action),
             FreeMemory => return Effect::FreeMemory,
             KeepAwake { site, on } => self.keep_awake(site, on),
             Discard(id) if self.can_discard(id) => return Effect::ConfirmDiscard(id),

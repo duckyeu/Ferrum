@@ -93,6 +93,7 @@ pub enum Event {
     Files(crate::files::Outcome),
     Import(crate::imports::Found),
     Cleared(crate::erase::Report),
+    Update(crate::updates::Report),
 }
 
 #[derive(Default)]

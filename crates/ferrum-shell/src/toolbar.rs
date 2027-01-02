@@ -99,6 +99,7 @@ impl Shell {
                     self.private_badge(ui);
                 }
                 self.downloads_button(ui);
+                self.update_button(ui);
                 if title_bar && !left {
                     self.sidebar_toggle(ui);
                 }

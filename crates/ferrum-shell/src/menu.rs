@@ -3,7 +3,7 @@
 use crate::app::{DIALOG, MENU, Msg, Shell};
 use crate::theme::{BODY, HEADING, SMALL, radius};
 use crate::widgets::{View, button};
-use ferrum_contract::{Command, Lifecycle, Page, TabId};
+use ferrum_contract::{Command, Lifecycle, Page, TabId, UpdateAction};
 use ferrum_ui::Id;
 use ferrum_ui::access::Role;
 use ferrum_ui::color::Color;
@@ -208,6 +208,17 @@ impl Shell {
                 send(Command::Open(Page::Settings)),
             ),
         ]);
+        if self.waiting_update().is_some() {
+            items.extend([
+                Item::Line,
+                Item::new(
+                    Icon::Reopen,
+                    "Restart to update",
+                    "",
+                    send(Command::Update(UpdateAction::Restart)),
+                ),
+            ]);
+        }
         // Ends below the button instead of reaching over the edge of the window.
         // Without a toolbar it opens in the corner where the button was.
         let button = cx

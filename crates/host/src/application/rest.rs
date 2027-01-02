@@ -123,6 +123,11 @@ impl Application {
         }
     }
 
+    /// Closing some page would lose text of the user.
+    pub(super) fn has_typed_text(&self) -> bool {
+        self.rest.lives.values().any(|l| l.typed)
+    }
+
     pub(super) fn new_document(&mut self, id: TabId) {
         if let Some(life) = self.rest.lives.get_mut(&id) {
             life.typed = false;

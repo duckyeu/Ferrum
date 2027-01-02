@@ -10,6 +10,7 @@ use ferrum_ui::access::{Numeric, Role};
 use ferrum_ui::color::Color;
 use ferrum_ui::geom::{Edges, point, rect};
 use ferrum_ui::layout::{FILL, X};
+use std::borrow::Cow;
 
 pub enum Control {
     Segments(Vec<(&'static str, bool, Msg)>),
@@ -23,7 +24,7 @@ pub enum Control {
 pub struct Row {
     pub section: &'static str,
     pub title: &'static str,
-    pub detail: &'static str,
+    pub detail: Cow<'static, str>,
     /// More words that find this row.
     pub words: &'static str,
     pub control: Control,
@@ -65,11 +66,11 @@ impl Shell {
     pub fn settings_rows(&self) -> Vec<Row> {
         let s = self.view.settings;
         let mut rows = Vec::new();
-        let mut row = |section, title, detail, words, control| {
+        let mut row = |section, title, detail: &'static str, words, control| {
             rows.push(Row {
                 section,
                 title,
-                detail,
+                detail: detail.into(),
                 words,
                 control,
             });
@@ -379,13 +380,6 @@ impl Shell {
         }
         row(
             "About",
-            "Version",
-            "An unsigned development build without automatic updates.",
-            "ferrum about",
-            Control::Text(env!("CARGO_PKG_VERSION").into()),
-        );
-        row(
-            "About",
             "Profile",
             "",
             "user",
@@ -395,6 +389,7 @@ impl Shell {
                 self.view.profile.clone()
             }),
         );
+        rows.extend(self.update_rows());
         rows
     }
 
@@ -522,7 +517,7 @@ impl Shell {
                 ui.column().w(FILL).gap(1.0).children(|ui| {
                     ui.text(row.title, BODY, c.text).done();
                     if !row.detail.is_empty() {
-                        ui.paragraph(row.detail, SMALL, c.soft).done();
+                        ui.paragraph(&*row.detail, SMALL, c.soft).done();
                     }
                 });
                 match &row.control {

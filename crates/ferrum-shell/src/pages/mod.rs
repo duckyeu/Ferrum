@@ -7,6 +7,7 @@ mod library;
 mod newtab;
 mod performance;
 pub mod settings;
+mod updates;
 
 pub use performance::{bytes, site};
 

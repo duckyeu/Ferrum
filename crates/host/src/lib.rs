@@ -24,6 +24,7 @@ mod renderer;
 mod shield;
 mod sound;
 mod tools;
+mod updates;
 mod web;
 
 use cef::*;
@@ -82,10 +83,24 @@ pub unsafe extern "C" fn RunWinMain(
     if code >= 0 {
         return code;
     }
+    // Nothing for a browser that runs from a folder without an installation.
+    let installed = std::env::current_exe()
+        .ok()
+        .and_then(|exe| ferrum_update::install::Installed::from_program(&exe));
     let mut launch = match launch::Launch::from_process() {
         Ok(launch) => launch,
         Err(error) => {
-            if error.kind() == std::io::ErrorKind::InvalidInput {
+            use std::io::ErrorKind::{InvalidData, InvalidInput, Unsupported};
+            if let Some(installed) = &installed {
+                if !matches!(error.kind(), InvalidData | Unsupported) {
+                    // Not the fault of a new version.
+                    installed.excuse();
+                } else if installed.on_trial() {
+                    // The version before may still read this profile. If not, it says so.
+                    return 4;
+                }
+            }
+            if error.kind() == InvalidInput {
                 return 9;
             }
             return refuse(&error);
@@ -93,6 +108,7 @@ pub unsafe extern "C" fn RunWinMain(
     };
     let clear = launch.tabs.snapshot().settings.clear_on_exit;
     let root = launch.root.clone();
+    let name = launch.tabs.snapshot().profile.clone();
     if launch.profile.is_some() {
         // The last session may have ended before it could do this.
         if erase::finish(&root, clear).is_err() {
@@ -129,7 +145,7 @@ pub unsafe extern "C" fn RunWinMain(
     let window = if launch.probe {
         None
     } else {
-        match application::open(start, launch.tabs, launch.profile, root.clone()) {
+        match application::open(start, launch.tabs, launch.profile, root.clone(), installed.clone()) {
             Ok(window) => Some(window),
             Err(_) => return 6,
         }
@@ -149,13 +165,20 @@ pub unsafe extern "C" fn RunWinMain(
         }
         return failed;
     }
+    let mut restart = false;
     let outcome = match window {
         None => probe::run(),
         Some(window) => {
-            clear = application::run(window, launch.address);
+            let end = application::run(window, launch.address);
+            clear = end.clear;
+            restart = end.restart;
             0
         }
     };
+    if let Some(installed) = installed.as_ref().filter(|_| outcome == 0) {
+        // Somebody may close the window before the browser said that it works.
+        let _ = installed.proved();
+    }
     // Drop the UI-thread DevTools registration before CEF tears down, even
     // when the user closed the window during a pending data-clear operation.
     erase::release();
@@ -168,6 +191,9 @@ pub unsafe extern "C" fn RunWinMain(
         && root.close().is_err()
     {
         return 8;
+    }
+    if restart && let Some(installed) = &installed {
+        updates::restart(installed, &name);
     }
     outcome
 }

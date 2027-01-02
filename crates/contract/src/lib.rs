@@ -11,6 +11,7 @@ mod library;
 mod page;
 mod privacy;
 mod shortcuts;
+mod update;
 pub use ask::*;
 pub use downloads::{Download, DownloadAction, DownloadId, DownloadState};
 pub use groups::*;
@@ -18,6 +19,7 @@ pub use library::*;
 pub use page::{Media, PageAction, PageMenu};
 pub use privacy::*;
 pub use shortcuts::shortcut;
+pub use update::{Update, UpdateAction, UpdateState};
 
 pub type CommandSink = Arc<dyn Fn(Command) + Send + Sync>;
 
@@ -374,6 +376,7 @@ pub struct Snapshot {
     pub downloads: Arc<[Download]>,
     /// The window fills the screen because the user wants that for every page.
     pub fullscreen: bool,
+    pub update: Update,
 }
 
 impl Snapshot {
@@ -516,4 +519,5 @@ pub enum Command {
     },
     /// The tabs stay.
     Ungroup(GroupId),
+    Update(UpdateAction),
 }

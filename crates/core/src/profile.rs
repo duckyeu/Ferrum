@@ -8,7 +8,9 @@ use crate::navigation::{WebUrl, clean_title, internal_page};
 use crate::privacy;
 use crate::sites::MAX_PINS;
 use ferrum_contract::{Accent, Bookmark, Group, GroupId, History, Link, SearchEngine, Settings};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +18,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use tempfile::NamedTempFile;
 
+/// Ferrum may go back to an older version after an update that does not start. Such an old
+/// version keeps fields and settings that it does not know, so adding some needs no new
+/// number. A change that an older version would misread needs one, and the release before it
+/// must already be able to read the new form.
 const VERSION: u32 = 1;
 const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_TABS: usize = 512;
@@ -74,11 +80,12 @@ pub struct SavedTab {
     pub group: Option<GroupId>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ProfileData {
     version: u32,
+    #[serde(deserialize_with = "readable")]
     pub settings: Settings,
-    #[serde(with = "shared")]
+    #[serde(deserialize_with = "shared")]
     pub bookmarks: Arc<[Bookmark]>,
     /// Older profiles kept their history here. It now has a file of its own.
     #[serde(rename = "history")]
@@ -102,6 +109,118 @@ pub struct ProfileData {
     pub pins: Vec<Link>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    /// Restores the tabs at the next start even if the settings say otherwise.
+    #[serde(default)]
+    pub resume: bool,
+    /// Fields of a newer Ferrum, until they move to `kept`.
+    #[serde(flatten)]
+    later: Map<String, Value>,
+    #[serde(skip)]
+    kept: Arc<Kept>,
+}
+
+/// What a newer Ferrum wrote and this one does not understand. It goes back into the file.
+#[derive(Default)]
+struct Kept {
+    fields: Map<String, Value>,
+    settings: Map<String, Value>,
+    /// Names and default values of settings that this version could not read.
+    unread: Map<String, Value>,
+}
+
+impl Kept {
+    fn merge(&self, settings: Settings) -> Value {
+        let mut value = serde_json::to_value(settings).unwrap_or_default();
+        if let Value::Object(now) = &mut value {
+            add_unknown(now, &self.settings);
+            for (name, default) in &self.unread {
+                // Unless the user chose something else meanwhile.
+                if now.get(name) == Some(default)
+                    && let Some(old) = self.settings.get(name)
+                {
+                    now.insert(name.clone(), old.clone());
+                }
+            }
+        }
+        value
+    }
+}
+
+fn add_unknown(now: &mut Map<String, Value>, old: &Map<String, Value>) {
+    for (name, value) in old {
+        match (now.get_mut(name), value) {
+            (None, _) => {
+                now.insert(name.clone(), value.clone());
+            }
+            (Some(Value::Object(now)), Value::Object(old)) => add_unknown(now, old),
+            _ => {}
+        }
+    }
+}
+
+/// Settings with defaults for every value that this version does not know.
+fn readable<'de, D: Deserializer<'de>>(from: D) -> Result<Settings, D::Error> {
+    Map::deserialize(from).map(|map| understand(map).0)
+}
+
+fn understand(mut map: Map<String, Value>) -> (Settings, Map<String, Value>) {
+    let mut unread = Map::new();
+    if let Ok(settings) = serde_json::from_value(Value::Object(map.clone())) {
+        return (settings, unread);
+    }
+    let defaults = serde_json::to_value(Settings::default()).unwrap_or_default();
+    map.retain(|name, value| {
+        let alone = Map::from_iter([(name.clone(), value.clone())]);
+        let fits = serde_json::from_value::<Settings>(Value::Object(alone)).is_ok();
+        if !fits {
+            unread.insert(name.clone(), defaults[name.as_str()].clone());
+        }
+        fits
+    });
+    let settings = serde_json::from_value(Value::Object(map)).unwrap_or_default();
+    (settings, unread)
+}
+
+impl Serialize for ProfileData {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        // Without `..`, so that a new field cannot be forgotten here.
+        let Self {
+            version,
+            settings,
+            bookmarks,
+            legacy,
+            history: _,
+            tabs,
+            active,
+            awake,
+            dns_template,
+            unprotected,
+            search_template,
+            pins,
+            groups,
+            resume,
+            later: _,
+            kept,
+        } = self;
+        let mut map = to.serialize_map(None)?;
+        map.serialize_entry("version", version)?;
+        map.serialize_entry("settings", &kept.merge(*settings))?;
+        map.serialize_entry("bookmarks", bookmarks.as_ref())?;
+        map.serialize_entry("history", legacy)?;
+        map.serialize_entry("tabs", tabs)?;
+        map.serialize_entry("active", active)?;
+        map.serialize_entry("awake", awake)?;
+        map.serialize_entry("dns_template", dns_template)?;
+        map.serialize_entry("unprotected", unprotected)?;
+        map.serialize_entry("search_template", search_template)?;
+        map.serialize_entry("pins", pins)?;
+        map.serialize_entry("groups", groups)?;
+        map.serialize_entry("resume", resume)?;
+        for (name, value) in &kept.fields {
+            map.serialize_entry(name, value)?;
+        }
+        map.end()
+    }
 }
 
 impl Default for ProfileData {
@@ -120,6 +239,9 @@ impl Default for ProfileData {
             groups: vec![],
             dns_template: String::new(),
             unprotected: vec![],
+            resume: false,
+            later: Map::new(),
+            kept: Arc::default(),
         }
     }
 }
@@ -143,22 +265,8 @@ pub fn is_site(site: &str) -> bool {
 }
 
 /// Unchanged lists are shared with the browser instead of copied for every save.
-mod shared {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::sync::Arc;
-
-    pub fn serialize<T: Serialize, S: Serializer>(
-        list: &Arc<[T]>,
-        to: S,
-    ) -> Result<S::Ok, S::Error> {
-        list.as_ref().serialize(to)
-    }
-
-    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-        from: D,
-    ) -> Result<Arc<[T]>, D::Error> {
-        Vec::deserialize(from).map(Into::into)
-    }
+fn shared<'de, T: Deserialize<'de>, D: Deserializer<'de>>(from: D) -> Result<Arc<[T]>, D::Error> {
+    Vec::deserialize(from).map(Into::into)
 }
 
 impl ProfileData {
@@ -197,7 +305,7 @@ impl ProfileData {
         });
         self.legacy.truncate(500);
         self.tabs.truncate(MAX_TABS);
-        if !self.settings.restore_session {
+        if !self.settings.restore_session && !self.resume {
             self.tabs.clear();
         }
         for tab in &mut self.tabs {
@@ -246,6 +354,17 @@ fn read_record(file: &Path) -> io::Result<ProfileData> {
     }
     let mut data: ProfileData = serde_json::from_slice(&bytes)
         .map_err(|_| io::Error::new(ErrorKind::InvalidData, "Unreadable Ferrum profile"))?;
+    #[derive(Deserialize)]
+    struct Raw {
+        settings: Map<String, Value>,
+    }
+    if let Ok(Raw { settings }) = serde_json::from_slice(&bytes) {
+        data.kept = Arc::new(Kept {
+            fields: std::mem::take(&mut data.later),
+            unread: understand(settings.clone()).1,
+            settings,
+        });
+    }
     data.validate()?;
     Ok(data)
 }
@@ -356,6 +475,7 @@ pub struct Profile {
     log: Option<Log>,
     /// History that still has to move to its own file.
     legacy: Vec<Link>,
+    kept: Arc<Kept>,
     _lock: File,
 }
 
@@ -385,6 +505,7 @@ impl Profile {
                 reader: Some(reader),
                 log: None,
                 legacy,
+                kept: data.kept.clone(),
                 _lock: lock,
             },
             data,
@@ -419,7 +540,8 @@ impl Profile {
                 while rx.recv().is_ok() {
                     let Pending { data, done } =
                         std::mem::take(&mut *next.lock().unwrap_or_else(|e| e.into_inner()));
-                    if let Some(data) = data {
+                    if let Some(mut data) = data {
+                        data.kept = self.kept.clone();
                         let history = log.save(&data.history);
                         // The old copy only goes when the new file is complete.
                         last_result = if history.is_err() && !self.legacy.is_empty() {
@@ -608,6 +730,49 @@ mod tests {
             ErrorKind::InvalidData
         );
         assert_eq!(fs::read(path).unwrap(), b"partial");
+    }
+
+    /// An update did not start, and Ferrum went back to the version before it.
+    #[test]
+    fn what_a_newer_version_wrote_survives_an_older_one() {
+        let root = tempfile::tempdir().unwrap();
+        let name = ProfileName::default();
+        let folder = root.path().join("default");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("state.json");
+        let newer = serde_json::json!({
+            "version": 1,
+            "settings": {
+                "theme": "Dark", "accent": "Gold", "layout": "Bottom", "reader": {"size": 3},
+                "clear_on_exit": {"cookies": true, "passwords": true},
+            },
+            "bookmarks": [], "history": [], "tabs": [], "active": 0, "workspaces": ["a", "b"],
+        });
+        fs::write(&file, newer.to_string()).unwrap();
+        let (profile, mut data) = Profile::open(root.path(), &name).unwrap();
+        assert_eq!(data.settings.theme, Theme::Dark);
+        assert_eq!(data.settings.accent, Accent::default());
+        assert!(data.settings.clear_on_exit.cookies);
+        // As the browser does it: a new record from what it knows.
+        let mut settings = data.settings;
+        settings.theme = Theme::Light;
+        settings.layout = ferrum_contract::Layout::Left;
+        data = ProfileData {
+            settings,
+            ..Default::default()
+        };
+        let mut writer = profile.writer(|| panic!("save failed")).unwrap();
+        writer.save(data).unwrap();
+        writer.finish().unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["workspaces"], newer["workspaces"]);
+        let settings = &saved["settings"];
+        assert_eq!(settings["accent"], "Gold", "nobody chose another");
+        assert_eq!(settings["layout"], "Left", "the user chose another");
+        assert_eq!(settings["theme"], "Light");
+        assert_eq!(settings["reader"]["size"], 3);
+        assert_eq!(settings["clear_on_exit"]["passwords"], true);
+        assert!(Profile::open(root.path(), &name).is_ok());
     }
 
     #[test]

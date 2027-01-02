@@ -13,11 +13,12 @@ use crate::{
     prefs::Prefs,
     shield, sound,
     tools::{self, Tools},
+    updates::Updates,
     web::{Closing, WebView},
 };
 use ferrum_contract::{
     ClearData, Command, DownloadAction, DownloadId, Layout, Lifecycle, Page, PageAction, Panel,
-    Reading, Reason, TabId,
+    Reading, Reason, TabId, UpdateAction,
 };
 use ferrum_core::{
     bangs,
@@ -26,6 +27,7 @@ use ferrum_core::{
     tabs::{Effect, Tabs},
 };
 use ferrum_shell::Window;
+use ferrum_update::install::Installed;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::io;
@@ -61,6 +63,15 @@ pub struct Application {
     /// What to clear after Chromium has ended.
     last: Rc<Cell<ClearData>>,
     sound: sound::Ears,
+    updates: Updates,
+    /// Starts the browser again after this end. Shared, because the caller decides on it last.
+    restart: Rc<Cell<bool>>,
+}
+
+/// What is left to do after Chromium has ended.
+pub struct End {
+    pub clear: ClearData,
+    pub restart: bool,
 }
 
 /// An empty page that only exists to reach the storage of Chromium.
@@ -72,6 +83,7 @@ pub fn open(
     tabs: Tabs,
     profile: Option<Profile>,
     root: PathBuf,
+    installed: Option<Installed>,
 ) -> io::Result<Application> {
     let bus = Events::default();
     let private = tabs.snapshot().private;
@@ -107,18 +119,26 @@ pub fn open(
         clearing: None,
         last: last.clone(),
         sound: sound::Ears::default(),
+        updates: Updates::new(bus.clone(), installed, private),
+        restart: Rc::default(),
     };
+    app.show_update();
+    if let Some(installed) = app.updates.installed() {
+        let profile = &app.tabs.snapshot().profile;
+        let launcher = installed.root.launcher();
+        ferrum_update::shell::describe_window(app.window.hwnd() as _, &launcher, profile);
+    }
     app.window.show();
     app.tabs.metrics_mut().startup_ms = Reading::Measured(monitor::elapsed(start));
     Ok(app)
 }
 
 /// Loads the first page and works until the window is closed.
-/// Returns what to clear once Chromium has ended.
-pub fn run(mut app: Application, address: Option<String>) -> ClearData {
+pub fn run(mut app: Application, address: Option<String>) -> End {
     let bus = app.bus.clone();
-    let last = app.last.clone();
+    let (last, restart) = (app.last.clone(), app.restart.clone());
     app.protect();
+    app.updates.begin();
     if let Some(address) = address {
         let selected = app.tabs.active();
         if app
@@ -146,7 +166,10 @@ pub fn run(mut app: Application, address: Option<String>) -> ClearData {
         app.sync(true);
     }
     bus.run(move |event| app.handle(event));
-    last.get()
+    End {
+        clear: last.get(),
+        restart: restart.get(),
+    }
 }
 
 /// Chromium did not start.
@@ -240,6 +263,12 @@ impl Application {
                 self.heard(playing);
                 self.sync(false);
                 return;
+            }
+            Event::Update(report) => {
+                if !self.updates.handle(report) {
+                    return;
+                }
+                self.show_update();
             }
             Event::Weighed(bytes) => self.weighed(bytes),
             Event::Settled => {
@@ -337,6 +366,9 @@ impl Application {
                     return;
                 }
                 self.shutdown = false;
+                if self.restart.replace(false) {
+                    self.tabs.resume_next_time(false);
+                }
                 self.tabs.dispatch(Command::Select(id));
             }
             // A different tab can veto shutdown. Continue tracking the committed
@@ -646,6 +678,25 @@ impl Application {
                 self.downloads.clear();
                 self.show_downloads();
             }
+            Effect::Update(UpdateAction::Check) => {
+                self.updates.look(true);
+                self.show_update();
+            }
+            Effect::Update(UpdateAction::Automatic(on)) => {
+                self.updates.set_automatic(on);
+                self.show_update();
+            }
+            Effect::Update(UpdateAction::Restart) => {
+                if !self.updates.is_ready() || !self.may_restart() || !self.may_abandon_downloads()
+                {
+                    return;
+                }
+                self.restart.set(true);
+                self.tabs.resume_next_time(true);
+                self.shutdown = true;
+                self.close_next();
+                return;
+            }
             Effect::CloseWindow => {
                 if !self.may_abandon_downloads() {
                     return;
@@ -886,6 +937,7 @@ impl Application {
             return;
         }
         self.exited = true;
+        self.updates.end();
         let last = self.tabs.snapshot().settings.clear_on_exit;
         self.last.set(last);
         if last.history {
@@ -1073,6 +1125,30 @@ impl Application {
             view.request_close(Closing::Shutdown);
         }
         self.retired.is_empty()
+    }
+
+    fn show_update(&mut self) {
+        self.tabs.set_update(self.updates.view());
+    }
+
+    /// Chromium asks for pages that want it. This asks for text that somebody typed into a
+    /// page that does not care.
+    fn may_restart(&self) -> bool {
+        if !self.has_typed_text() {
+            return true;
+        }
+        // SAFETY: Modal confirmation on the UI thread with a live owner and fixed text.
+        let choice = unsafe {
+            MessageBoxW(
+                self.window.hwnd() as _,
+                w!(
+                    "Restart Ferrum now?\n\nYou typed something into a page that was not sent yet. Your tabs come back, but this text may be lost. Without a restart, the update waits for the next start."
+                ),
+                w!("Ferrum"),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            )
+        };
+        choice == IDYES
     }
 
     fn may_abandon_downloads(&mut self) -> bool {
