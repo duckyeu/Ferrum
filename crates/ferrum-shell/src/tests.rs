@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod asks;
+mod updates;
 
 struct NoClipboard;
 
