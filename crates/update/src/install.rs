@@ -413,6 +413,9 @@ impl Root {
                 let _ = self.remove(&entry.path());
             }
         }
+        // Another process may be about to replace the state with such a file.
+        let lock = lock_file(&self.0, "state.lock")?;
+        lock.lock()?;
         for entry in fs::read_dir(&self.0)?.flatten() {
             let name = entry.file_name();
             let name = name.to_str().unwrap_or_default();
@@ -584,6 +587,9 @@ pub fn launch(root: &Root, starter: &mut impl Starter) -> io::Result<()> {
             }
             (state.current.clone(), state.trial.is_some())
         })?;
+        if !root.is_complete(&entry) {
+            return Err(ErrorKind::NotFound.into());
+        }
         let started = starter.start(&root.folder(&entry).join(PROGRAM));
         if !trial {
             return started.map(|_| ());

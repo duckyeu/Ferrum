@@ -1,7 +1,7 @@
 //! Installing, updating and going back, with a server of the test instead of GitHub.
 //! Everything lies in the folder of the case: programs, profiles, Start menu and registry.
 use crate::Test;
-use crate::browser::{Browser, wait};
+use crate::browser::Browser;
 use crate::process;
 use ferrum_update::crypto::{hex, sha256, signing::PrivateKey};
 use ferrum_update::install::{LAUNCHER, PROGRAM, Root, State};
